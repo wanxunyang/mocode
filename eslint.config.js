@@ -72,4 +72,29 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'off',
     },
   },
+  {
+    // 环境变量单源:只有 config/ 能读 process.env,其余模块必须走配置单例。
+    //
+    // 为什么值得一条规则:内联 `process.env.X` 是最容易被下一个 agent 照抄的「变通写法」——
+    // 它绕过配置优先级(shell env > .mocode/config > 全局 > .env),而且不报错、只在特定
+    // 环境下行为不同。存量违规已冻结在 eslint-suppressions.json,这条规则只拦新增。
+    //
+    // 边界:只能拦 `process.env.X` 的成员访问,拦不住 `const { env } = process` 和解构。
+    files: ['src/**/*.ts'],
+    rules: {
+      'no-restricted-properties': [
+        'error',
+        {
+          object: 'process',
+          property: 'env',
+          message: '环境变量只允许 src/config/** 读取(配置单例);其余模块请从 config 导入。',
+        },
+      ],
+    },
+  },
+  {
+    // 配置层是唯一的 env 读取点(单例 + 优先级实现都在这里)。
+    files: ['src/config/**/*.ts'],
+    rules: { 'no-restricted-properties': 'off' },
+  },
 );

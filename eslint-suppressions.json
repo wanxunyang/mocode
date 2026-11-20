@@ -1,0 +1,272 @@
+{
+  "src/commands/config.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/commands/upgrade.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/context/request-limit.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/context/token-calibration.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/flows/trace.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/headless.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/host/stdio.ts": {
+    "no-restricted-properties": {
+      "count": 10
+    }
+  },
+  "src/index.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/jobs/approval.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/jobs/dir-snapshot.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/jobs/launch.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/llm/index.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/llm/providers/anthropic.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/llm/proxy.ts": {
+    "no-restricted-properties": {
+      "count": 6
+    }
+  },
+  "src/mail/index.ts": {
+    "no-restricted-properties": {
+      "count": 13
+    }
+  },
+  "src/mcp/client.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/mcp/config.ts": {
+    "no-restricted-properties": {
+      "count": 5
+    }
+  },
+  "src/memory/episodic.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/memory/pending.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/memory/proactive.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/memory/reflect.ts": {
+    "no-restricted-properties": {
+      "count": 3
+    }
+  },
+  "src/memory/turn-recall.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/memory/write-gate.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/models/catalog.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/models/map-preset.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/models/protocol.ts": {
+    "no-restricted-properties": {
+      "count": 3
+    }
+  },
+  "src/notify/index.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/orchestrator/lane-site.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/orchestrator/terminal.ts": {
+    "no-restricted-properties": {
+      "count": 3
+    }
+  },
+  "src/orchestrator/worker.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/pet/bridge.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/repl/commands/mail.ts": {
+    "no-restricted-properties": {
+      "count": 3
+    }
+  },
+  "src/repl/commands/tool-group.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/repl/runtime.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/rollback/store.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/runtime/browser-manager.ts": {
+    "no-restricted-properties": {
+      "count": 3
+    }
+  },
+  "src/runtime/dev-server-manager.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/runtime/idle-guard.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/runtime/input-injector.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/runtime/screen-capture-service.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/runtime/screen-capture.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/runtime/shell.ts": {
+    "no-restricted-properties": {
+      "count": 4
+    }
+  },
+  "src/runtime/uia-service.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/session/retention.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/session/store.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/skills/discover.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/tools/builtins/ask-human.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/tools/builtins/computer.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/tools/builtins/run-command.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/tools/builtins/web-fetch.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/tools/policy.ts": {
+    "no-restricted-properties": {
+      "count": 2
+    }
+  },
+  "src/tools/ripgrep-client.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "src/ui/prompt-internal/paste.ts": {
+    "no-restricted-properties": {
+      "count": 1
+    }
+  },
+  "tests/tools/read-file-sniff.test.ts": {
+    "no-regex-spaces": {
+      "count": 1
+    }
+  }
+}

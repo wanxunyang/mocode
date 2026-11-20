@@ -1,0 +1,9 @@
+{
+  "//": "ESM 扩展名闸门。根 tsconfig 用 moduleResolution=Bundler,它不检查 import 是否带 .js;NodeNext 会。src 当前 0 错误,所以这是一道零存量的硬约束——漏写扩展名就是编译错误,不再靠 AGENTS.md 的散文。",
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext"
+  },
+  "include": ["src"]
+}
