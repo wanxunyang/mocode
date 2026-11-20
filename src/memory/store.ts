@@ -64,6 +64,20 @@ export interface MemoryEntry {
   updatedAt: string; // ISO
   lastRecalledAt: string | null;
   recallCount: number;
+  /**
+   * 最近一次**被送达进模型上下文**的时刻(R20,2026-11-21)。
+   *
+   * 为什么必须与 `lastRecalledAt` 分开:两者回答的问题不同。
+   *  - `lastRecalledAt` = 模型**主动**调了 `memory_search`(有意图的检索);
+   *  - `lastDeliveredAt` = 系统**主动**投递(R18 每轮召回 / R3 前摄 / R2.4 锚点回注)。
+   *
+   * 实测动机:真实库 112 条里 67 条已归档(60% churn),其中 36 条 `recallCount=0`
+   * ——一次没被检索过就静默死了,而它们当中有大量条目每天都在被 R18 投递。
+   * 根因是 `gcMemories` 的衰减只认 `lastRecalledAt`,而 R18 **刻意**不 bump recallCount
+   * (否则静默投递会把条目永久钉在索引顶部,让「真的被主动检索过」失去意义)。
+   * 于是「投递」既没资格进索引,也没资格留在库里。这个字段只喂 GC,不进索引 policy。
+   */
+  lastDeliveredAt?: string;
   status: MemoryStatus;
   supersededBy: string | null;
   pinned: boolean;
@@ -283,22 +297,48 @@ interface PendingRecall {
 }
 const pendingRecall = new Map<string, PendingRecall>();
 /**
+ * 待落盘的送达时刻(id → ISO)。与 pendingRecall 同一批 flush、同一套脏集语义。
+ *
+ * 只存时刻不存 scope:落盘时从已加载条目反查,避免每次投递都多一次文件读
+ * (R18 每轮都会投递,热路径上不能加 IO)。
+ */
+const pendingDelivery = new Map<string, string>();
+/**
  * 脏集阈值:达此条数就在 searchEntries 内就地 flush。
  * 存在的理由是**非 REPL 入口**(headless / 单次工具调用)走不到轮末 flush,
  * 脏集随进程退出就丢了。设得比典型一次搜索的命中数大,REPL 场景实际不会触发。
  */
 const PENDING_RECALL_FLUSH_THRESHOLD = 64;
 
-/** 把未落盘的召回增量应用到条目上(不修改 pending)。 */
+/** 把未落盘的召回增量与送达时刻应用到条目上(不修改 pending)。 */
 function applyPendingRecall(entries: MemoryEntry[]): MemoryEntry[] {
-  if (pendingRecall.size === 0) return entries;
+  if (pendingRecall.size === 0 && pendingDelivery.size === 0) return entries;
   for (const e of entries) {
     const p = pendingRecall.get(e.id);
-    if (!p) continue;
-    e.recallCount += p.count;
-    e.lastRecalledAt = p.at;
+    if (p) {
+      e.recallCount += p.count;
+      e.lastRecalledAt = p.at;
+    }
+    const d = pendingDelivery.get(e.id);
+    // 取较晚者:同一进程内多次投递只有最后一次有意义。
+    if (d && (!e.lastDeliveredAt || d > e.lastDeliveredAt)) e.lastDeliveredAt = d;
   }
   return entries;
+}
+
+/**
+ * 记一次「已送达进模型上下文」(R20)。纯内存累加,不写盘、不 bump recallCount。
+ *
+ * 调用方是所有真实投递点(R18 每轮召回 / R3 前摄 / R2.4 锚点回注),它们本来就在
+ * `recordMemoryDelivery` 里记观测账本 —— 那里统一转调本函数,避免 5 个投递点各写一遍。
+ * 写盘走 `flushRecallStats()`(它同时 flush 两张脏集)。
+ */
+export function touchEntryDelivery(id: string, at: string = nowIso()): void {
+  if (!id) return;
+  // 传空串是合法的「清空」语义?不是:这里只接受真实时刻,空串直接忽略。
+  if (!at) return;
+  const prev = pendingDelivery.get(id);
+  if (!prev || at > prev) pendingDelivery.set(id, at);
 }
 
 /** 加载全部并应用未落盘的召回增量(读路径统一入口)。 */
@@ -312,13 +352,18 @@ export function loadAll(): MemoryEntry[] {
  * 先 flush 可保证不会与待写增量重复累加)。返回落盘的条目数。
  */
 export function flushRecallStats(): number {
-  if (pendingRecall.size === 0) return 0;
+  if (pendingRecall.size === 0 && pendingDelivery.size === 0) return 0;
   // 写入被拦时不落盘也**不清**脏集:清掉就丢了召回计数(R0.2 的统计口径),而刷新
   // 计数不是用户可见的内容写入,恢复后仍应补上。返回 0 让调用方知道没写。
   if (memoryWriteBlockReason()) return 0;
   const entries = applyPendingRecall(loadAllRaw());
   const touched = new Set<MemoryScope>();
   for (const p of pendingRecall.values()) touched.add(p.scope);
+  // 送达时刻不带 scope(热路径上不做文件读),这里从已加载条目反查。
+  for (const id of pendingDelivery.keys()) {
+    const e = entries.find((x) => x.id === id);
+    if (e) touched.add(e.scope);
+  }
   for (const scope of touched) {
     const p = pathForScope(scope);
     ensureDir(p);
@@ -327,8 +372,9 @@ export function flushRecallStats(): number {
       entries.filter((e) => e.scope === scope),
     );
   }
-  const n = pendingRecall.size;
+  const n = pendingRecall.size + pendingDelivery.size;
   pendingRecall.clear();
+  pendingDelivery.clear();
   return n;
 }
 
@@ -343,6 +389,10 @@ function clearPendingScope(scope: MemoryScope): void {
   for (const [id, p] of pendingRecall) {
     if (p.scope === scope) pendingRecall.delete(id);
   }
+  // 送达脏集没有 scope 字段,反查成本高且调用方刚写完整个 scope 的文件——
+  // 这里保守地整体清空:漏清会让下次读把旧时刻再应用一遍(幂等,取较晚者),
+  // 而清空只可能丢掉「另一个 scope 尚未落盘的一次时刻」,下一次投递会补上。
+  pendingDelivery.clear();
 }
 
 /** 待落盘增量条数(超过阈值时 searchEntries 自动 flush,给非 REPL 入口兜底)。 */
@@ -372,6 +422,7 @@ function installExitFlush(): void {
 /** 仅供测试:清空未落盘增量(避免用例间串味)。 */
 export function __resetPendingRecallForTests(): void {
   pendingRecall.clear();
+  pendingDelivery.clear();
 }
 
 /** 按 scope 分组写回:仅写有条目或文件已存在的 scope(避免凭空建空文件)。 */
@@ -1167,9 +1218,18 @@ export function gcMemories(): GcResult {
   };
   const gcMsOf = (e: MemoryEntry): number => (e.type === 'episode' ? EPISODE_GC_DAYS : GC_DAYS) * DAY_MS;
 
+  /**
+   * 衰减基准时刻:**主动检索、被动送达、创建**三者取最晚(R20)。
+   *
+   * 只认 `lastRecalledAt` 是 60% churn 的直接原因:真实库 67/112 条被归档,其中 36 条
+   * `recallCount=0` —— 它们每天被 R18 投递进上下文,却在 30 天整点被当成「没人用」清掉。
+   * 一行记忆被反复送进模型眼前,就是它在被使用的证据,哪怕模型从没主动 `memory_search`。
+   */
   const refTs = (e: MemoryEntry): number => {
-    const r = e.lastRecalledAt ? Date.parse(e.lastRecalledAt) : Date.parse(e.createdAt);
-    return Number.isFinite(r) ? r : now;
+    const times = [e.lastRecalledAt, e.lastDeliveredAt, e.createdAt]
+      .map((s) => (s ? Date.parse(s) : NaN))
+      .filter((n) => Number.isFinite(n));
+    return times.length > 0 ? Math.max(...times) : now;
   };
 
   // ① archived GC

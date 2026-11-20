@@ -4,14 +4,31 @@
 // 后续是否真的影响了 agent 的决策。评估是既有反思/压缩调用的副产物；无评估时保留
 // pending，绝不因为“没被提及”就把它判成未采纳。
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { getCurrentSessionId } from '../session/state.js';
 import { memoryWriteBlockReason } from './write-gate.js';
+// R20:送达时刻喂 GC 衰减(见 touchEntryDelivery 注释)。方向是 adoption → store,
+// 不构成环:store 不 import adoption(它只用 write-gate / anchor / audit)。
+import { touchEntryDelivery } from './store.js';
 
 const RETAIN_DAYS = 90;
 const MAX_REASON_CHARS = 120;
 const MAX_PENDING_FOR_EVALUATION = 12;
+/**
+ * 账本超过这个大小就在 flush 时就地压缩(R20)。
+ *
+ * 为什么必须在 flush 里做、而不能只靠 `pruneAdoptionLedger()`:
+ * prune 挂在退出、`/memory health`、`/memory adoption` 三处,**全是「用户恰好走到那里」**
+ * ——实测真实账本长到 19.6 MB / 82,619 行,其中 80,691 行 suppressed 却 **0 行带 count**,
+ * 去重后只有 634 个键。也就是说聚合代码本身是对的,但压缩从来没被执行过:
+ * 用户是 Ctrl+C 退出的,退出钩子不保证跑完,而 `needsCompaction` 又只在真有重复时才触发。
+ * 改成「文件超过阈值」——这是能自我兜底的判据,不依赖任何用户动作。
+ *
+ * 2 MB 是折中:一次压缩要整文件读 + 重写,压在 2 MB 上相当于每几十次 flush 才付一次,
+ * 而账本任意时刻的明细量仍够审计(90 天窗口另由 prune 的 cutoff 管)。
+ */
+const AUTO_COMPACT_BYTES = 2 * 1024 * 1024;
 
 export type AdoptionChannel = 'proactive_trigger' | 'proactive_anchor' | 'anchor_read' | 'turn_recall' | 'memory_tail';
 export type AdoptionEventKind = 'delivered' | 'suppressed' | 'evaluated';
@@ -300,14 +317,32 @@ export function flushAdoptionSuppressions(): void {
     appendFileSync(p, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
     // 只清当前账本的桶:其它工作区的未落盘次数要在它自己的目录里落盘。
     for (const [key, bucket] of suppressionBuckets) if (bucket.ledger === p) suppressionBuckets.delete(key);
+    // 见 AUTO_COMPACT_BYTES:聚合行本身也可能被重复追加,不能让账本无界增长。
+    if (ledgerBytes(p) > AUTO_COMPACT_BYTES) pruneAdoptionLedger();
   } catch {
     // 保守失败:桶保留,下次 flush 重试(重复落盘风险低于丢数据)。
   }
 }
 
-/** 记录一条真正进入模型上下文或工具结果的记忆。 */
+function ledgerBytes(p: string): number {
+  try {
+    return statSync(p).size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 记录一条真正进入模型上下文或工具结果的记忆。
+ *
+ * R20:这是**所有投递通道的唯一汇聚点**(R18 每轮召回 / R3 前摄 trigger 与 anchor /
+ * R2.4 锚点回注),所以「送达时刻」在这里统一记,而不是让 5 个调用点各写一遍。
+ * 只有它进 `gcMemories` 的衰减判据,不进索引 policy —— 静默投递不该把条目永久钉在
+ * 索引顶部(那会让「真的被主动 memory_search 过」失去意义),但它确实是「这条在役」的证据。
+ */
 export function recordMemoryDelivery(memoryId: string, channel: AdoptionChannel): string | null {
   if (!memoryId) return null;
+  touchEntryDelivery(memoryId);
   return append({ memoryId, channel, kind: 'delivered' });
 }
 

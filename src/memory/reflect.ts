@@ -12,6 +12,9 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { chat, type ChatMessage } from '../llm/index.js';
+// R20:反思产出的条目必须带来源会话。session/state.ts 只依赖 async_hooks(叶子),
+// 不会把 config/store 拉进 memory 的依赖图。
+import { getCurrentSessionId } from '../session/state.js';
 import { config, isMemoryEnabled } from '../config/index.js';
 import {
   saveEntry,
@@ -427,6 +430,11 @@ async function fetchReflection(
  */
 export async function runReflection(transcript: string, signal?: AbortSignal): Promise<ReflectResult> {
   const ts = new Date().toISOString();
+  // R20:本条反射产物归属的会话。在函数入口取一次而不是每个 save 各取一次——
+  // 反思是后台 fire-and-forget,运行期间会话可能已经切走(/resume、/clear),
+  // 那一刻的归属必须是「发起反思的那个会话」。ASL provider 在 async 上下文里
+  // 已经固定,这里只是把它读出来固化成一个常量。
+  const reflectSessionId = getCurrentSessionId();
   const sample = buildMemorySample();
   // R14:本轮开始前已存在的条目 id 集合。derivedFrom 只接受其中真实存在的 id——
   // 模型偶尔会编 id,而编出来的 id 在 computeStaleness 里恒判 missing,
@@ -547,6 +555,11 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
         summary: String(s.summary),
         body: String(s.body ?? s.summary),
         type: normalizeType(s.type),
+        // R20:标来源会话。此前这里**完全没传 source**,于是反思产物在 `sourceMark()`
+        // 里被打成 `[tool]`、在 `/memory show` 里显示成「会话内工具写入」——
+        // 最大的生产者反而最不可追溯。空 sessionId(非 REPL 入口)保持 undefined:
+        // 宁可显示未知,也不要编一个不存在的会话。
+        source: reflectSessionId ? { session: reflectSessionId } : undefined,
         trigger: s.trigger ? String(s.trigger) : undefined,
         action: s.action ? String(s.action) : undefined,
         // R14:归纳来源。只接受 existing memories 里真实存在的 id——模型偶尔会编 id,
