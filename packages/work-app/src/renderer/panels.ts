@@ -18,7 +18,8 @@
  * 所以这里的 pending 表按 requestId 索引，与任务事件流完全隔离。
  */
 import type { LocaleKey } from '../i18n/index.js';
-import { layoutGraph, memoryGraphSvg, neighborsOf } from './memory-graph.js';
+import { GRAPH_HEIGHT, GRAPH_WIDTH, layoutGraph, memoryGraphSvg, neighborsOf } from './memory-graph.js';
+import { attachMemoryGraphView } from './memory-graph-view.js';
 
 export type PanelKind = 'usage' | 'memory';
 
@@ -920,18 +921,19 @@ async function renderMemory(container: HTMLElement): Promise<void> {
           scope: str(edge.scope),
           confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
         }));
-        const layout = layoutGraph({ nodes: graphNodes, edges: graphEdges });
+        const graphInput = { nodes: graphNodes, edges: graphEdges };
+        const layout = layoutGraph(graphInput);
         const counts = (payload.counts ?? {}) as Record<string, unknown>;
         body =
-          `<div class="settings-block memory-graph-block"><div class="settings-block-head"><b>${api.t('memory.graph')}</b><span>${api.escapeHtml(api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) }))}</span></div>
+          `<div class="settings-block memory-graph-block"><div class="settings-block-head"><b>${api.t('memory.graph')}</b><span class="memory-graph-head-meta">${api.escapeHtml(api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) }))}<button class="btn-ghost" id="memory-graph-reset">${api.t('memory.graphReset')}</button></span></div>
             <p class="panel-note">${api.escapeHtml(api.t('memory.graphHint'))}</p>
             <div class="memory-graph-wrap">
-              <div class="memory-graph-canvas" data-graph-canvas>${memoryGraphSvg({ nodes: graphNodes, edges: graphEdges }, layout, { ariaLabel: api.t('memory.graph') })}</div>
+              <div class="memory-graph-canvas" data-graph-canvas>${memoryGraphSvg(graphInput, layout, { ariaLabel: api.t('memory.graph') })}</div>
               <aside class="memory-graph-side" data-graph-side><p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p></aside>
             </div>
             <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}</div>
           </div>`;
-        // 选中/高亮逻辑在 body 落地后挂（SVG 是字符串拼出来的，没有节点引用可留）。
+        // 交互（拖动 / 平移 / 缩放 / 选中）在 body 落地后再挂：SVG 是字符串拼出来的，此刻才有 DOM。
         queueMicrotask(() => {
           const canvas = container.querySelector<HTMLElement>('[data-graph-canvas]');
           const side = container.querySelector<HTMLElement>('[data-graph-side]');
@@ -943,61 +945,35 @@ async function renderMemory(container: HTMLElement): Promise<void> {
             degree.set(edge.src, (degree.get(edge.src) ?? 0) + 1);
             degree.set(edge.dst, (degree.get(edge.dst) ?? 0) + 1);
           }
-          const paint = (id: string | null): void => {
-            const related = new Set<string>();
-            if (id) {
-              related.add(id);
-              for (const edge of graphEdges) {
-                if (edge.src === id) related.add(edge.dst);
-                if (edge.dst === id) related.add(edge.src);
-              }
+          const pick = (): string => `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
+          /** 右侧详情只负责「内容」；高亮与选中态由 view 统一管（悬停不会替换它）。 */
+          const detail = (id: string | null): void => {
+            if (!id) {
+              side.innerHTML = pick();
+              return;
             }
-            svg.querySelectorAll<SVGElement>('[data-node-id]').forEach((element) => {
-              const nodeId = element.dataset.nodeId ?? '';
-              element.classList.toggle('is-selected', nodeId === id);
-              element.classList.toggle('is-dim', id !== null && !related.has(nodeId));
-            });
-            svg.querySelectorAll<SVGElement>('[data-edge-from]').forEach((element) => {
-              const from = element.dataset.edgeFrom ?? '';
-              const to = element.dataset.edgeTo ?? '';
-              const touched = id !== null && (from === id || to === id);
-              element.classList.toggle('is-active', touched);
-              element.classList.toggle('is-dim', id !== null && !touched);
-            });
-          };
-          const select = (id: string): void => {
             const node = nodeById.get(id);
             if (!node) return;
-            const neighbors = neighborsOf({ nodes: graphNodes, edges: graphEdges }, id).map((item) => ({
+            const neighbors = neighborsOf(graphInput, id).map((item) => ({
               relation: item.edge.relation,
               other: item.otherName,
               direction: item.direction,
             }));
-            side.innerHTML = memoryGraphDetail({ id: node.id, name: node.name, type: node.type, scope: node.scope }, degree.get(id) ?? 0, neighbors);
-            side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
-              button.addEventListener('click', () => select(button.dataset.graphNode ?? '')),
+            side.innerHTML = memoryGraphDetail(
+              { id: node.id, name: node.name, type: node.type, scope: node.scope },
+              degree.get(id) ?? 0,
+              neighbors,
             );
-            paint(id);
+            side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
+              button.addEventListener('click', () => view.select(button.dataset.graphNode ?? null)),
+            );
           };
-          /**
-           * 事件的落点是 `<circle>` / `<text>`，用 closest 找回带 data-node-id 的组。
-           * 悬停只做「临时高亮」，不替换右侧详情 —— 否则鼠标划过整张图时右侧会疯狂闪烁。
-           */
-          svg.addEventListener('click', (event) => {
-            const target = (event.target as Element | null)?.closest?.('[data-node-id]');
-            if (target instanceof Element) {
-              select(target.getAttribute('data-node-id') ?? '');
-              return;
-            }
-            paint(null);
+          const view = attachMemoryGraphView(svg, graphInput, layout, {
+            onSelect: detail,
+            width: GRAPH_WIDTH,
+            height: GRAPH_HEIGHT,
           });
-          svg.addEventListener('mouseover', (event) => {
-            const target = (event.target as Element | null)?.closest?.('[data-node-id]');
-            if (target instanceof Element) paint(target.getAttribute('data-node-id') ?? '');
-          });
-          svg.addEventListener('mouseout', (event) => {
-            if ((event.target as Element | null)?.closest?.('[data-node-id]')) paint(null);
-          });
+          container.querySelector<HTMLButtonElement>('#memory-graph-reset')?.addEventListener('click', () => view.reset());
         });
       }
     } else if (tab === 'profile') {

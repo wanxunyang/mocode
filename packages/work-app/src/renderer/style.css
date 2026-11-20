@@ -2107,9 +2107,14 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .extensions-body > .memory-graph-block { max-width: 1180px; }
 .memory-graph-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--space-sm); align-items: start; }
 @media (max-width: 980px) { .memory-graph-wrap { grid-template-columns: minmax(0, 1fr); } }
-.memory-graph-canvas { border-radius: var(--radius-sm); background: var(--surface-sunken); overflow: hidden; }
+.memory-graph-canvas { border-radius: var(--radius-sm); background: var(--surface-sunken); overflow: hidden; cursor: grab; user-select: none; touch-action: none; }
+.memory-graph-canvas.is-dragging, .memory-graph-canvas.is-panning { cursor: grabbing; }
+.memory-graph-head-meta { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.memory-graph-head-meta .btn-ghost { padding: 2px 8px; font-size: var(--text-2xs); }
+.mg-world { will-change: transform; }
 .memory-graph { display: block; width: 100%; height: auto; }
-.mg-node { cursor: pointer; transition: opacity var(--dur-micro) var(--ease-out); }
+.mg-node { cursor: grab; transition: opacity var(--dur-micro) var(--ease-out); }
+.mg-node.is-dragging { cursor: grabbing; }
 .mg-node-circle { fill: var(--color-accent); stroke: var(--surface-sunken); stroke-width: 1.5; transition: r var(--dur-micro) var(--ease-out); }
 .mg-node.mg-scope-global .mg-node-circle { fill: var(--color-warn); }
 .mg-node.is-selected .mg-node-circle { stroke: var(--color-ink); stroke-width: 2; }

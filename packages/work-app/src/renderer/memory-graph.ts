@@ -339,12 +339,15 @@ export function memoryGraphSvg(
       // 标签上下交替：同排相邻节点的标签会互相压住，交替之后视觉间距翻倍。
       // （放在节点中心会盖住圆点，放在右侧则长名字互相撞。）
       const labelY = (nodeIndex % 2 === 0 ? 1 : -1) * (Number(radius) + 10) + (nodeIndex % 2 === 0 ? 8 : 0);
-      return `<g class="mg-node mg-scope-${scope}" data-node-id="${escapeSvg(node.id)}" data-node-name="${escapeSvg(node.name)}" data-node-type="${escapeSvg(type)}" data-node-scope="${escapeSvg(scope)}" data-node-degree="${links}"><title>${escapeSvg(`${node.name} · ${type} · ${links}`)}</title><circle class="mg-node-circle" cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="${radius}" /><text class="mg-node-label" x="${point.x.toFixed(1)}" y="${(point.y + labelY).toFixed(1)}" text-anchor="middle">${escapeSvg(name)}</text></g>`;
+      // 节点组用 transform 定位（圆心在 0,0）：拖动时只改这一个属性，
+      // 不用同时改 circle 的 cx/cy 和 text 的 x/y —— 少一处能写歪的地方。
+      return `<g class="mg-node mg-scope-${scope}" transform="translate(${point.x.toFixed(1)} ${point.y.toFixed(1)})" data-node-id="${escapeSvg(node.id)}" data-node-name="${escapeSvg(node.name)}" data-node-type="${escapeSvg(type)}" data-node-scope="${escapeSvg(scope)}" data-node-degree="${links}"><title>${escapeSvg(`${node.name} · ${type} · ${links}`)}</title><circle class="mg-node-circle" r="${radius}" /><text class="mg-node-label" y="${labelY}" text-anchor="middle">${escapeSvg(name)}</text></g>`;
     })
     .join('');
 
   const empty = nodes.length === 0 ? '<text class="mg-empty" x="50%" y="50%" text-anchor="middle">—</text>' : '';
-  return `<svg class="memory-graph" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeSvg(options.ariaLabel ?? 'memory graph')}" preserveAspectRatio="xMidYMid meet"><g class="mg-edges">${edgeMarkup}</g><g class="mg-nodes">${nodeMarkup}</g>${empty}</svg>`;
+  // 所有内容包进 .mg-world：平移/缩放只改这一层的 transform，节点的世界坐标保持不动。
+  return `<svg class="memory-graph" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeSvg(options.ariaLabel ?? 'memory graph')}" preserveAspectRatio="xMidYMid meet"><g class="mg-world"><g class="mg-edges">${edgeMarkup}</g><g class="mg-nodes">${nodeMarkup}</g></g>${empty}</svg>`;
 }
 
 /** 选中节点的邻居（面板右侧详情用）：返回入边 + 出边，按关系名去重前先排序，保证稳定。 */
