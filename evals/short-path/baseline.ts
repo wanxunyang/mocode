@@ -78,7 +78,7 @@ function nonNegativeNumber(value: unknown, field: string): number {
   return value;
 }
 
-const SCENARIOS = new Set<ShortPathScenario>(['micro', 'hinted', 'warm', 'repo']);
+const SCENARIOS = new Set<ShortPathScenario>(['micro', 'hinted', 'warm', 'repo', 'staged']);
 
 function parseEfficiency(value: unknown): ShortPathEfficiencyBaseline {
   if (!isRecord(value)) throw new Error('Invalid short-path baseline: efficiency must be an object');

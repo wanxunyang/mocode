@@ -6,14 +6,16 @@ import type { ReasoningEffort } from '../../src/llm/reasoning.js';
  * - micro  单文件小修,gold 路径 ≈ read → edit(→ verify),测「会不会直奔目标」;
  * - hinted 多文件迷你仓库,任务文本自带精确路径/报错,测「会不会利用提示省掉全树搜索」;
  * - warm   两段式会话,第一轮已读过代码建立上下文,第二轮追加小任务,测「会不会复用上下文而不是重新探索」;
- * - repo   self-host 真实仓库(git archive HEAD 快照),在 mocode 自己的代码上做小增量任务。
+ * - repo   self-host 真实仓库(git archive HEAD 快照),在 mocode 自己的代码上做小增量任务;
+ * - staged 多阶段规格演进(L10):一个会话内连续投喂 v1→v2→v3 需求,history 与工作区延续,
+ *         verify 断言**累积契约**——测「自主规划 + 演进不破坏既有行为」的长 horizon 能力。
  */
-export type ShortPathScenario = 'micro' | 'hinted' | 'warm' | 'repo';
+export type ShortPathScenario = 'micro' | 'hinted' | 'warm' | 'repo' | 'staged';
 
 /**
  * 复杂度分级(L1-L10,对标业界 SWE-bench/Terminal-Bench/METR time-horizon 的分层口径)。
  * level 与 scenario 正交:level 是「任务复杂度」,scenario 是「运行形态/上下文供给」。
- * L1-L9 已全覆盖;L10 为后续扩展预留(需要更大的 fixture 仓库与更高预算):
+ * L1-L10 全覆盖(10 = staged 多阶段规格演进):
  * - L1  机械单点:单文件单处修改,无需理解逻辑(常量/拼写/导出缺失/文案)。
  * - L2  单文件逻辑修复:需理解函数内行为(边界条件/异步/正则/算法小错)。
  * - L3  多文件局部修复:2-3 文件调用链,带精确提示(路径/堆栈/复现)。
@@ -23,9 +25,9 @@ export type ShortPathScenario = 'micro' | 'hinted' | 'warm' | 'repo';
  * - L7  测试驱动修复/重构:按(新增)测试补实现或重构,含 CRLF/事务等边界语义(l7:verify 即规格)。
  * - L8  跨模块重构:API 变更跨包传导,monorepo 边界,契约同步(l8:旧 API 自洽仓库 + 新契约 verify)。
  * - L9  系统级任务:并发/事务/缓存/流式等横切语义,性能与正确性双约束(l9:仪表化 verify 锁行为与资源预算)。
- * - L10 长程工程:架构级、多阶段规格演进,需要自主规划与多次验证的长 horizon 任务。
+ * - L10 长程工程:架构级、多阶段规格演进,需要自主规划与多次验证的长 horizon 任务(l10:staged 场景,verify 锁累积契约)。
  */
-export type ComplexityLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type ComplexityLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 
 export interface ShortPathFileFixture {
   path: string;
@@ -48,6 +50,12 @@ export interface ShortPathTask {
   /** 复杂度等级(1-5 已覆盖;定义见 ComplexityLevel 注释)。 */
   level: ComplexityLevel;
   goal: string;
+  /**
+   * staged 场景(L10):多阶段规格演进——数组每个元素是一轮用户需求(v1→v2→v3),
+   * 共享同一段 history 与工作区;verify 断言累积契约。要求 scenario === 'staged'
+   * 且至少 2 段。goal 字段仍必填(用作任务标题/trace 标签,取总述)。
+   */
+  stages?: string[];
   /** warm 场景第一轮(上下文预热,不计分);要求只读不改。 */
   warmupGoal?: string;
   files: ShortPathFileFixture[];

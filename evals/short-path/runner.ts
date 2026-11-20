@@ -89,7 +89,7 @@ export function parseShortPathArgs(args: string[]): ShortPathCliOptions {
       const raw = requiredValue(args, index++, arg);
       level = Number(raw);
       if (!Number.isInteger(level) || level < 1 || level > 10) {
-        throw new Error('--level must be an integer between 1 and 10 (covered: 1-9)');
+        throw new Error('--level must be an integer between 1 and 10 (covered: 1-10)');
       }
     } else if (arg === '--out') outDir = requiredValue(args, index++, arg);
     else if (arg === '--baseline') baselinePath = requiredValue(args, index++, arg);
@@ -218,12 +218,19 @@ export function shortPathPromptHash(systemPrompt: string): string {
 
 function buildExperimentPrompt(withoutGrepEditContext: boolean): string {
   const prompt = buildCodingEvalSystemPrompt(CODING_EVAL_SESSION_ID);
-  if (!withoutGrepEditContext) return prompt;
+  // 日期段钉死:长跑跨午夜会让 buildTodaySection 变化,提示词哈希守卫把后续任务全部
+  // 误判为漂移(2026-11-20 深夜的 l10 全组跑实锤)。探针与各任务统一替换成常量,
+  // 守卫只拦真实漂移;被剥离的 freshness 信息对评测任务(无时效语义)无损。
+  const pinned = prompt.replace(
+    /^## Now\nToday is \d{4}-\d{2}-\d{2} \(.*\)\.$/m,
+    '## Now\nToday is pinned for the eval run.',
+  );
+  if (withoutGrepEditContext) return pinned;
   const rule = /^- Edit against fresh exact text\..*$/m;
-  if (!rule.test(prompt)) throw new Error('Cannot identify the grep edit-context rule for the control prompt');
+  if (!rule.test(pinned)) throw new Error('Cannot identify the grep edit-context rule for the control prompt');
   const legacyReadRule =
     '- Edit against a FRESH read: before editing, call read_file on the exact path and copy the exact target text. Never reconstruct old_string from a grep/summary/diff.';
-  return prompt.replace(rule, legacyReadRule);
+  return pinned.replace(rule, legacyReadRule);
 }
 
 function configureGrepControl(runtimeContext: AgentRuntimeContext): void {
@@ -352,13 +359,31 @@ async function runTask(
     const systemPrompt = buildExperimentPrompt(withoutGrepEditContext);
     const actualPromptHash = shortPathPromptHash(systemPrompt);
     if (actualPromptHash !== expectedPromptHash) {
+      // 漂移取证:把实际提示词落盘,便于定位是哪一段全局状态在任务间变化。
+      const dumpPath = path.join(tmpdir(), `shortpath-prompt-drift-${fixture.id}.txt`);
+      writeFileSync(dumpPath, systemPrompt, 'utf8');
       throw new Error(
-        `Short-path prompt hash drifted before ${fixture.id}: expected ${expectedPromptHash}, got ${actualPromptHash}`,
+        `Short-path prompt hash drifted before ${fixture.id}: expected ${expectedPromptHash}, got ${actualPromptHash} (actual prompt dumped to ${dumpPath})`,
       );
     }
     // warm:两轮共享同一段 history(等价 REPL 的跨轮持久数组);其余场景单轮。
+    // staged(L10):多阶段规格演进,同样共享 history 与工作区,**全部计分**;
+    // verify 在最后跑一次,断言的是累积契约(v2 不得破坏 v1,v3 不得破坏 v1+v2)。
     const history: ChatMessage[] = [{ role: 'system', content: systemPrompt }];
-    if (isWarm) {
+    if (fixture.stages && fixture.stages.length > 0) {
+      for (const stageGoal of fixture.stages) {
+        const stageChanged = await runTurn(
+          runtime,
+          runtimeContext,
+          history,
+          stageGoal,
+          controller.signal,
+          systemPrompt,
+          scoredEvents,
+        );
+        changedFiles = [...changedFiles, ...stageChanged];
+      }
+    } else if (isWarm) {
       if (!fixture.warmupGoal) throw new Error(`Warm fixture ${fixture.id} is missing warmupGoal`);
       const warmupStarted = Date.now();
       const turn1Changed = await runTurn(
@@ -474,7 +499,9 @@ export async function shortPathMain(args = process.argv.slice(2)): Promise<void>
     for (const task of [...shortPathTasks, ...locateTasks])
       console.log(`${task.id}\tL${task.level}\t${task.scenario}\t${task.title}`);
     if (!options.list) {
-      console.log('\nChoose tasks explicitly; groups: micro|hinted|warm|repo|l6|l7|l8|l9|locate; or --level 1..9.');
+      console.log(
+        '\nChoose tasks explicitly; groups: micro|hinted|warm|repo|l6|l7|l8|l9|l10|locate; or --level 1..10.',
+      );
     }
     return;
   }

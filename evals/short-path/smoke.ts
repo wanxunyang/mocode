@@ -44,20 +44,23 @@ function checkInvariants(): void {
     const hasVerifier = task.files.some((file) => path.basename(file.path).startsWith('verify'));
     if (!hasVerifier) fail(`${task.id}: fixture has no verify file`);
     if (task.scenario === 'warm' && !task.warmupGoal) fail(`${task.id}: warm fixture missing warmupGoal`);
+    if (task.scenario === 'staged') {
+      if (!task.stages || task.stages.length < 2) fail(`${task.id}: staged fixture needs at least 2 stages`);
+      if (task.stages.some((stage) => !stage.trim())) fail(`${task.id}: staged fixture has an empty stage goal`);
+    }
+    if (task.scenario !== 'staged' && task.stages) fail(`${task.id}: non-staged fixture must not set stages`);
     if (task.scenario === 'repo' && !task.repoSnapshot) fail(`${task.id}: repo fixture must set repoSnapshot`);
     if (task.scenario !== 'repo' && task.repoSnapshot) fail(`${task.id}: non-repo fixture must not set repoSnapshot`);
   }
-  // L1-L6 每级 8-16 题;L7/L8/L9 按需求各配足 30 题(24-32 容差);
-  // L10 仍为预留定义,暂无题目。
+  // L1-L6 每级 8-16 题;L7-L10 按需求各配足 30 题(24-32 容差)。
   for (let level = 1; level <= 6; level++) {
     const n = byLevel.get(level) ?? 0;
     if (n < 8 || n > 16) fail(`level ${level}: expected 8-16 tasks, got ${n}`);
   }
-  for (const level of [7, 8, 9]) {
+  for (const level of [7, 8, 9, 10]) {
     const n = byLevel.get(level) ?? 0;
     if (n < 24 || n > 32) fail(`level ${level}: expected 24-32 tasks (target 30), got ${n}`);
   }
-  if ((byLevel.get(10) ?? 0) > 0) fail('level 10: reserved for future expansion, no tasks allowed yet');
   const distribution = [...byLevel.entries()]
     .sort(([a], [b]) => a - b)
     .map(([l, n]) => `L${l}=${n}`)
@@ -123,6 +126,7 @@ function sampleReport(): void {
       toolCalls: 3,
       mutationCalls: 1,
       readOnlyCalls: 1,
+      planUpdates: 0,
       modelRequests: 2,
       requestsBeforeFirstEdit: 1,
       readCallsBeforeFirstEdit: 1,

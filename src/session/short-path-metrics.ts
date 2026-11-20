@@ -20,6 +20,8 @@ export interface ShortPathEfficiency {
   toolCalls: number;
   mutationCalls: number;
   readOnlyCalls: number;
+  /** plan_update 调用次数——L10(staged)规划行为的主指标:长 horizon 是否用了持久计划。 */
+  planUpdates: number;
   modelRequests: number;
   /** 首个 mutation 前完成的模型请求数;整轮无 mutation 时为 null。 */
   requestsBeforeFirstEdit: number | null;
@@ -64,6 +66,7 @@ export function reduceShortPathEfficiency(events: readonly AgentTraceEvent[]): S
   let toolCalls = 0;
   let mutationCalls = 0;
   let readOnlyCalls = 0;
+  let planUpdates = 0;
   let modelRequests = 0;
   let firstEditSeen = false;
   let requestsBeforeFirstEdit: number | null = null;
@@ -154,6 +157,7 @@ export function reduceShortPathEfficiency(events: readonly AgentTraceEvent[]): S
       phases.finalModelRequests = 0;
       phases.finalModelDurationMs = 0;
       const tool = typeof event.data.tool === 'string' ? event.data.tool : '';
+      if (tool === 'plan_update') planUpdates += 1;
       if ((tool === 'edit_file' || tool === 'write_file') && !firstEditCall) firstEditCall = event;
       if (!READ_ONLY_TOOLS.has(tool)) continue;
       readOnlyCalls += 1;
@@ -217,6 +221,7 @@ export function reduceShortPathEfficiency(events: readonly AgentTraceEvent[]): S
     toolCalls,
     mutationCalls,
     readOnlyCalls,
+    planUpdates,
     modelRequests,
     requestsBeforeFirstEdit,
     readCallsBeforeFirstEdit,
