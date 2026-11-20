@@ -1,5 +1,8 @@
 import { MAX_OUTPUT } from '../constants.js';
 import type { Tool, ToolOutcome } from '../types.js';
+import { entriesAnchoredTo } from '../../memory/store.js';
+import { recordMemoryDelivery } from '../../memory/adoption.js';
+import { isMemoryEnabled } from '../../config/index.js';
 
 const FETCH_TIMEOUT_MS = 30000;
 const UA =
@@ -206,7 +209,64 @@ function renderBody(attempt: FetchAttempt, url: URL): string | ToolOutcome {
   if (out.length > MAX_OUTPUT) {
     out = out.slice(0, MAX_OUTPUT) + `\n...(已截断,原文 ${body.length} 字符)`;
   }
-  return out;
+  // R7.4:回注放在截断**之后**。放进 body 里会被 MAX_OUTPUT 切掉——那正是
+  // 「通道装了不亮」的经典形态(同 R13 的候选段先切后封顶),而不是偶发丢失。
+  return out + memoryHintForUrl(url.href);
+}
+
+/** 回注条数上限,与 read_file 的锚点回注同口径(R2.4)。 */
+const FETCH_MEMORY_HINT_LIMIT = 3;
+
+/**
+ * R7.4:这个页面被哪些记忆锚定过。
+ *
+ * 为什么 URL 锚点的消费者必须在这里而不是 `read_file`:URL 锚点当初落地时(R7.1)
+ * 就是**只记录不校验**(判定发生在同步召回热路径上,网络请求不能出现在那里),于是它唯一
+ * 的消费者只能是真正联网的那个工具——`web_fetch`。没有它,一批 `kind:'url'` 锚点永远
+ * 是死数据:存下了「这条记忆说的是哪个页面」,却没有任何时机让它出现。
+ *
+ * 与 `read_file` 回注的两处刻意不同:
+ *  ① **不做 fresh 过滤**。URL 锚点判定恒为 `unknown`(无法同步校验),拿「不是 fresh」
+ *     当理由滤掉会把整条通道滤空。改为在文案里明说「未校验内容」——让它只作为
+ *     「我有关于这个页面的笔记」的线索,而不是「页面现在就是这么写的」的证据。
+ *  ② 归一化后多路查表:同一个页面的 `…/x`、`…/x/`、`…/x#section` 在锚点里可能只存了
+ *     其中一种,而抓取时模型给的往往是另一种。URL 规范化是确定性行为,不算猜测。
+ */
+function memoryHintForUrl(href: string): string {
+  try {
+    if (!isMemoryEnabled()) return '';
+    const candidates = new Set<string>();
+    const pushVariant = (u: string): void => {
+      if (!u) return;
+      candidates.add(u);
+      candidates.add(u.replace(/#.*$/, ''));
+      const bare = u.replace(/#.*$/, '');
+      candidates.add(bare.endsWith('/') ? bare.slice(0, -1) : `${bare}/`);
+    };
+    pushVariant(href);
+
+    const hits: { id: string; name: string; summary: string }[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      for (const e of entriesAnchoredTo(candidate, { limit: FETCH_MEMORY_HINT_LIMIT, kind: 'url' })) {
+        if (seen.has(e.id)) continue;
+        seen.add(e.id);
+        hits.push({ id: e.id, name: e.name, summary: e.summary });
+        if (hits.length >= FETCH_MEMORY_HINT_LIMIT) break;
+      }
+      if (hits.length >= FETCH_MEMORY_HINT_LIMIT) break;
+    }
+    if (hits.length === 0) return '';
+    for (const h of hits) recordMemoryDelivery(h.id, 'anchor_read');
+    const lines = hits.map((e) => `- [${e.id}] ${e.name} — ${e.summary}`);
+    return (
+      `\n\n## Memory anchored to this page\n${lines.join('\n')}\n` +
+      `(Page content is NOT verified against these notes — treat them as pre-existing context, and correct them if this fetch contradicts them.)`
+    );
+  } catch {
+    // 记忆是增强通道:抓取本身成功不能被它拖坏(同 read_file 的 memoryHintFor)。
+    return '';
+  }
 }
 
 /** 直连被拦 + 代理也失败:两段原因都报,不掩盖代理尝试。 */

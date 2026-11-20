@@ -1,5 +1,5 @@
 /**
- * 记忆命令组:/memory · /reflect · /memory profile|confirm|drop|show|pause|export|import|forget
+ * 记忆命令组:/memory · /reflect · /memory profile|confirm|demote|drop|promote|show|pause|export|import|forget
  *
  * 只读概览 + 后台反思触发 + 长期画像检视/纠错 + **用户主权面**(R8:导出/导入/批量遗忘/暂停)。
  * /memory_switch /memory_status 是**配置写入**命令,与 /subagent /fe /mcp 同属 tool-group,
@@ -18,7 +18,10 @@ import {
   loadStalenessMap,
   listInternalizedProfile,
   listProfileCandidates,
+  listPromotableEntries,
+  promoteEntryToProfile,
   promoteEdge,
+  demoteProfileEdge,
   invalidateEdge,
   writeMemoryHealth,
   formatMemoryHealth,
@@ -59,14 +62,34 @@ function refreshSystemPrompt(ctx: Parameters<CommandHandler>[0]): void {
   ctx.refreshStatusBase(ctx.history);
 }
 
-/** 渲染 /profile:已内化(L2)与待确认候选(L1)两段。 */
+/**
+ * 渲染 /profile:已内化(L2)、待确认候选(L1)与可提升的 global 条目(R1.2)三段。
+ *
+ * R1.4 补上来源列:`prov` 直接回答「这条凭什么常驻在我的人设里」——用户亲述、
+ * 显式确认、多次行为印证、还是反思推断+高置信。没有它,内化段看起来是一堆无差别的断言。
+ */
 function renderProfile(): string {
   const internalized = listInternalizedProfile();
   const candidates = listProfileCandidates();
+  const promotable = listPromotableEntries();
   const ev = (e: { confirmed?: number; contradicted?: number } | undefined): string => {
     const c = e?.confirmed ?? 0;
     const x = e?.contradicted ?? 0;
     return c || x ? ` [印证${c}/相悖${x}]` : '';
+  };
+  const provMark = (p: string | undefined): string => {
+    switch (p) {
+      case 'user_said':
+        return '亲述';
+      case 'user_confirmed':
+        return '已确认';
+      case 'tool_observed':
+        return '工具观测';
+      case 'reflection':
+        return '反思推断';
+      default:
+        return '未标注';
+    }
   };
   const lines: string[] = [];
   lines.push(`${ui.accent}长期画像(已内化,每轮常驻 About you)${ui.reset}`);
@@ -74,7 +97,11 @@ function renderProfile(): string {
     lines.push(`${ui.dim}  (暂无;用户亲述/确认,或多次行为印证零反驳的稳定事实才会进这里)${ui.reset}`);
   } else {
     for (const c of internalized) {
-      lines.push(`  ${ui.accent}${c.edge.id}${ui.reset}  ${c.text}${ui.dim}${ev(c.edge.evidence)}${ui.reset}`);
+      lines.push(
+        `  ${ui.accent}${c.edge.id}${ui.reset}  ${c.text}${ui.dim} [${provMark(c.edge.prov)}${
+          typeof c.edge.confidence === 'number' ? ` ${c.edge.confidence}` : ''
+        }${ev(c.edge.evidence)}]${ui.reset}`,
+      );
     }
   }
   lines.push('');
@@ -84,12 +111,27 @@ function renderProfile(): string {
   } else {
     for (const c of candidates) {
       lines.push(
-        `  ${ui.dim}${c.edge.id}${ui.reset}  ${c.text} ${ui.dim}[conf ${c.edge.confidence ?? '?'}${ev(c.edge.evidence)}]${ui.reset}`,
+        `  ${ui.dim}${c.edge.id}${ui.reset}  ${c.text} ${ui.dim}[${provMark(c.edge.prov)} conf ${c.edge.confidence ?? '?'}${ev(c.edge.evidence)}]${ui.reset}`,
       );
     }
   }
   lines.push('');
-  lines.push(`${ui.dim}/memory confirm <edge-id> 确认候选并内化 · /memory drop <edge-id> 撤销某条${ui.reset}`);
+  // R1.2:global 条目与画像边本来是两条互不相通的轨道——这条段就是把「你反复说过的
+  // 那条记忆」显式摆出来,让用户决定要不要它变成每轮常驻的人设事实。
+  lines.push(`${ui.accent}可提升为画像的 global 条目(仍是可检索条目,未内化)${ui.reset}`);
+  if (promotable.length === 0) {
+    lines.push(`${ui.dim}  (暂无)${ui.reset}`);
+  } else {
+    for (const p of promotable) {
+      lines.push(
+        `  ${ui.dim}${p.entry.id}${ui.reset}  ${p.entry.summary} ${ui.dim}[${p.entry.type} → ${p.suggestedRelation}]${ui.reset}`,
+      );
+    }
+  }
+  lines.push('');
+  lines.push(
+    `${ui.dim}/memory confirm|demote <edge-id> 升级/降级画像 · /memory drop <edge-id> 撤销 · /memory promote <id> 把条目提升为画像${ui.reset}`,
+  );
   return lines.join('\n') + '\n';
 }
 
@@ -423,6 +465,55 @@ export const memoryCommands: CommandHandler[] = [
     }
     refreshSystemPrompt(ctx);
     layout.contentWrite(`${ui.dim}(已撤销画像 [${edgeId}],时序失效、可审计;下一轮 About you 不再含它)${ui.reset}\n`);
+    return next();
+  },
+  (ctx) => {
+    if (!ctx.line.startsWith('/memory demote')) return unhandled();
+    const edgeId = ctx.line.slice('/memory demote'.length).trim();
+    if (!edgeId) {
+      layout.contentWrite(`${ui.dim}用法:/memory demote <edge-id>(先 /memory profile 看内化列表)${ui.reset}\n`);
+      return next();
+    }
+    const r = demoteProfileEdge(edgeId);
+    if (!r.ok) {
+      layout.contentWrite(`${ui.dim}(降级失败:${r.reason})${ui.reset}\n`);
+      return next();
+    }
+    refreshSystemPrompt(ctx);
+    layout.contentWrite(
+      `${ui.dim}(已降级 [${edgeId}] 回候选:下一轮 About you 不再含它,用 /memory confirm 可翻案)${ui.reset}\n`,
+    );
+    return next();
+  },
+  // ── R1.2 global 条目 → 画像边 ───────────────────────────────────────────
+  (ctx) => {
+    if (!ctx.line.startsWith('/memory promote')) return unhandled();
+    const arg = ctx.line.slice('/memory promote'.length).trim();
+    if (!arg) {
+      layout.contentWrite(
+        `${ui.dim}用法:/memory promote <id> [relation] [dst](先 /memory profile 看可提升段)${ui.reset}\n`,
+      );
+      return next();
+    }
+    // 支持前缀匹配,同 /memory show:条目 id 很长,用户常只记得前几个字符。
+    const [idArg, relation, dst] = arg.split(/\s+/);
+    const all = loadAll();
+    const hit = all.find((e) => e.id === idArg) ?? all.find((e) => e.id.startsWith(idArg));
+    if (!hit) {
+      layout.contentWrite(`${ui.dim}(找不到记忆 [${idArg}],用 /memory 概览或 /memory profile 看候选)${ui.reset}\n`);
+      return next();
+    }
+    const r = promoteEntryToProfile(hit.id, { relation, dst });
+    if (!r.ok) {
+      layout.contentWrite(`${ui.dim}(提升失败:${r.reason};只有 global 的 fact/feedback 条目可提升)${ui.reset}\n`);
+      return next();
+    }
+    refreshSystemPrompt(ctx);
+    layout.contentWrite(
+      r.duplicate
+        ? `${ui.dim}(该条目此前已提升为画像 [${r.edgeId}],未重复写入)${ui.reset}\n`
+        : `${ui.dim}(已把条目 [${hit.id}] 提升为画像边 [${r.edgeId}],下一轮起常驻 About you;条目本身保留)${ui.reset}\n`,
+    );
     return next();
   },
   // ── R8.4 单条详情 ──────────────────────────────────────────────────────

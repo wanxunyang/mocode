@@ -547,18 +547,22 @@ export function loadAnchorStaleMap(all: MemoryEntry[] = loadAll()): Map<string, 
  */
 export function entriesAnchoredTo(
   anchorPath: string,
-  opts: { limit?: number; activeOnly?: boolean } = {},
+  opts: { limit?: number; activeOnly?: boolean; kind?: 'file' | 'dir' | 'url' } = {},
 ): MemoryEntry[] {
   const limit = Math.max(1, opts.limit ?? 3);
   const activeOnly = opts.activeOnly ?? true;
+  // R7.4:缺省仍是 file —— 所有 R2 时代的调用方(read_file 回注、反向索引用法)
+  // 语义不变。URL 锚点由 web_fetch 显式传 kind:'url' 才参与,因为同一个字符串
+  // 「https://x」既是页面地址也可能被写成文件名,混在一起会互相串味。
+  const wantKind = opts.kind ?? 'file';
   const out: MemoryEntry[] = [];
   for (const e of loadAll()) {
     if (!e.anchors || e.anchors.length === 0) continue;
     if (activeOnly && e.status !== 'active') continue;
-    // R7.1:只认 file 锚点。调用方是 `read_file`(读到一个文件 → 找关于它的记忆),
+    // R7.1:按 kind 过滤。调用方是 `read_file`(读到一个文件 → 找关于它的记忆),
     // 目录/URL 锚点即便路径字符串相同也不是同一件事——一条「这条目录里有什么」的记忆
     // 不该在有人读到同名文件时冒出来。
-    if (!e.anchors.some((a) => (a.kind ?? 'file') === 'file' && a.path === anchorPath)) continue;
+    if (!e.anchors.some((a) => (a.kind ?? 'file') === wantKind && a.path === anchorPath)) continue;
     out.push(e);
     if (out.length >= limit) break;
   }

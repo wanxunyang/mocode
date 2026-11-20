@@ -10,12 +10,16 @@
 
 import {
   loadScopeGraph,
+  addTriple,
   canonicalizePrimaryPerson,
+  ensurePrimaryPerson,
   migrateLegacyProfileProvenance,
   PRIMARY_PERSON_ID,
   type GraphEdge,
   type GraphEntity,
 } from './graph.js';
+import { loadAll, type MemoryEntry } from './store.js';
+import { normalizeRelation } from './relation-vocab.js';
 
 /** β(1,1) 后验:P(信念为真 | 证据)。confirmed/contradicted 来自反思对对话行为的计票。 */
 export function edgePosterior(e: GraphEdge): number {
@@ -215,6 +219,95 @@ export function listProfileCandidates(limit: number = 10): ProfileCandidate[] {
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/**
+ * R1.2 可提升为画像的 global 条目。
+ *
+ * 为什么需要这条通道:global 条目与画像边是两条互不相通的轨道——条目进 Memory Index
+ * (会衰减、需检索),画像边走 About you(每轮常驻)。真实库长期停在「20 条 global 条目
+ * 里 14 条 active,却一条都不进 About you」,用户说了十次的事仍然只算「一条可检索的记录」。
+ *
+ * 只收 fact/feedback:这两类天然是「关于用户这个人」的陈述;reference 多是外部文档与
+ * 器材参数,pitfall/decision 是过程知识,硬提升会把 About you 塞成杂物间。episode 是事件流,
+ * 永远不参与(同 R6.3)。
+ *
+ * 已经有画像边指向的条目(边的 `sourceEntry`)不再提议:重复提议会让用户以为没生效。
+ */
+export interface PromotableEntry {
+  entry: MemoryEntry;
+  /** 建议关系:`feedback`(用户硬性要求)→ `constraint`,其余 → `related_to`。 */
+  suggestedRelation: string;
+}
+
+export function listPromotableEntries(limit: number = 8): PromotableEntry[] {
+  const g = loadScopeGraph('global');
+  const linked = new Set<string>();
+  for (const e of g.edges) {
+    if (!e.invalidAt && e.sourceEntry) linked.add(e.sourceEntry);
+  }
+  return loadAll()
+    .filter((e) => e.status === 'active' && e.scope === 'global' && e.type !== 'episode')
+    .filter((e) => e.type === 'fact' || e.type === 'feedback')
+    .filter((e) => !linked.has(e.id))
+    .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
+    .slice(0, Math.max(1, limit))
+    .map((entry) => ({ entry, suggestedRelation: entry.type === 'feedback' ? 'constraint' : 'related_to' }));
+}
+
+export interface PromoteEntryOptions {
+  /** 画像关系,缺省按条目类型推导(见 `PromotableEntry.suggestedRelation`)。 */
+  relation?: string;
+  /** 目标实体名,缺省用条目 name。 */
+  dst?: string;
+}
+
+export type PromoteEntryResult = { ok: true; edgeId: string; duplicate: boolean } | { ok: false; reason: string };
+
+/**
+ * R1.2 把一条 global 条目提升为画像边(挂 person-primary,带 `sourceEntry` 出处)。
+ *
+ * 以 `prov:'user_said'` 落库:这是**用户显式动作**(`/memory promote`),等同于用户亲口
+ * 说的长期事实,因此直接达到 L2 内化门槛。这与反思推断的 `reflection`/0.4 候选是两个
+ * 不同的入口,共用同一条写入漏斗(addTriple 负责单值关系替换与 scope 守卫)。
+ *
+ * 条目本身**不变**(不删除、不改 status):它是这条画像的出处,删了就再也回答不了
+ * 「凭什么把这条写进我的人设」。
+ */
+export function promoteEntryToProfile(id: string, opts: PromoteEntryOptions = {}): PromoteEntryResult {
+  const entry = loadAll().find((e) => e.id === id);
+  if (!entry) return { ok: false, reason: 'not-found' };
+  if (entry.status !== 'active') return { ok: false, reason: `entry-${entry.status}` };
+  if (entry.type === 'episode') return { ok: false, reason: 'episode-not-profile' };
+  // project 条目描述的是本仓库,提升会把「src/x.ts 怎么实现」塞进 About you。
+  // 与 R0.6.2 的 scope 守卫同一判据:人设只收关于人的稳定事实。
+  if (entry.scope !== 'global') return { ok: false, reason: 'project-entry' };
+
+  const rawRelation = opts.relation?.trim();
+  const relation = normalizeRelation(rawRelation || (entry.type === 'feedback' ? 'constraint' : 'related_to'));
+  if (!relation) return { ok: false, reason: 'bad-relation' };
+  const dst = (opts.dst?.trim() || entry.name).trim();
+  if (!dst) return { ok: false, reason: 'bad-dst' };
+
+  let personId: string;
+  try {
+    personId = ensurePrimaryPerson().id;
+  } catch {
+    personId = PRIMARY_PERSON_ID;
+  }
+  const r = addTriple({
+    src: personId,
+    relation,
+    dst,
+    // fact 用条目 summary:它才是用户认可的表述,由手写 relation 标签拼出来的句子会失真。
+    fact: entry.summary.trim() || undefined,
+    scope: 'global',
+    prov: 'user_said',
+    confidence: 0.9,
+    sourceEntry: entry.id,
+  });
+  if (!r.ok) return { ok: false, reason: r.reason };
+  return { ok: true, edgeId: r.edgeId, duplicate: !!r.duplicate };
 }
 
 let personaInitialized = false;

@@ -514,6 +514,35 @@ export function promoteEdge(edgeId: string): EdgeMutationResult {
   return { ok: true };
 }
 
+/**
+ * R1.4 手动降级:把一条已内化的画像边退回 L1 候选。
+ *
+ * 与 `invalidateEdge` 的区别是**不失效**:边仍然 active,只是达不到内化门槛,于是从
+ * About you 消失、留下来还能在 `/memory profile` 的候选段看到、也能被日后的行为证据
+ * 重新抬回去。用户说「这条不对但别删」时,删掉(失效)反而是更重的动作。
+ *
+ * 实现只动三个字段:`prov → reflection`、`confidence → 0.4`、`evidence → 0`。
+ * 必须同时归零 evidence——否则一条靠 3 次行为印证自动转正的边,单改 prov 后仍会被
+ * `isInternalizedEdge` 的「≥3 confirm 且零反驳」通道判为内化,降级等于没发生。
+ */
+export function demoteProfileEdge(edgeId: string): EdgeMutationResult {
+  const blocked = memoryWriteBlockReason();
+  if (blocked) return { ok: false, reason: `write-${blocked}` };
+  const id = edgeId.trim();
+  if (!id) return { ok: false, reason: 'missing edge id' };
+  const scope: MemoryScope = 'global';
+  const g = loadScopeGraph(scope);
+  const e = g.edges.find((x) => x.id === id);
+  if (!e) return { ok: false, reason: 'not-found' };
+  if (e.invalidAt) return { ok: false, reason: 'edge-invalid' };
+  if (e.src !== PRIMARY_PERSON_ID) return { ok: false, reason: 'not-a-profile-edge' };
+  e.prov = 'reflection';
+  e.confidence = 0.4;
+  e.evidence = { confirmed: 0, contradicted: 0 };
+  writeGraphForScope(scope, g);
+  return { ok: true };
+}
+
 /** 环境证据投票方向:本轮对话行为与该信念一致(confirm)或相悖(contradict)。 */
 export type EdgeVote = 'confirm' | 'contradict';
 

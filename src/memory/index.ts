@@ -69,6 +69,7 @@ export {
   canonicalizePrimaryPerson,
   invalidateEdge,
   promoteEdge,
+  demoteProfileEdge,
   voteEdge,
   invalidateProfileEdges,
   migrateLegacyProfileProvenance,
@@ -90,10 +91,16 @@ export {
   isInternalizedEdge,
   listProfileCandidates,
   listInternalizedProfile,
+  // R1.2:global 条目 → 画像边
+  listPromotableEntries,
+  promoteEntryToProfile,
   inspectPrimaryProfile,
   __resetPersonaInitForTests,
   ABOUT_YOU_MAX_CHARS,
   type ProfileCandidate,
+  type PromotableEntry,
+  type PromoteEntryOptions,
+  type PromoteEntryResult,
 } from './persona.js';
 
 export { buildProjectGraphHint, GRAPH_HINT_MAX_CHARS } from './recall.js';
