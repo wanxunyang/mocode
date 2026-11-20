@@ -1,6 +1,9 @@
 import { hintedTasks } from './fixtures-hinted.js';
 import { l6TasksA } from './fixtures-l6a.js';
 import { l6TasksB } from './fixtures-l6b.js';
+import { l7TasksA } from './fixtures-l7a.js';
+import { l7TasksB } from './fixtures-l7b.js';
+import { l7TasksC } from './fixtures-l7c.js';
 import { microTasks } from './fixtures-micro.js';
 import { repoTasks } from './fixtures-repo.js';
 import { warmTasks } from './fixtures-warm.js';
@@ -14,9 +17,12 @@ export const shortPathTasks: ShortPathTask[] = [
   ...repoTasks,
   ...l6TasksA,
   ...l6TasksB,
+  ...l7TasksA,
+  ...l7TasksB,
+  ...l7TasksC,
 ];
 
-export const SHORT_PATH_GROUPS = ['micro', 'hinted', 'warm', 'repo', 'l6', 'locate'] as const;
+export const SHORT_PATH_GROUPS = ['micro', 'hinted', 'warm', 'repo', 'l6', 'l7', 'locate'] as const;
 export type ShortPathGroup = (typeof SHORT_PATH_GROUPS)[number];
 
 export function groupTasks(group: ShortPathGroup): ShortPathTask[] {
@@ -31,6 +37,8 @@ export function groupTasks(group: ShortPathGroup): ShortPathTask[] {
       return repoTasks;
     case 'l6':
       return [...l6TasksA, ...l6TasksB];
+    case 'l7':
+      return [...l7TasksA, ...l7TasksB, ...l7TasksC];
     case 'locate':
       return locateTasks;
   }
@@ -47,11 +55,11 @@ export function selectionScenario(tasks: readonly ShortPathTask[]): ShortPathSce
   return [...scenarios][0];
 }
 
-/** 按复杂度等级选题(L1-L5 已覆盖;--level 入口)。level 与 scenario 一一映射,天然满足单场景强制。 */
+/** 按复杂度等级选题(L1-L7 已覆盖;--level 入口)。level 与 scenario 一一映射,天然满足单场景强制。 */
 export function selectByLevel(level: number): ShortPathTask[] {
   const selected = shortPathTasks.filter((task) => task.level === level);
   if (selected.length === 0) {
-    throw new Error(`No short-path tasks at level ${level}; covered levels are 1-5 (L6-L10 reserved).`);
+    throw new Error(`No short-path tasks at level ${level}; covered levels are 1-7 (L8-L10 reserved).`);
   }
   return selected;
 }

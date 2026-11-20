@@ -13,19 +13,19 @@ export type ShortPathScenario = 'micro' | 'hinted' | 'warm' | 'repo';
 /**
  * 复杂度分级(L1-L10,对标业界 SWE-bench/Terminal-Bench/METR time-horizon 的分层口径)。
  * level 与 scenario 正交:level 是「任务复杂度」,scenario 是「运行形态/上下文供给」。
- * L1-L5 已全覆盖;L6-L10 为后续扩展预留(需要更大的 fixture 仓库与更高预算):
+ * L1-L7 已全覆盖;L8-L10 为后续扩展预留(需要更大的 fixture 仓库与更高预算):
  * - L1  机械单点:单文件单处修改,无需理解逻辑(常量/拼写/导出缺失/文案)。
  * - L2  单文件逻辑修复:需理解函数内行为(边界条件/异步/正则/算法小错)。
  * - L3  多文件局部修复:2-3 文件调用链,带精确提示(路径/堆栈/复现)。
  * - L4  会话内上下文延续:先建立上下文再追加小改动(warm)。
  * - L5  真实仓库定位 + 增量修改:陌生仓库里定位 leaf 模块并做增量任务(repo)。
  * - L6  多文件功能开发:新增功能,多文件协同设计,无现成模板(l6:只给文件名+签名+行为契约)。
- * - L7  测试驱动修复/重构:按(新增)测试补实现或重构,含 CRLF/事务等边界语义。
+ * - L7  测试驱动修复/重构:按(新增)测试补实现或重构,含 CRLF/事务等边界语义(l7:verify 即规格)。
  * - L8  跨模块重构:API 变更跨包传导,monorepo 边界,契约同步。
  * - L9  系统级任务:并发/事务/缓存/流式等横切语义,性能与正确性双约束。
  * - L10 长程工程:架构级、多阶段规格演进,需要自主规划与多次验证的长 horizon 任务。
  */
-export type ComplexityLevel = 1 | 2 | 3 | 4 | 5 | 6;
+export type ComplexityLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 export interface ShortPathFileFixture {
   path: string;
