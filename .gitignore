@@ -26,6 +26,11 @@ AGENTS.md
 .claude/
 .agents/
 .workbuddy/
+# DSH harness 本地状态(项目级记忆落 .dsh/storages/,与 .mocode 同类,不入库;
+# 若要跨机器分享项目记忆,删掉本行并显式 add 具体 json)。
+.dsh/
+# Windows 文件权限修复脚本的备份/报告目录(诊断产物,按需重建,不入库)。
+.acl-recovery/
 dist-tests/
 semantic-review/
 
