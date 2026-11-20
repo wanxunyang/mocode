@@ -1961,3 +1961,60 @@ for (const pipeline of ['legacy', 'staged'] as const) {
     }
   });
 }
+
+test('探索连击 e2e:真实 read_file 连读 7 个新文件 → 第 8 个请求的 ephemeral 出现一次性提醒', async () => {
+  // 用**真实** read_file 而非假名工具:守卫按 read_file/grep/glob 匹配,假名会绕过
+  // explored 标记(单测里踩过的坑)——只有 e2e 能锁住「生产工具名 ↔ 守卫集合」不漂移。
+  const root = mkdtempSync(join(tmpdir(), 'mocode-exploration-streak-'));
+  for (let i = 1; i <= 7; i++) writeFileSync(join(root, `f${i}.txt`), `content-${i}`, 'utf8');
+  const prevRoot = setSandboxRoot(root);
+  const requests: Array<{ messages?: ChatMessage[] }> = [];
+  let step = 0;
+  __setChatCreateImpl(async (body) => {
+    step += 1;
+    requests.push(body as unknown as { messages?: ChatMessage[] });
+    if (step <= 7) {
+      return sseStream([
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: `streak-${step}`, function: { name: 'read_file', arguments: `{"path":"f${step}.txt"}` } },
+            ],
+          },
+        },
+      ]);
+    }
+    return sseStream([{ delta: { content: 'done' } }]);
+  });
+  try {
+    const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
+    const result = await runAgentCore({
+      history,
+      userInput: '看看这些文件',
+      hooks: {},
+      toolPolicy: new ToolPolicyController({ id: 'streak-e2e', maxExpansions: 0 }),
+      permissionPrompt: () => Promise.resolve({ action: 'cancelled' }),
+    });
+    assert.equal(result.completed, true);
+    // 前 7 个请求无提醒(连击 1..6);第 8 个请求(结算第 7 批后)出现一次性 advisory。
+    for (let i = 0; i < 7; i++) {
+      const msgs = requests[i]?.messages ?? [];
+      assert.ok(
+        !msgs.some((m) => String((m as { content?: string }).content ?? '').includes('## Long exploration')),
+        `第 ${i + 1} 个请求不该有连击提醒`,
+      );
+    }
+    const eighth = (requests[7]?.messages ?? []).at(-1);
+    assert.equal(eighth?.role, 'system', '提醒应在第 8 请求末尾的 ephemeral system 段');
+    assert.match(String(eighth?.content ?? ''), /## Long exploration without a change/);
+    assert.match(String(eighth?.content ?? ''), /7 recent steps/);
+    assert.ok(
+      !history.some((m) => String((m as { content?: string }).content ?? '').includes('## Long exploration')),
+      'ephemeral 提醒不得落进 history',
+    );
+  } finally {
+    __setChatCreateImpl(null);
+    setSandboxRoot(prevRoot);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

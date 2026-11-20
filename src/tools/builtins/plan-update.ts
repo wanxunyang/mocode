@@ -49,7 +49,8 @@ export const planUpdateTool: Tool = {
         type: 'array',
         description:
           `Full replacement step list (1-${PLAN_MAX_STEPS}). At most one step may be in_progress. ` +
-          'Each step should carry both a short `title` and a detailed `content`.',
+          'Each step should carry both a short `title` and a detailed `content`. ' +
+          'Prefer the fewest steps and files that reliably deliver the goal; drop steps that do not serve it.',
         items: {
           type: 'object',
           properties: {

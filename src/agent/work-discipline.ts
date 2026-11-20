@@ -6,6 +6,8 @@ export type ModelFamily = 'anthropic' | 'openai' | 'qwen' | 'other';
 export const PLAN_USAGE_GUIDANCE =
   'For tool-using work, call `plan_update` before broad investigation or implementation when the user requests a plan, ' +
   'the task has distinct deliverables or at least three substantive phases, crosses components with separate checks, risks context loss, or needs a durable handoff. ' +
+  'The plan is the shortest reliable path, not a wishlist: fewest steps and fewest files that deliver the goal — one step per coherent change with its target files, ' +
+  'verification as the single final step, and no steps that do not serve the goal. Gather only what the plan needs (entry points and owning files) before writing it, then execute in order. ' +
   'If a focused check reveals that the task meets these criteria, create or update the plan before continuing. Reuse a plan that already fits the task. ' +
   'Locating, editing and checking one focused change count as one phase.';
 
