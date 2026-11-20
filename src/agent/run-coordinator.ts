@@ -17,7 +17,6 @@ import { ADD_TOOL_GROUPS_TOOL_NAME } from '../config/profiles.js';
 import { defaultAgentRuntimeContext, type AgentRuntimeContext } from './runtime-context.js';
 import type { AgentRunOptions, AgentRunResult } from './run-contracts.js';
 import { buildMentionedFilesReminder } from './mentioned-files.js';
-import { buildTaskScaleDirective, classifyLargeTask } from './task-scale.js';
 import { runModelTurn } from './model-turn.js';
 import { runToolTurn } from './tool-turn.js';
 import { createShortPathCompletion } from './short-path-completion.js';
@@ -118,29 +117,17 @@ export async function runAgentCoreLegacy(
   // core 不读记忆库,否则每个 agent 单测都会去读真实的 ~/.mocode/memory.jsonl,
   // 测试既失去隔离性、断言也会被本机记忆内容污染;spawn 不传即天然零注入。
   const memoryRecall = opts.memoryRecall ?? '';
-  // 本用户轮的纯文本部分(图片等非文本 part 不参与),mentionedFiles 与大任务分类共用。
-  const userInputText =
+  // 短路径优化:从本用户轮文本确定性提取已知名文件(存在性过滤),生成 ephemeral
+  // 近因提示。只对 string/含 text part 的输入生效;cwd 即 workspace(REPL 与 eval 一致)。
+  const mentionedFilesReminder = buildMentionedFilesReminder(
     typeof opts.userInput === 'string'
       ? opts.userInput
       : opts.userInput
           .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
           .map((part) => part.text)
-          .join('\n');
-  // 短路径优化:从本用户轮文本确定性提取已知名文件(存在性过滤),生成 ephemeral
-  // 近因提示。只对 string/含 text part 的输入生效;cwd 即 workspace(REPL 与 eval 一致)。
-  const mentionedFilesReminder = buildMentionedFilesReminder(userInputText, process.cwd());
-  // 大任务判定(run 开头一次,见 task-scale.ts):真实用户轮 + auto 模式 + 无活跃 plan
-  // 时,整 run 注入「先规划最短路径」近场指令;子 agent(委派提示已带任务)与 plan
-  // 模式(整轮就是规划)不注入。continueFromHistory 是 plan 审批后的合成执行轮,
-  // plan 已存在,同样跳过。反向 nag 的跟踪在 tool-turn(planState)。
-  const largeTask =
-    !opts.suppressOpeningAnalysis &&
-    !opts.continueFromHistory &&
-    ctx.getAgentMode() === 'auto' &&
-    classifyLargeTask(userInputText);
-  const taskScaleDirective = largeTask
-    ? buildTaskScaleDirective(userInputText, { hasActivePlan: Boolean(ctx.extractActivePlanSection()) })
-    : '';
+          .join('\n'),
+    process.cwd(),
+  );
   const runtimeToolSchemas: OpenAI.Chat.Completions.ChatCompletionTool[] = ctx.toolRuntime.tools.map((tool) => ({
     type: 'function',
     function: {
@@ -171,7 +158,7 @@ export async function runAgentCoreLegacy(
   let shortPathCompleted = false;
   const turnLifecycle = createTurnLifecycle(opts, ctx, stages, savedMode);
   const { usageMeter, emitTrace, traceTurnId } = turnLifecycle;
-  const toolTurnPlanState = { stepsSincePlanTouch: 0, stepsWithoutPlan: 0, largeTaskNagsSent: 0 };
+  const toolTurnPlanState = { stepsSincePlanTouch: 0 };
   if (!opts.continueFromHistory) historyManager.appendUserTurn(userInput);
   // P2:每用户 turn 一个重复读 scope,经 dispatcher → ToolContext 透传给 read_file。
   const readDedup = createReadDedup();
@@ -349,7 +336,6 @@ export async function runAgentCoreLegacy(
           readDedup,
           memoryRecall,
           mentionedFilesReminder,
-          taskScaleDirective,
           liveUpdateReminder: hasLiveUserUpdates ? liveUpdateReminder : undefined,
           // #convergence A:一次性提醒,取走即清空;未踩线时是 undefined。
           noProgressReminder: progressGuard.takeReminder(),
@@ -383,7 +369,6 @@ export async function runAgentCoreLegacy(
             opening,
             maxSteps,
             planState: toolTurnPlanState,
-            largeTask,
             turnLifecycle,
             cancellationLifecycle,
             terminationPolicy,
