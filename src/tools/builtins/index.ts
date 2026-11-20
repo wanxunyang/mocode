@@ -29,22 +29,64 @@ import { computerTool } from './computer.js';
 import { runFlowTool } from './run-flow.js';
 import { sessionSearchTool } from './session-search.js';
 
-/**
- * 所有内置工具,按注册顺序排列。
- * 加新工具:在本目录新建 `xxx.ts` 导出一个 Tool,再在下面数组里加一行。无需改 agent / llm。
- *
- * memory_* 始终注册进 registry（JSONL store 仍为懒加载）；主 Agent 是否看见它们由每 turn
- * ToolPolicy 的 memory-read / memory-write 簇决定，MEMORY_ENABLED=false 可作 capability veto。
- * 未传 ToolPolicy 的旧嵌入调用仍走 legacy profile 过滤。
- */
-
 const pathResource = (args: Record<string, unknown>): string[] =>
   typeof args.path === 'string' && args.path ? [`file:${args.path}`] : ['workspace'];
 const workspaceResource = (): string[] => ['workspace'];
 const memoryResource = (): string[] => ['memory-store'];
 
-/** 导出供审计测试:能力声明是单一事实源,测试直接断言这张表(而非重新枚举一遍工具名)。 */
-export const CAPABILITIES: Record<string, ToolCapabilities> = {
+/**
+ * 所有内置工具:name → 工具。**单一事实源**。
+ *
+ * 加新工具:在本目录新建 `xxx.ts` 导出一个 Tool,在这张表里加一行,再到下面的 CAPABILITIES
+ * 声明能力。两处漏任一处都是**编译错误**(`CAPABILITIES` 的键类型是 `keyof typeof BUILTIN_TOOLS`),
+ * 不再依赖「加工具时记得改两处」的人为约定。
+ *
+ * 顺序即注册顺序(Object.keys 保持插入顺序)。原先数组 + 能力表两份清单分开维护,
+ * 漏一行会造成「工具存在但能力查不到 → 运行期静默降级成 unknown/serial」——这条路径现在编译期断开。
+ *
+ * memory_* 始终注册进 registry（JSONL store 仍为懒加载）；主 Agent 是否看见它们由每 turn
+ * ToolPolicy 的 memory-read / memory-write 簇决定，MEMORY_ENABLED=false 可作 capability veto。
+ * 未传 ToolPolicy 的旧嵌入调用仍走 legacy profile 过滤。
+ */
+export const BUILTIN_TOOLS = {
+  read_file: readFileTool,
+  screenshot: screenshotTool,
+  write_file: writeFileTool,
+  edit_file: editFileTool,
+  run_command: runCommandTool,
+  dev_server: devServerTool,
+  browser: browserTool,
+  glob: globTool,
+  grep: grepTool,
+  web_search: webSearchTool,
+  web_fetch: webFetchTool,
+  use_skill: useSkillTool,
+  run_skill: runSkillTool,
+  ask_human: askHumanTool,
+  plan_update: planUpdateTool,
+  note_append: noteAppendTool,
+  memory_save: memorySaveTool,
+  memory_search: memorySearchTool,
+  memory_list: memoryListTool,
+  memory_update: memoryUpdateTool,
+  memory_forget: memoryForgetTool,
+  memory_graph: memoryGraphTool,
+  'sub-agent': subAgentTool,
+  arena: arenaTool,
+  message_bus: messageBusTool,
+  computer: computerTool,
+  run_flow: runFlowTool,
+  session_search: sessionSearchTool,
+} as const satisfies Record<string, Tool>;
+
+/** 内置工具名的字面量联合。新增工具自动进入这个类型,无需手工同步。 */
+export type BuiltinToolName = keyof typeof BUILTIN_TOOLS;
+
+/**
+ * 导出供审计测试:能力声明是单一事实源,测试直接断言这张表(而非重新枚举一遍工具名)。
+ * 键类型是 `BuiltinToolName` —— 漏声明/多声明都是编译错误。
+ */
+export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   read_file: { effect: 'read', concurrency: 'parallel', resources: pathResource },
   screenshot: { effect: 'process', concurrency: 'serial', resources: workspaceResource, supportsAbort: true },
   write_file: {
@@ -115,41 +157,13 @@ export const CAPABILITIES: Record<string, ToolCapabilities> = {
   message_bus: { effect: 'write', concurrency: 'serial', resources: () => ['message-bus'] },
 };
 
-const rawBuiltinTools: Tool[] = [
-  readFileTool,
-  screenshotTool,
-  writeFileTool,
-  editFileTool,
-  runCommandTool,
-  devServerTool,
-  browserTool,
-  globTool,
-  grepTool,
-  webSearchTool,
-  webFetchTool,
-  useSkillTool,
-  runSkillTool,
-  askHumanTool,
-  planUpdateTool,
-  noteAppendTool,
-  memorySaveTool,
-  memorySearchTool,
-  memoryListTool,
-  memoryUpdateTool,
-  memoryForgetTool,
-  memoryGraphTool,
-  subAgentTool,
-  arenaTool,
-  messageBusTool,
-  computerTool,
-  runFlowTool,
-  sessionSearchTool,
-];
-
-/** 所有内置工具均携带显式能力；新增工具遗漏声明时 registry 会保守串行。 */
-export const builtinTools: Tool[] = rawBuiltinTools.map((tool) => ({
-  ...tool,
-  capabilities: CAPABILITIES[tool.name],
+/**
+ * 所有内置工具均携带显式能力。键类型已在编译期保证一一对应;
+ * registry 的 unknown/serial 兜底只作纵深防御(外部注入的 MCP 工具没有静态能力表)。
+ */
+export const builtinTools: Tool[] = (Object.keys(BUILTIN_TOOLS) as BuiltinToolName[]).map((name) => ({
+  ...BUILTIN_TOOLS[name],
+  capabilities: CAPABILITIES[name],
 }));
 
 // 自注册:registry 不再顶层 import builtins(破模块循环,见 registry.ts 顶部注释),改为本模块
