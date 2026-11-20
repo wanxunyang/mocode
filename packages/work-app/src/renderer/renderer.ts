@@ -29,6 +29,7 @@ import { changesBarHtml, type ChangesBarFile, type ChangesBarLabels } from './ch
 import { checkCommand, type PackageManager } from '../checks.js';
 // 空间内联区/展开区都要把「任务」与「终端会话」按时间混排：规则单独成纯函数，可单测。
 import { splitSpaceEntries, isActiveTaskStatus, type SpaceEntry } from './space-entries.js';
+import { splitRecentTasks } from './recent-tasks.js';
 import {
   reasoningCapabilityForPreset,
   type EffortValue,
@@ -1353,6 +1354,12 @@ async function refreshSpaceSessions(): Promise<void> {
 const openMoreProjects = new Set<string>();
 
 /**
+ * 「任务」分组的「更多」是否展开。同样是模块级：侧栏重建会重铺模板，
+ * 展开态不能因为一次状态刷新就弹回去。
+ */
+let recentTasksOpen = false;
+
+/**
  * 展开「更多」时从磁盘取回的全量会话（每个空间只取一次）。
  *
  * 首屏只有每空间最近 20 条的批量快照（spaceSessions），展开区的会话可能不全；真要找旧
@@ -1409,8 +1416,10 @@ function byActiveThenUpdatedDesc(left: Task, right: Task): number {
 function renderTasks(): void {
   const current = state; if (!current) return;
   const byUpdatedDesc = byActiveThenUpdatedDesc;
-  // 普通任务：projectId 为空，平铺在「任务」分组下；加入项目文件夹的任务归在「空间」分组对应文件夹下
-  const normalTasks = current.tasks.filter((task) => !task.projectId).sort(byUpdatedDesc);
+  // 「任务」分组 = 跨空间的全局最近 10 条（内联 5 + 「更多」5），规则见 recent-tasks.ts。
+  // 空间内的任务会同时在下面「空间」分组出现 —— 两处回答的是不同问题：
+  // 这里「我最近在弄什么」，那里「这个文件夹里聊过什么」。
+  const recent = splitRecentTasks(current.tasks);
   const spaces = current.projects.map((project) => ({
     project,
     tasks: current.tasks.filter((task) => task.projectId === project.id).sort(byUpdatedDesc),
@@ -1437,7 +1446,9 @@ function renderTasks(): void {
   // 只有增删、排序、归属、展开区内容变化才需要重建分组。状态、选中、标题变化走原地绘制。
   const structure = JSON.stringify([
     getLang(),
-    normalTasks.map((task) => task.id),
+    recent.inline.map((task) => task.id),
+    recent.overflow.map((task) => task.id),
+    recentTasksOpen,
     spaces.map(({ project, tasks }) => {
       const view = spaceViews.get(project.id)!;
       return [
@@ -1486,15 +1497,20 @@ function renderTasks(): void {
       if (moreLabel.textContent !== label) moreLabel.textContent = label;
     }
   };
+  // 同一个任务现在可能同时出现在「任务」与「空间」两处，节点复用必须按「出现位置」
+  // （data-task-scope + taskId）而不是只按 taskId 索引 —— 否则同一节点会被两次
+  // replaceWith 抢走，先出现的那一行会凭空消失。
+  const itemKey = (element: HTMLElement): string => `${element.dataset.taskScope ?? ''}:${element.dataset.taskId ?? ''}`;
+  const taskByIdAll = new Map(current.tasks.map((task) => [task.id, task]));
   const existingItems = new Map<string, HTMLElement>();
   taskList.querySelectorAll<HTMLElement>('.task-item[data-task-id]').forEach((item) => {
-    if (item.dataset.taskId) existingItems.set(item.dataset.taskId, item);
+    if (item.dataset.taskId) existingItems.set(itemKey(item), item);
   });
   if (structure === taskListStructure) {
-    for (const task of current.tasks) {
-      const item = existingItems.get(task.id);
-      if (item) paintTaskItem(item, task, current);
-    }
+    taskList.querySelectorAll<HTMLElement>('.task-item[data-task-id]').forEach((item) => {
+      const task = taskByIdAll.get(item.dataset.taskId ?? '');
+      if (task) paintTaskItem(item, task, current);
+    });
     taskList.querySelectorAll<HTMLElement>('[data-toggle-project]').forEach((heading) => {
       const project = current.projects.find((item) => item.id === heading.dataset.toggleProject);
       if (project) paintProject(heading, project);
@@ -1503,7 +1519,9 @@ function renderTasks(): void {
   }
   taskListStructure = structure;
 
-  const taskItemHtml = (task: Task): string => {
+  // scope 标识这一行「出现在哪一组」（recent / space:<id>）：同一个任务可能在两处各有一行，
+  // 节点复用与结构指纹都靠它区分（见下方 itemKey）。
+  const taskItemHtml = (task: Task, scope: string): string => {
     const id = escapeHtml(task.id);
     const waiting = task.status === 'waiting';
     const isRunning = task.status === 'running';
@@ -1513,7 +1531,7 @@ function renderTasks(): void {
     // 必须过一层 taskErrorText 才能按当前语言显示。等待人工介入优先于失败原因（它更紧急）。
     const error = task.lastError ? ` title="${escapeHtml(taskErrorText(task))}"` : waiting ? ` title="${escapeHtml(t('task.needsYou'))}"` : '';
     const openTitle = waiting ? t('task.openNeedsYou', { name: escapeHtml(taskTitle(task)) }) : t('task.open', { name: escapeHtml(taskTitle(task)) });
-    return `<div class="task-item ${task.status} ${task.id === current.selectedTaskId ? 'selected' : ''}" data-task-id="${id}"${error}><button class="task-open" data-task="${id}" title="${openTitle}"><span class="task-title" title="${t('task.dblclickRename')}">${escapeHtml(taskTitle(task))}</span><span class="task-meta">${meta}</span></button><button class="task-menu-btn" data-task-menu="${id}" aria-label="${t('task.menu')}" title="${t('sidebar.moreActions')}">${icon('more')}</button></div>`;
+    return `<div class="task-item ${task.status} ${task.id === current.selectedTaskId ? 'selected' : ''}" data-task-id="${id}" data-task-scope="${escapeHtml(scope)}"${error}><button class="task-open" data-task="${id}" title="${openTitle}"><span class="task-title" title="${t('task.dblclickRename')}">${escapeHtml(taskTitle(task))}</span><span class="task-meta">${meta}</span></button><button class="task-menu-btn" data-task-menu="${id}" aria-label="${t('task.menu')}" title="${t('sidebar.moreActions')}">${icon('more')}</button></div>`;
   };
 
   /**
@@ -1530,14 +1548,22 @@ function renderTasks(): void {
     return `<div class="task-item session-item" data-session-id="${escapeHtml(session.id)}"><button class="task-open" data-adopt="${escapeHtml(session.id)}" data-adopt-project="${projectId}" title="${escapeHtml(`${session.id} · ${session.model}`)}"><span class="task-kind">${icon('branch')}</span><span class="task-title">${escapeHtml(title)}</span><span class="task-meta"><small>${timeAgo(at)}</small></span></button></div>`;
   };
 
+  /**
+   * 「任务」分组的「更多 (N)」：折叠 rest 条。与空间分组的「更多」共用 .task-more 样式，
+   * 但**不**走 loadMoreSessions —— 这里的数据全在 state.tasks 里，不需要回磁盘取。
+   */
+  const recentMoreHtml = (rest: number): string => rest
+    ? `<button class="task-more ${recentTasksOpen ? 'open' : ''}" data-more-recent="1"><span class="task-more-label">${t('sidebar.moreItems', { n: rest })}</span><span class="task-more-chevron">${icon(recentTasksOpen ? 'chevron-up' : 'chevron-down')}</span></button><div class="task-more-list ${recentTasksOpen ? '' : 'hidden'}">${recent.overflow.map((task) => taskItemHtml(task, 'recent')).join('')}</div>`
+    : '';
+
   const tasksCollapsed = collapsedSections.has('tasks');
   const spacesCollapsed = collapsedSections.has('spaces');
   const sectionHeading = (key: string, title: string, count: number, collapsed: boolean, action?: { kind: string; title: string; label: string }): string =>
     `<div class="sidebar-group-heading" data-toggle-section="${key}" title="${t('sidebar.toggleSection')}" aria-expanded="${!collapsed}"><span class="sidebar-group-title">${title}</span><span class="sidebar-group-count">(${count})</span><span class="sidebar-group-chevron">${icon(collapsed ? 'chevron-right' : 'chevron-down')}</span>${action ? `<button class="sidebar-group-action" data-group-action="${action.kind}" title="${action.title}" aria-label="${action.title}">${icon(action.label)}</button>` : ''}</div>`;
 
   taskList.innerHTML = `<div class="sidebar-group ${tasksCollapsed ? 'collapsed' : ''}">
-  ${sectionHeading('tasks', t('sidebar.tasks'), normalTasks.length, tasksCollapsed, { kind: 'new-task', title: t('sidebar.newTaskNoSpace'), label: 'plus' })}
-  <div class="sidebar-group-body">${normalTasks.length ? normalTasks.map(taskItemHtml).join('') : `<p class="empty-tasks">${t('sidebar.emptyTasks')}</p>`}</div>
+  ${sectionHeading('tasks', t('sidebar.recentTasks'), recent.total, tasksCollapsed, { kind: 'new-task', title: t('sidebar.newTaskNoSpace'), label: 'plus' })}
+  <div class="sidebar-group-body">${recent.total ? recent.inline.map((task) => taskItemHtml(task, 'recent')).join('') + recentMoreHtml(recent.overflow.length) : `<p class="empty-tasks">${t('sidebar.emptyTasks')}</p>`}</div>
 </div>
 <div class="sidebar-group ${spacesCollapsed ? 'collapsed' : ''}">
   ${sectionHeading('spaces', t('sidebar.spaces'), spaces.length, spacesCollapsed)}
@@ -1563,7 +1589,7 @@ function renderTasks(): void {
     const rowHtml = (entry: SpaceEntry): string => {
       if (entry.kind === 'task') {
         const task = taskById.get(entry.id);
-        return task ? taskItemHtml(task) : '';
+        return task ? taskItemHtml(task, `space:${project.id}`) : '';
       }
       const session = sessionById.get(entry.id);
       return session ? spaceSessionItemHtml(project.id, session) : '';
@@ -1583,9 +1609,8 @@ function renderTasks(): void {
 
   // 分组模板只在结构变化时生成；已有任务按钮原样搬回，状态刷新永远不替换点击目标。
   taskList.querySelectorAll<HTMLElement>('.task-item[data-task-id]').forEach((placeholder) => {
-    const taskId = placeholder.dataset.taskId!;
-    const task = current.tasks.find((item) => item.id === taskId);
-    const item = existingItems.get(taskId) ?? placeholder;
+    const task = taskByIdAll.get(placeholder.dataset.taskId ?? '');
+    const item = existingItems.get(itemKey(placeholder)) ?? placeholder;
     if (item !== placeholder) placeholder.replaceWith(item);
     if (task) paintTaskItem(item, task, current);
   });
@@ -1716,6 +1741,23 @@ function renderTasks(): void {
    * 全量（一个空间几百条，readdir + 少量 session.json 头），取回后按空间缓存，
    * 之后侧栏怎么重建都用这份缓存 —— 展开一次就一直在，直到 app 重启。
    */
+  // 「任务」分组的「更多」：纯前端折叠，不取磁盘（与空间分组的那个分开绑定，
+  // 否则空 projectId 会让它去 loadMoreSessions('')）。
+  taskList.querySelectorAll<HTMLButtonElement>('[data-more-recent]').forEach((button) => {
+    if (wiredMoreButtons.has(button)) return;
+    wiredMoreButtons.add(button);
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const box = button.parentElement?.querySelector<HTMLElement>('.task-more-list');
+      if (!box) return;
+      recentTasksOpen = !recentTasksOpen;
+      box.classList.toggle('hidden', !recentTasksOpen);
+      button.classList.toggle('open', recentTasksOpen);
+      const chevron = button.querySelector<HTMLElement>('.task-more-chevron');
+      if (chevron) chevron.innerHTML = icon(recentTasksOpen ? 'chevron-up' : 'chevron-down');
+    });
+  });
+
   taskList.querySelectorAll<HTMLButtonElement>('[data-more-tasks]').forEach((button) => {
     if (wiredMoreButtons.has(button)) return;
     wiredMoreButtons.add(button);

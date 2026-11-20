@@ -139,8 +139,10 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .empty-tasks { margin: var(--space-2xs) 10px; color: var(--text-subtle); font-size: var(--text-xs); }
 /* 侧栏两大分组：任务（普通任务平铺）/ 空间（项目文件夹 + 组内任务） */
 .sidebar-group { display: flex; flex-direction: column; }
-/* 分组标题:11px 小标签 + 收紧字距(中文字距一大就散)。不再用大写 + 0.06em 那套。 */
-.sidebar-group-heading { height: 26px; padding: 0 6px 0 10px; display: flex; align-items: center; gap: 5px; border-radius: var(--radius-sm); color: var(--text-subtle); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0.02em; cursor: pointer; user-select: none; transition: color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out); }
+/* 分组标题:「最近任务 / 空间」是分组名,不是标签 —— 字号与下面的空间名同源(13px),
+   只靠色彩(--text-subtle)让它在层级上退后。11px 那版实测读起来像注脚,标题失重。
+   字距仍收紧一点:中文在 13px 上字距一大就散。 */
+.sidebar-group-heading { height: 26px; padding: 0 6px 0 10px; display: flex; align-items: center; gap: 5px; border-radius: var(--radius-sm); color: var(--text-subtle); font-size: var(--text-sm); font-weight: 500; letter-spacing: 0.02em; cursor: pointer; user-select: none; transition: color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out); }
 .sidebar-group-heading:hover { color: var(--text-strong); background: var(--surface-hover); }
 .sidebar-group-count { color: var(--text-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); }
 .sidebar-group-chevron { display: grid; place-items: center; color: var(--color-subtle); }
@@ -2253,10 +2255,13 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .usage-line-tick.is-last { transform: translateX(-100%); }
 @media (max-width: 720px) { .usage-donut { grid-template-columns: 1fr; justify-items: center; } }
 
-/* ── 侧栏「更多 (N)」：内联 6 条之后的任务 + 终端历史会话，一份按时间混排的列表 ──
+/* ── 侧栏「更多 (N)」：内联几条之后的任务 + 终端历史会话，一份按时间混排的列表 ──
  * 入口比任务行弱（字号更小、常态无强调色），因为它是「翻旧账」而不是「正在发生的事」；
- * 展开后的会话行仍带分支图标（.session-item），与任务行的状态徽标区分开。 */
-.task-more { display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 6px; border-radius: var(--radius-sm); color: var(--text-subtle); font-size: var(--text-2xs); text-align: left; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+ * 展开后的会话行仍带分支图标（.session-item），与任务行的状态徽标区分开。
+ * 「任务」分组与「空间」分组共用这一个类，两处的字号、缩进必须完全同源 ——
+ * 左内边距对齐 .task-open 的 10px（任务标题的文字起点），否则入口会比上面的任务
+ * 往左多出 4px，一眼看着就是没对齐。 */
+.task-more { display: flex; align-items: center; gap: 5px; width: 100%; padding: 3px 6px 3px 10px; border-radius: var(--radius-sm); color: var(--text-subtle); font-size: var(--text-2xs); text-align: left; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .task-more:hover { background: var(--surface-hover); color: var(--text-default); }
 .task-more-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-more-chevron .icon { width: 11px; height: 11px; }
