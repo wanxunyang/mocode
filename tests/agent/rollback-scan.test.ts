@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { RollbackStore } from '../../src/rollback/store.js';
+import { explicitEditPaths, RollbackStore } from '../../src/rollback/store.js';
 import { createRuntime } from '../../src/runtime/index.js';
 import { builtinTools } from '../../src/tools/builtins/index.js';
 import { withReadFileBatch } from '../../src/tools/builtins/read-file.js';
@@ -53,6 +53,9 @@ test('工作区扫描保留自定义会话目录边界，回滚以本次调用�
   await store.endWorkspaceMutation(capture, 'run_command');
   const changed = store.getCurrentTurnMutationState().changedFiles.map((f) => f.path);
   assert.deepEqual(changed.sort(), [sibling, created, removed].sort());
+  // 展示口径与回滚口径是两套：run_command 的差量仍可回滚（changedFiles），
+  // 但不进「本轮改动」清单（explicitEditPaths）—— 否则打一次包就列出几千个产物。
+  assert.deepEqual(explicitEditPaths(store.getCurrentTurnMutationState().changedFiles), []);
   const history = [{ role: 'user' as const, content: 'change' }];
   const result = store.applyRollback(store.planRollback(0, history), history, new Set(changed));
   assert.deepEqual(result.conflictedFiles, []);

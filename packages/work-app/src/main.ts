@@ -79,7 +79,7 @@ import {
   type HostEnvelope,
 } from '@mocode/runtime/host';
 import { isUserConfigEnvKey } from '@mocode/protocol';
-import { commitStaged, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
+import { commitStaged, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
 
@@ -325,26 +325,29 @@ const changedFilesSeq = new Map<string, number>();
  * 取不到统计（不是 git 仓库 / git 失败）时仍然发清单，只是不带 +N/-N：
  * 「这一轮动了哪些文件」本身仍然成立，行数缺失不该让整块消失。
  */
-function announceChangedFiles(taskId: string, payload: Record<string, unknown>, changeSnapshotId: string): void {
-  const files = Array.isArray(payload.changedFiles)
-    ? payload.changedFiles.filter((item): item is string => typeof item === 'string' && item !== '')
+async function announceChangedFiles(taskId: string, payload: Record<string, unknown>, changeSnapshotId: string): Promise<void> {
+  const listed = Array.isArray(payload.editedFiles)
+    ? payload.editedFiles.filter((item): item is string => typeof item === 'string' && item !== '')
     : [];
-  if (!files.length) return;
+  if (!listed.length) return;
   const task = taskById(taskId);
   const project = task ? workspaceForTask(task) : undefined;
   if (!project) return;
   const seq = (changedFilesSeq.get(taskId) ?? 0) + 1;
   changedFilesSeq.set(taskId, seq);
-  void gitFileStats(project.root, files).then((result) => {
-    // 期间又开了新一轮（或任务被删）：这份快照已经不属于屏上那条消息了。
-    if (changedFilesSeq.get(taskId) !== seq || !taskById(taskId)) return;
-    const stats = result.ok && result.stats.length
-      ? result.stats
-      : files.map((file) => ({ path: file, added: 0, removed: 0, untracked: false }));
-    const envelope: RecoveryEnvelope = { type: 'event', event: 'run_changed_files', requestId: taskId, payload: { changeSnapshotId, files: stats } };
-    recordRecoveryEvent(taskId, envelope);
-    pushRenderer('work:agent-event', envelope);
-  });
+  // 兜底过滤：显式编辑也可能落在被忽略目录里（模型把临时文件写进 dist/），
+  // 那种文件点开永远是一份空白 diff，列出来只会误导。
+  const files = await filterIgnoredPaths(project.root, listed);
+  if (!files.length) return;
+  const result = await gitFileStats(project.root, files);
+  // 期间又开了新一轮（或任务被删）：这份快照已经不属于屏上那条消息了。
+  if (changedFilesSeq.get(taskId) !== seq || !taskById(taskId)) return;
+  const stats = result.ok && result.stats.length
+    ? result.stats
+    : files.map((file) => ({ path: file, added: 0, removed: 0, untracked: false }));
+  const envelope: RecoveryEnvelope = { type: 'event', event: 'run_changed_files', requestId: taskId, payload: { changeSnapshotId, files: stats } };
+  recordRecoveryEvent(taskId, envelope);
+  pushRenderer('work:agent-event', envelope);
 }
 
 function statePath(): string { return path.join(app.getPath('userData'), 'work-projects.json'); }
@@ -1137,7 +1140,9 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   if (event === 'run_aborted') task.status = 'cancelled';
   if (event === 'run_failed') { task.status = 'failed'; task.lastError = String(payload.message ?? RUN_FAILED_MARKER); }
   if (event === 'run_completed') {
-    task.changedFiles = Array.isArray(payload.changedFiles) ? payload.changedFiles.filter((item): item is string => typeof item === 'string') : [];
+    // 「本轮改动」只认显式编辑（write_file/edit_file）。payload.changedFiles 还含 run_command
+    // 的工作区差量 —— 打一次包就是几千个产物，它们不属于「这轮改了什么」。
+    task.changedFiles = Array.isArray(payload.editedFiles) ? payload.editedFiles.filter((item): item is string => typeof item === 'string') : [];
     task.status = payload.terminationReason === 'aborted' ? 'cancelled' : payload.terminationReason === 'completed' ? 'completed' : 'failed';
   }
   // 侧栏任务行的计划进度：只在 plan_update 出现时更新。
@@ -1520,10 +1525,11 @@ class LocalAgent {
       && (envelope.type === 'error' || envelope.event === 'host_exit');
     if (attributed && envelope.type === 'event' && envelope.event === 'run_completed') {
       const payload = (envelope.payload ?? {}) as Record<string, unknown>;
-      if (Array.isArray(payload.changedFiles) && payload.changedFiles.length) {
+      const edited = Array.isArray(payload.editedFiles) ? payload.editedFiles : [];
+      if (edited.length) {
         const changeSnapshotId = randomUUID();
         envelope = { ...envelope, payload: { ...payload, changeSnapshotId } };
-        announceChangedFiles(this.taskId, payload, changeSnapshotId);
+        void announceChangedFiles(this.taskId, payload, changeSnapshotId);
       }
     }
     if (attributed) recordRecoveryEvent(this.taskId, envelope);

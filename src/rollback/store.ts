@@ -68,6 +68,31 @@ export interface FileChange {
   snapshotAvailable: boolean;
 }
 
+/**
+ * 显式路径写入的 op 前缀：write_file/edit_file 都经 commitChangeSet 提交，
+ * 由 changeset 在 endPathMutation 时打上 `changeset:<id>`。
+ *
+ * 与 `run_command`/MCP 这类「工作区前后差量」的 op（就是工具名）区分开：
+ * 前者是模型点名要改的文件，后者是某条命令顺带产生的全部副产物
+ * （打包产物、编译输出、formatter 重排、codemod…）。
+ */
+export const CHANGESET_OP_PREFIX = 'changeset:';
+
+/** 该变化是否来自显式路径写入（而非进程期间的工作区差量）。 */
+export function isExplicitEditOp(op: string): boolean {
+  return op.startsWith(CHANGESET_OP_PREFIX);
+}
+
+/**
+ * 「本轮改动」展示用的文件清单：只保留显式编辑。
+ *
+ * 注意不是回滚口径 —— 回滚仍然看全部快照（打包产物照样能回滚），
+ * 这里只是决定 GUI 的改动清单列什么。
+ */
+export function explicitEditPaths(changes: readonly FileChange[]): string[] {
+  return changes.filter((change) => change.ops.some(isExplicitEditOp)).map((change) => change.path);
+}
+
 export interface RollbackPlan {
   n: number;
   cutoffIndex: number;

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   commitStaged,
+  filterIgnoredPaths,
   gitDiff,
   gitStatus,
   parseGitStatus,
@@ -242,6 +243,22 @@ test('真实未解决冲突禁止提交，也不把冲突吞成空变更', async
     assert.equal((await gitStatus(root)).conflicted, true);
     assert.equal(git(root, ['ls-files', '-u', '--', 'a.txt']).trim().length > 0, true);
     assert.match(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), /<<<<<<</);
+  });
+});
+
+test('filterIgnoredPaths 只剔除 .gitignore 命中的路径，保留顺序与字面通配符文件名', async () => {
+  await withRepo(async (root) => {
+    write(root, '.gitignore', 'release*/\nbuild/\n*.log\n');
+    write(root, 'src/a.ts', 'a');
+    write(root, 'notes.md', 'n');
+    write(root, 'b.log', 'b');
+    write(root, 'release/win-unpacked/locales/af.pak', 'pak');
+    write(root, 'build/out.js', 'js');
+    // 带 glob 元字符的真实文件名：必须按字面匹配，不能被当成模式误伤。
+    write(root, 'a[1].ts', 'x');
+    const input = ['src/a.ts', 'b.log', 'release/win-unpacked/locales/af.pak', 'notes.md', 'build/out.js', 'a[1].ts'];
+    const kept = await filterIgnoredPaths(root, input);
+    assert.deepEqual(kept, ['src/a.ts', 'notes.md', 'a[1].ts']);
   });
 });
 

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
 import path from 'node:path';
 
@@ -572,6 +572,80 @@ export async function gitFileStats(workspaceRoot: string, files: readonly string
   // 路径统一成正斜杠：任务记录里的 changedFiles 由 path.relative 得到，Windows 上是反斜杠，
   // 而界面里其它所有路径（文件树、源代码管理）都是正斜杠 —— 展示层不该有两种写法。
   return { ok: true, stats: stats.map((item) => ({ ...item, path: item.path.replaceAll('\\', '/') })) };
+}
+
+/**
+ * 批量剔除被 .gitignore 忽略的路径（保留其余，顺序不变）。
+ *
+ * 用途：「本轮改动」清单只该列**人看得懂、点得开**的文件。构建产物（release/、dist/、
+ * node_modules/）即使在任务记录里，点开也永远是一份空白 diff —— 因为 diff 的基准是 HEAD，
+ * 而被忽略的文件根本不进索引。所以这里在取 numstat 之前先把它们滤掉。
+ *
+ * 为什么不用 `git status --ignored`：那要先算出整个工作区的状态（大仓库上是秒级），
+ * 而我们只关心手里这几百个路径。`check-ignore --stdin -z` 走的是同一套 ignore 规则，
+ * 但只对这批评分，代价与路径数成正比。
+ *
+ * 三个必须踩准的细节（都实测过）：
+ * 1. `check-ignore` 拒绝 `--literal-pathspecs`（`fatal: pathspec magic not supported`），
+ *    所以不能复用 runGit；字面语义靠在每个路径里转义 glob 元字符自己拿到。
+ * 2. `-z` 模式下输出**原样回显输入**，于是可以按下标把命中项映射回调用方给的写法。
+ * 3. 无命中时退出码是 1 —— 那是「一个都没被忽略」，不是失败。真正的失败（不是仓库、
+ *    git 不可用）才需要兜底：一律不过滤，宁可多显示几条也不静默吞掉用户的改动。
+ */
+export async function filterIgnoredPaths(workspaceRoot: string, files: readonly string[]): Promise<string[]> {
+  if (!files.length) return [...files];
+  const top = await repoTopLevel(workspaceRoot);
+  if (!top) return [...files];
+  // 与 gitFileStats 同口径：先归一化成仓库相对路径，再退回调用方的原始写法。
+  const entries: Array<{ given: string; relative: string }> = [];
+  for (const file of files) {
+    const absolute = path.resolve(workspaceRoot, file);
+    const raw = path.relative(top, absolute);
+    if (!raw || raw.startsWith('..') || path.isAbsolute(raw) || raw.includes('\0')) {
+      // 仓库外的路径谈不上「被忽略」，原样保留。
+      entries.push({ given: file, relative: '' });
+      continue;
+    }
+    entries.push({ given: file, relative: raw.split(path.sep).join('/') });
+  }
+  const asked = entries.filter((item) => item.relative);
+  if (!asked.length) return [...files];
+  // check-ignore 不接受 --literal-pathspecs，字面语义只能靠转义元字符自己拿到；
+  // -z 模式下它原样回显输入，所以命中的就是这些转义后的串。
+  const result = await runGitWithInput(top, ['check-ignore', '--stdin', '-z'], `${asked.map((item) => escapeGlob(item.relative)).join('\0')}\0`);
+  // exit 1 = 无命中（全部保留）；其它非零（128 等）才是真失败。
+  if (!result.ok && result.code !== 1) return [...files];
+  const ignored = new Set(result.stdout.split('\0').filter(Boolean));
+  return entries.filter((item) => !item.relative || !ignored.has(escapeGlob(item.relative))).map((item) => item.given);
+}
+
+/** 把路径里的 glob 元字符转义成字面量（git 与 ignore 规则共用同一套转义）。 */
+function escapeGlob(relative: string): string {
+  return relative.replace(/[*?[\]\\]/g, (ch) => `\\${ch}`);
+}
+
+/** 需要往 stdin 灌数据的 git 调用（check-ignore --stdin）。runGit 只覆盖一次性参数。 */
+function runGitWithInput(root: string, args: string[], input: string): Promise<GitResult> {
+  return new Promise((resolve) => {
+    const child = spawn('git', args, { cwd: root, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    // 与 runGit 同上限：卡住的 git 不能让面板一直等。
+    const timer = setTimeout(() => child.kill(), 20_000);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      resolve({ ok: false, code: -1, stdout, stderr: stderr || String(error) });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ ok: code === 0, code: code ?? -1, stdout, stderr });
+    });
+    child.stdin.end(input);
+  });
 }
 
 /* ── 历史视图（只读）───────────────────────────────────────

@@ -92,6 +92,14 @@ export interface AgentRunResult {
   finalText: string | null;
   usage?: ChatUsage;
   changedFiles?: string[];
+  /**
+   * 本轮**显式编辑**过的文件（write_file/edit_file，op 以 `changeset:` 开头）。
+   *
+   * 与 `changedFiles` 的区别：后者含 run_command/MCP 触发的工作区差量——打一次包就是
+   * 几千个产物。界面「本轮改动」只该列前者；编排治理、trace、headless JSON 仍用后者，
+   * 因为那里关心的是「工作区到底变了什么」。
+   */
+  editedFiles?: string[];
 }
 
 export interface AgentRunOptions {

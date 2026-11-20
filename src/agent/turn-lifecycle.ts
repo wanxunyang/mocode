@@ -1,3 +1,4 @@
+import { isExplicitEditOp } from '../rollback/index.js';
 import { createTraceEvent } from '../session/index.js';
 import type { AgentTraceEvent, AgentTurnTrace, TraceEventType } from '../session/trace.js';
 import type { AgentRunOptions, AgentRunResult } from './run-contracts.js';
@@ -126,6 +127,9 @@ export function createTurnLifecycle(
         finalText: null,
         usage: usageMeter.snapshot(),
         changedFiles: mutation.changedFiles.map((item) => item.path),
+        editedFiles: mutation.changedFiles
+          .filter((change) => change.ops.some(isExplicitEditOp))
+          .map((change) => change.path),
       };
     },
     finalize: () => {

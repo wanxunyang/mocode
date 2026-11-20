@@ -10,7 +10,7 @@ import type {
   WorkspaceMutationCapture,
 } from './store.js';
 
-export { RollbackStore } from './store.js';
+export { CHANGESET_OP_PREFIX, explicitEditPaths, isExplicitEditOp, RollbackStore } from './store.js';
 export type {
   CurrentTurnMutationState,
   FileChange,

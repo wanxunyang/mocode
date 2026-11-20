@@ -551,6 +551,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         completed: result.completed,
         terminationReason: result.terminationReason,
         changedFiles: result.changedFiles ?? [],
+        // 「本轮改动」的展示来源：只含 write_file/edit_file 这类显式编辑。
+        // changedFiles 保留工作区差量语义（打包产物也在），供编排治理 / trace / headless 用。
+        editedFiles: result.editedFiles ?? [],
         usage: result.usage,
         provider: runtime().context.config.provider,
         promptCache: runtime().context.config.provider === 'anthropic' && runtime().context.config.anthropicPromptCache,
