@@ -89,7 +89,7 @@ export function parseShortPathArgs(args: string[]): ShortPathCliOptions {
       const raw = requiredValue(args, index++, arg);
       level = Number(raw);
       if (!Number.isInteger(level) || level < 1 || level > 10) {
-        throw new Error('--level must be an integer between 1 and 10 (covered: 1-8)');
+        throw new Error('--level must be an integer between 1 and 10 (covered: 1-9)');
       }
     } else if (arg === '--out') outDir = requiredValue(args, index++, arg);
     else if (arg === '--baseline') baselinePath = requiredValue(args, index++, arg);
@@ -474,7 +474,7 @@ export async function shortPathMain(args = process.argv.slice(2)): Promise<void>
     for (const task of [...shortPathTasks, ...locateTasks])
       console.log(`${task.id}\tL${task.level}\t${task.scenario}\t${task.title}`);
     if (!options.list) {
-      console.log('\nChoose tasks explicitly; groups: micro|hinted|warm|repo|l6|l7|l8|locate; or --level 1..8.');
+      console.log('\nChoose tasks explicitly; groups: micro|hinted|warm|repo|l6|l7|l8|l9|locate; or --level 1..9.');
     }
     return;
   }

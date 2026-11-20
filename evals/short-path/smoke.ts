@@ -47,19 +47,17 @@ function checkInvariants(): void {
     if (task.scenario === 'repo' && !task.repoSnapshot) fail(`${task.id}: repo fixture must set repoSnapshot`);
     if (task.scenario !== 'repo' && task.repoSnapshot) fail(`${task.id}: non-repo fixture must not set repoSnapshot`);
   }
-  // L1-L6 每级 8-16 题;L7/L8 按需求各配足 30 题(24-32 容差);
-  // L9-L10 仍为预留定义,暂无题目。
+  // L1-L6 每级 8-16 题;L7/L8/L9 按需求各配足 30 题(24-32 容差);
+  // L10 仍为预留定义,暂无题目。
   for (let level = 1; level <= 6; level++) {
     const n = byLevel.get(level) ?? 0;
     if (n < 8 || n > 16) fail(`level ${level}: expected 8-16 tasks, got ${n}`);
   }
-  for (const level of [7, 8]) {
+  for (const level of [7, 8, 9]) {
     const n = byLevel.get(level) ?? 0;
     if (n < 24 || n > 32) fail(`level ${level}: expected 24-32 tasks (target 30), got ${n}`);
   }
-  for (let level = 9; level <= 10; level++) {
-    if ((byLevel.get(level) ?? 0) > 0) fail(`level ${level}: reserved for future expansion, no tasks allowed yet`);
-  }
+  if ((byLevel.get(10) ?? 0) > 0) fail('level 10: reserved for future expansion, no tasks allowed yet');
   const distribution = [...byLevel.entries()]
     .sort(([a], [b]) => a - b)
     .map(([l, n]) => `L${l}=${n}`)
