@@ -225,11 +225,11 @@ npm run eval:memory-retrieval:live   # 同一组探针直读本机真实记忆�
 | L5 | 真实仓库定位 + 增量修改：陌生仓库定位 leaf 模块做增量任务 | 12 题 |
 | L6 | 多文件功能开发：只给新文件名+导出签名+行为契约，无实现模板 | 16 题 |
 | L7 | 测试驱动修复/重构：按测试补实现或重构，含 CRLF/事务等边界语义 | 30 题 |
-| L8 | 跨模块重构：API 变更跨包传导、monorepo 边界、契约同步 | 预留 |
+| L8 | 跨模块重构：API 变更跨包传导、monorepo 边界、契约同步 | 30 题 |
 | L9 | 系统级任务：并发/事务/缓存/流式等横切语义，性能与正确性双约束 | 预留 |
 | L10 | 长程工程：架构级、多阶段规格演进的长 horizon 任务 | 预留 |
 
-level 与 scenario（运行形态）正交：L1/L2 跑 micro 形态、L3 hinted、L4 warm、L5 repo、L6 复用 hinted 形态（spec 驱动的功能开发）、L7 复用 hinted 形态（verify 即规格）。`--level N` 按级选题；报告自动输出按级小计。基线按运行组分文件（`baseline-<group>.json`，L6 为 `baseline-l6.json`、L7 为 `baseline-l7.json`）。
+level 与 scenario（运行形态）正交：L1/L2 跑 micro 形态、L3 hinted、L4 warm、L5 repo、L6 复用 hinted 形态（spec 驱动的功能开发）、L7 复用 hinted 形态（verify 即规格）、L8 复用 hinted 形态（旧 API 自洽仓库 + 新契约）。`--level N` 按级选题；报告自动输出按级小计。基线按运行组分文件（`baseline-<group>.json`，L6/L7/L8 为 `baseline-l6/l7/l8.json`）。
 
 四个场景层（共 84 题，按任务形态保持多样性）：
 
@@ -239,6 +239,7 @@ level 与 scenario（运行形态）正交：L1/L2 跑 micro 形态、L3 hinted�
 - `repo`（12 题）：**self-host 真实仓库**——把 `git archive HEAD` 解包到临时目录、junction 共享主仓库 node_modules，在 mocode 自己的代码上做增量任务（新增导出函数），verifier 用 tsx 对真实 TS 模块做运行时断言。目标模块覆盖 12 个纯叶子文件：changeset（hash/unified-diff）、tools/result、session（trace-sanitize）、jobs/dir-snapshot、context/request-limit、i18n、attachments/image、llm（token 估算）、models/catalog、permissions、sandbox/command。测 AGENTS.md 目录指引的真实利用效率。
 - `l6`（16 题）：**功能开发**——迷你仓库（事件总线/DI 容器/限流器/求值器/插件系统等），只给新文件名+导出签名+行为契约，不给实现模板；agent 自行设计内部结构。verifier 静态 import 新导出，未实现必失败。gold ≤ 10 次调用。
 - `l7`（30 题）：**测试驱动修复**——src 实现带 1-3 处确定性缺陷，verify.mjs 即规格（多断言、含边界语义），agent 先读懂失败模式再修。三组各 10 题：文本/编码边界（CRLF/BOM/代理对/CSV 转义/折叠/占位符/换行/反斜杠/Unicode 解码）、异步/时序（退避上限/超时竞态/保序/防抖/轮询上限/取消/单次初始化/限流/看门狗/在飞去重）、事务/结构/流式（批量回滚/两阶段/深快照/LRU/环形缓冲/优先级稳定/区间相接/跨块行缓冲/SSE 解析/银行家舍入）。出题铁律双向验证：smoke 保证初始必失败(108/108)，参考实现保证可解(30/30)。gold ≤ 12 次调用。
+- `l8`（30 题）：**跨模块重构**——多模块/多包小仓库自洽使用旧 API，任务指定新契约（签名/载荷/键名/导入路径），verify 三重锁：新契约成立、旧 API 消失、末端行为保持。三组各 10 题：签名与语义传导（选项对象/拆分/回调直返/抛错/对象返回/异步化/搬家/参数化/合并/显式语义）、契约与结构传导（事件载荷/校验上收/id 形态/注册表/配置键/日期纪元/分页对象/错误边界/依赖倒置/结构化日志）、跨包边界（模块搬家/API 版本/拆分校验/再导出反转/边界收紧/双消费者同步/解环/配置收窄/聚合上移/桶文件收敛）。漏改任何一个调用方即挂。gold ≤ 16 次调用。
 
 核心指标（全部由 trace 事件归约，见 `src/session/short-path-metrics.ts`）：
 
