@@ -52,6 +52,7 @@ import {
   listInternalizedProfile,
   listProfileCandidates,
   loadAll,
+  loadAllGraph,
   promoteEdge,
   readAudit,
   searchEntries,
@@ -1199,6 +1200,68 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
     }
     if (command.action === 'health') {
       emit('memory_report', { action: 'health', health: buildMemoryHealth(), lines: formatMemoryHealth() }, command.id);
+      return;
+    }
+    if (command.action === 'graph') {
+      /**
+       * 知识图谱的只读快照:实体 + 仍然有效的边。
+       *
+       * 三个口径必须在这里定死,渲染层不做业务判断:
+       *   - 墓碑实体(mergedInto)不进图,指向墓碑的边改指到活实体,否则合并过的碎片会重新出现;
+       *   - invalidAt 的边(被新事实取代)不画 —— 图谱是「现在成立什么」,历史在审计里查;
+       *   - 没有任何有效边的实体也保留:孤立节点正是「这条记忆还没和别的事实连起来」的信号。
+       */
+      const graph = loadAllGraph();
+      const mergedInto = new Map<string, string>();
+      for (const entity of graph.entities) {
+        if (entity.mergedInto) mergedInto.set(entity.id, entity.mergedInto);
+      }
+      const resolve = (id: string): string => {
+        let current = id;
+        for (let hop = 0; hop < 8; hop += 1) {
+          const next = mergedInto.get(current);
+          if (!next) break;
+          current = next;
+        }
+        return current;
+      };
+      const nodes = graph.entities
+        .filter((entity) => !entity.mergedInto)
+        .map((entity) => ({
+          id: entity.id,
+          name: entity.name,
+          type: entity.type ?? 'unknown',
+          scope: entity.scope,
+          summary: entity.summary,
+          updatedAt: entity.updatedAt,
+        }));
+      const nodeIds = new Set(nodes.map((node) => node.id));
+      const edges = graph.edges
+        .filter((edge) => !edge.invalidAt)
+        .map((edge) => ({ ...edge, src: resolve(edge.src), dst: resolve(edge.dst) }))
+        .filter((edge) => nodeIds.has(edge.src) && nodeIds.has(edge.dst) && edge.src !== edge.dst)
+        .map((edge) => ({
+          id: edge.id,
+          src: edge.src,
+          dst: edge.dst,
+          relation: edge.relation,
+          fact: edge.fact,
+          scope: edge.scope,
+          prov: edge.prov ?? null,
+          confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
+        }));
+      emit(
+        'memory_report',
+        {
+          action: 'graph',
+          enabled: isMemoryEnabled(),
+          paused: isMemoryWritesPaused(),
+          counts: { nodes: nodes.length, edges: edges.length },
+          nodes,
+          edges,
+        },
+        command.id,
+      );
       return;
     }
     if (command.action === 'audit') {

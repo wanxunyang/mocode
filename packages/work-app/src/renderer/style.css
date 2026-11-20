@@ -2070,6 +2070,74 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .panel-kv-row span { color: var(--color-muted); font-size: var(--text-xs); }
 .panel-kv-row b { color: var(--color-ink); font-size: var(--text-sm); font-family: var(--font-outlier); }
 
+/* ── 记忆面板：卡片 / 类型过滤 / 知识图谱 ──
+ * 概览从「一行一条」改成卡片网格：原来类型与范围被压进一行副标题、摘要截到 140 字，
+ * 记忆库稍大就完全读不了。现在类型/范围是徽章，摘要独立成行，脚注给更新时间、召回次数、来源。
+ * 图谱只用两种颜色区分 scope（项目=accent / 全局=warn），选中与悬停靠不透明度，不引新色板。 */
+.memory-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: var(--space-2xs); margin-bottom: var(--space-sm); }
+.memory-stat { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-sunken); }
+.memory-stat b { font-size: var(--text-lg); line-height: 1.1; font-family: var(--font-outlier); font-weight: 500; color: var(--color-ink); }
+.memory-stat span { font-size: var(--text-2xs); color: var(--color-subtle); }
+.memory-overview-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-xs); }
+.memory-entry-count { font-size: var(--text-2xs); color: var(--color-subtle); font-family: var(--font-outlier); }
+.memory-filters { display: flex; flex-wrap: wrap; gap: var(--space-3xs); margin-bottom: var(--space-sm); }
+.memory-filter { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: var(--text-2xs); color: var(--color-muted); background: var(--surface-sunken); }
+.memory-filter:hover { color: var(--color-ink); }
+.memory-filter.active { color: var(--color-accent-ink); background: var(--color-accent-soft); }
+.memory-filter span { font-family: var(--font-outlier); color: var(--color-subtle); }
+.memory-filter.active span { color: inherit; }
+.memory-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-2xs); }
+.memory-card { display: flex; flex-direction: column; gap: var(--space-2xs); padding: var(--space-xs); border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); }
+.memory-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2xs); }
+.memory-card-title { font-size: var(--text-sm); font-weight: 500; color: var(--color-ink); overflow-wrap: anywhere; }
+.memory-pin { margin-right: 2px; }
+.memory-card-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; }
+.memory-badge { padding: 1px 7px; border-radius: 999px; font-size: var(--text-2xs); background: var(--surface-sunken); color: var(--color-muted); white-space: nowrap; }
+.memory-type-decision { color: var(--color-accent-ink); background: var(--color-accent-soft); }
+.memory-type-pitfall { color: var(--color-fail); background: color-mix(in oklab, var(--color-fail) 12%, transparent); }
+.memory-scope-global { color: var(--color-warn); }
+.memory-badge.memory-scope-project { color: var(--color-accent-ink); }
+.memory-card-summary { margin: 0; font-size: var(--text-xs); color: var(--color-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.memory-card-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2xs); padding-top: var(--space-2xs); border-top: var(--rule-hair); font-size: var(--text-2xs); color: var(--color-subtle); }
+.memory-card-foot .btn-ghost { margin-left: auto; padding: 2px 8px; font-size: var(--text-2xs); }
+.memory-card-source { max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 图谱比列表需要更多横向空间：允许它突破 .extensions-body 的 780px 正文宽度。
+   不加这条时画布只有 ~470px，960 的 viewBox 缩到一半，节点名小到读不清。 */
+.extensions-body > .memory-graph-block { max-width: 1180px; }
+.memory-graph-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--space-sm); align-items: start; }
+@media (max-width: 980px) { .memory-graph-wrap { grid-template-columns: minmax(0, 1fr); } }
+.memory-graph-canvas { border-radius: var(--radius-sm); background: var(--surface-sunken); overflow: hidden; }
+.memory-graph { display: block; width: 100%; height: auto; }
+.mg-node { cursor: pointer; transition: opacity var(--dur-micro) var(--ease-out); }
+.mg-node-circle { fill: var(--color-accent); stroke: var(--surface-sunken); stroke-width: 1.5; transition: r var(--dur-micro) var(--ease-out); }
+.mg-node.mg-scope-global .mg-node-circle { fill: var(--color-warn); }
+.mg-node.is-selected .mg-node-circle { stroke: var(--color-ink); stroke-width: 2; }
+.mg-node.is-dim { opacity: 0.18; }
+/* paint-order: stroke 给文字加一圈底色描边，压在边上也读得清。 */
+.mg-node-label { font-size: 10px; fill: var(--color-muted); font-family: var(--font-outlier); pointer-events: none; paint-order: stroke; stroke: var(--surface-sunken); stroke-width: 3px; }
+.mg-edge { stroke: var(--color-muted); stroke-width: 1.1; }
+.mg-edge.mg-scope-global { stroke: var(--color-warn); }
+.mg-edge-group { transition: opacity var(--dur-micro) var(--ease-out); }
+.mg-edge-group.is-dim { opacity: 0.1; }
+.mg-edge-group.is-active .mg-edge { stroke-width: 2; }
+/* 关系名默认不画：整张图几十条边时中间会糊成一团。只在选中节点的关联边上显示。 */
+.mg-edge-label { font-size: 9px; fill: var(--color-subtle); font-family: var(--font-outlier); pointer-events: none; opacity: 0; transition: opacity var(--dur-micro) var(--ease-out); }
+.mg-edge-group.is-active .mg-edge-label { opacity: 1; }
+.mg-empty { fill: var(--color-subtle); font-size: 14px; }
+.memory-graph-legend { display: flex; align-items: center; gap: 6px; margin-top: var(--space-2xs); font-size: var(--text-2xs); color: var(--color-subtle); }
+.memory-graph-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); }
+.memory-graph-dot.memory-scope-global { background: var(--color-warn); margin-left: var(--space-xs); }
+.memory-graph-side { min-height: 120px; max-height: 560px; overflow: auto; padding: var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-sunken); font-size: var(--text-xs); }
+.memory-graph-title { margin: var(--space-2xs) 0; font-size: var(--text-sm); color: var(--color-ink); overflow-wrap: anywhere; }
+.memory-graph-meta { margin: 0 0 var(--space-2xs); font-size: var(--text-2xs); color: var(--color-subtle); }
+.memory-graph-links-head { margin-top: var(--space-xs); font-size: var(--text-2xs); color: var(--color-muted); }
+.memory-graph-links { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.memory-graph-link { display: flex; align-items: center; gap: 5px; font-size: var(--text-2xs); color: var(--color-muted); }
+.memory-graph-rel { color: var(--color-accent-ink); }
+.memory-graph-arrow { color: var(--color-subtle); }
+.memory-graph-jump { padding: 0; font-size: inherit; color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--border-subtle); text-underline-offset: 2px; }
+
 /* ── 用量可视化（热力图 / 指标块 / 条形对比）──
  * 数据面板原本只有 .panel-kv 的键值行，看不出长期形状。这里补三块：
  *   .usage-heat   一年一格的日历（GitHub 贡献图口径）

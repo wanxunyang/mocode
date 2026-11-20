@@ -53,6 +53,7 @@ const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
   'health',
   'audit',
   'profile',
+  'graph',
   'confirm',
   'drop',
   'search',

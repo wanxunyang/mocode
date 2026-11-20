@@ -97,8 +97,18 @@ test('host 发出的每个事件都有渲染层分支（否则静默失效）', 
    * 的按钮，走主进程的 rollbackSession()（截断会话文件、不碰磁盘）。host 侧那套
    * changeset 回滚仍在协议里可用（终端 /rollback 相同实现），只是 GUI 没有对应入口，
    * 所以这两个回执没人认领。哪天 GUI 支持"勾选文件还原"，从 panels.ts 接回来即可。
+   *
+   * sessions_report / session_resumed / session_forked：2026-11 起 GUI 不再有会话管理面板
+   * （侧栏任务列表 + 「历史会话」分组已经覆盖）。host 侧 /sessions 仍在（终端要用），
+   * 主进程的「复制会话」也会触发 session_forked 并在 main.ts 就地拦下，渲染层收不到。
    */
-  const protocolOnly = new Set(['rollback_report', 'rollback_applied']);
+  const protocolOnly = new Set([
+    'rollback_report',
+    'rollback_applied',
+    'sessions_report',
+    'session_resumed',
+    'session_forked',
+  ]);
   const allowedMissing = new Set(['run_finished', ...globalChannel, ...panel, ...protocolOnly]);
   const missing = [...emitted].filter((name) => !cases.has(name) && !allowedMissing.has(name)).sort();
   assert.deepEqual(

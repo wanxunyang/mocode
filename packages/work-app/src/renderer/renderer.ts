@@ -5037,12 +5037,11 @@ $('#new-task').addEventListener('click', () => void startNewTask());
  * 渲染函数 renderSkillsView / renderMcpView 与弹窗解耦，接收容器参数。 */
 const extensionsView = $('#extensions-view');
 const extensionsViewBody = $('#extensions-view-body');
-/** 扩展整页视图承载两类内容：扩展（skills/mcp）与数据面板（会话/回滚/用量/记忆）。 */
+/** 扩展整页视图承载两类内容：扩展（skills/mcp）与数据面板（用量/记忆）。 */
 type ExtensionsViewTab = 'skills' | 'mcp' | PanelKind;
 let extensionsActiveTab: ExtensionsViewTab = 'skills';
-const PANEL_TABS: readonly PanelKind[] = ['sessions', 'usage', 'memory'];
+const PANEL_TABS: readonly PanelKind[] = ['usage', 'memory'];
 const PANEL_TITLE_KEYS: Record<PanelKind, LocaleKey> = {
-  sessions: 'nav.sessions',
   usage: 'nav.usage',
   memory: 'nav.memory',
 };
@@ -5086,8 +5085,8 @@ initPanels({
   reloadTask: (taskId) => void openTask(taskId),
   send: (command) => window.mocodeWork.panel(command),
 });
-// 数据面板复用同一个整页视图。会话 / 记忆仍必须有任务：它们的命令都打到「当前选中任务」的
-// host 上，没有任务就是空列表，提示一句比空白页好懂。
+// 数据面板复用同一个整页视图。记忆仍然必须有任务：它的命令打到「当前选中任务」的 host 上，
+// 没有任务就是空列表，提示一句比空白页好懂。
 // 用量例外：跨项目口径读的是全局账本 ~/.mocode/usage-daily.jsonl，与任何工作区无关
 // （主进程直接算完回执，见 main.ts 的 work:panel），所以任何时候都能打开。
 for (const kind of PANEL_TABS) {

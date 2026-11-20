@@ -37,14 +37,17 @@ export type HostSessionScope = 'current' | 'all';
  * 记忆面板动作。与终端的斜杠命令一一对应：
  *   overview = /memory、health = /memory health、audit = /memory audit、
  *   profile = /memory profile、confirm/drop = /memory confirm|drop <id>、
- *   search = memory_search 的用户面、forget = /memory forget、reflect = /reflect。
+ *   search = memory_search 的用户面、forget = /memory forget、reflect = /reflect、
+ *   graph = 知识图谱只读快照(实体 + 当前有效边,供 GUI 画关系图)。
  * 只有 confirm/drop/forget 是写操作，客户端必须二次确认后再带 confirm:true 重发。
+ * graph 是纯加法：老 host 不认识它会 fail-closed 拒绝，老客户端不会发它。
  */
 export type HostMemoryAction =
   | 'overview'
   | 'health'
   | 'audit'
   | 'profile'
+  | 'graph'
   | 'confirm'
   | 'drop'
   | 'search'

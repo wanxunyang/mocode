@@ -1,9 +1,9 @@
 /**
- * 面板视图（会话 / 用量 / 记忆）—— 对齐终端的 /sessions、/usage、/memory。
+ * 面板视图（用量 / 记忆）。
  *
- * 回滚**不是**面板：它是「回到这条消息之前」，语义绑在某条具体消息上，
- * 所以入口只有用户消息气泡上的回滚按钮（renderer.ts 的 wireMessageActions），
- * 侧栏不给独立入口 —— 否则同一个动作两个位置、两套实现，行为还会不一致。
+ * 会话管理**不是**面板：侧栏任务列表 + 「历史会话」分组已经覆盖「回到某条会话」，
+ * 再开一个整页的会话管理是同一件事的第二套实现（2026-11 删掉）。
+ * 回滚同样不是面板：语义绑在某条具体消息上，入口只在用户消息气泡上。
  *
  * 为什么单独一个模块：renderer.ts 已经 4500 行，而这几块共享同一套「发命令 → 等回执 →
  * 渲染」骨架。放在这里可以一处实现骨架，几块只写各自的展示。
@@ -18,8 +18,9 @@
  * 所以这里的 pending 表按 requestId 索引，与任务事件流完全隔离。
  */
 import type { LocaleKey } from '../i18n/index.js';
+import { layoutGraph, memoryGraphSvg, neighborsOf } from './memory-graph.js';
 
-export type PanelKind = 'sessions' | 'usage' | 'memory';
+export type PanelKind = 'usage' | 'memory';
 
 export interface PanelEnvelope {
   type: string;
@@ -54,9 +55,6 @@ export interface PanelDeps {
  * 按钮（走主进程 rollbackSession，不经 host changeset），所以这两个回执没人等。
  */
 const PANEL_EVENTS = new Set([
-  'sessions_report',
-  'session_resumed',
-  'session_forked',
   'changes_report',
   'usage_report',
   'context_usage',
@@ -206,137 +204,6 @@ function errorBlock(message: string): string {
 
 function emptyBlock(message: string): string {
   return `<p class="inspector-empty">${need().escapeHtml(message)}</p>`;
-}/* ────────────────────────────── 会话面板 ────────────────────────────── */
-
-/** 会话列表里的一行。当前会话不给「恢复」，给「分叉」——回到当前会话是无操作。 */
-function sessionRow(session: Record<string, unknown>): string {
-  const api = need();
-  const id = str(session.id);
-  const current = session.current === true;
-  const archived = session.archived === true;
-  const firstUser = str(session.firstUser) || id.slice(0, 8);
-  // 跨工作空间列表里同名的会话很多（都是「hi」），不带工作空间就分不清是哪条。
-  const workspaceName = str(session.workspaceName);
-  return `<div class="panel-row${current ? ' is-current' : ''}">
-    <div class="panel-row-body">
-      <span class="panel-row-title">${api.escapeHtml(firstUser.slice(0, 120))}</span>
-      <span class="panel-row-sub">${api.escapeHtml(str(session.model))} · ${api.escapeHtml(whenText(str(session.createdAt)))}${workspaceName ? ` · ${api.escapeHtml(workspaceName)}` : ''}${archived ? ` · ${api.escapeHtml(api.t('sessions.archived'))}` : ''}${current ? ` · ${api.escapeHtml(api.t('sessions.current'))}` : ''}</span>
-    </div>
-    <div class="panel-row-actions">
-      ${current ? '' : `<button class="btn-ghost" data-restore="${api.escapeHtml(id)}" data-workspace="${api.escapeHtml(str(session.workspace))}">${api.t('sessions.restore')}</button>`}
-      ${archived ? '' : `<button class="btn-ghost" data-fork="${api.escapeHtml(id)}" data-workspace="${api.escapeHtml(str(session.workspace))}">${api.t('sessions.fork')}</button>`}
-    </div>
-  </div>`;
-}
-
-/**
- * 会话面板。两种范围：
- *   current —— 本 host 工作空间（= 终端 /sessions，也 = 当前任务能直接续上的那些）
- *   all     —— 全局工作空间注册表里所有目录（终端在 F:\mocode 留的会话也在内）
- *
- * 跨工作空间的会话**不能**直接 resume：resume 只切 host 内存里的当前会话，
- * 文件仍属于本工作空间。所以那种行只给「分叉不了」的提示，避免用户以为恢复了。
- */
-async function renderSessions(container: HTMLElement, scope: 'current' | 'all' = 'current'): Promise<void> {
-  const api = need();
-  container.innerHTML = loading();
-  const env = await request({ type: 'sessions', action: 'list', limit: 50, scope });
-  const failure = errorOf(env);
-  if (failure) return void (container.innerHTML = shell(api.t('sessions.title'), api.t('sessions.hint')) + errorBlock(failure));
-  const data = payloadOf(env);
-  const sessions = Array.isArray(data.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
-  const currentWorkspace = str(data.currentWorkspace);
-  container.innerHTML =
-    shell(
-      api.t('sessions.title'),
-      api.t('sessions.hint'),
-      `<div class="panel-tabs">
-        <button class="${scope === 'current' ? 'active' : ''}" data-scope="current">${api.t('sessions.scopeCurrent')}</button>
-        <button class="${scope === 'all' ? 'active' : ''}" data-scope="all">${api.t('sessions.scopeAll')}</button>
-      </div>
-      <div class="panel-search"><input id="panel-session-query" class="field-input" type="text" placeholder="${api.escapeHtml(api.t('sessions.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-session-search">${api.t('sessions.search')}</button></div>
-      ${scope === 'all' && currentWorkspace ? `<p class="panel-note">${api.escapeHtml(api.t('sessions.currentWorkspace', { path: currentWorkspace }))}</p>` : ''}`,
-    ) +
-    `<div id="panel-session-list" class="settings-block">${sessions.length ? sessions.map(sessionRow).join('') : emptyBlock(scope === 'current' ? api.t('sessions.none') : api.t('sessions.noneAnywhere'))}</div>` +
-    `<div id="panel-session-hits" class="settings-block"></div>`;
-
-  const list = container.querySelector<HTMLElement>('#panel-session-list');
-  const hitsBox = container.querySelector<HTMLElement>('#panel-session-hits');
-
-  /** 这条会话属于哪个工作空间；不是本工作空间的就不能 resume/fork（文件不在这里）。 */
-  const foreign = (button: HTMLButtonElement): boolean => {
-    const workspace = button.dataset.workspace ?? '';
-    return scope === 'all' && !!workspace && !!currentWorkspace && workspace !== currentWorkspace;
-  };
-
-  const restore = async (button: HTMLButtonElement, id: string): Promise<void> => {
-    if (foreign(button)) { api.toast('warn', api.t('sessions.foreignWorkspace'), 6000); return; }
-    const taskId = api.currentTaskId();
-    const result = await request({ type: 'sessions', action: 'resume', sessionId: id });
-    const error = errorOf(result);
-    if (error) { api.toast('error', error, 6000); return; }
-    api.toast('success', api.t('sessions.restored'));
-    // 会话换了：任务的历史必须按磁盘重新回放，否则界面还挂着旧对话。
-    if (taskId) api.reloadTask(taskId);
-    void renderSessions(container, scope);
-  };
-  const fork = async (button: HTMLButtonElement, id: string): Promise<void> => {
-    if (foreign(button)) { api.toast('warn', api.t('sessions.foreignWorkspace'), 6000); return; }
-    const result = await request({ type: 'sessions', action: 'fork', sessionId: id });
-    const error = errorOf(result);
-    if (error) { api.toast('error', error, 6000); return; }
-    api.toast('success', api.t('sessions.forked'));
-    void renderSessions(container, scope);
-  };
-
-  container.querySelectorAll<HTMLButtonElement>('[data-scope]').forEach((button) =>
-    button.addEventListener('click', () => {
-      const next = button.dataset.scope === 'all' ? 'all' : 'current';
-      if (next !== scope) void renderSessions(container, next);
-    }),
-  );
-
-  list?.querySelectorAll<HTMLButtonElement>('[data-restore]').forEach((button) =>
-    button.addEventListener('click', () => void restore(button, button.dataset.restore ?? '')),
-  );
-  list?.querySelectorAll<HTMLButtonElement>('[data-fork]').forEach((button) =>
-    button.addEventListener('click', () => void fork(button, button.dataset.fork ?? '')),
-  );
-
-  const input = container.querySelector<HTMLInputElement>('#panel-session-query');
-  const runSearch = async (): Promise<void> => {
-    const query = input?.value.trim() ?? '';
-    if (!query || !hitsBox) return;
-    hitsBox.innerHTML = loading();
-    const result = await request({ type: 'sessions', action: 'search', query, limit: 10 });
-    const error = errorOf(result);
-    if (error) { hitsBox.innerHTML = errorBlock(error); return; }
-    const payload = payloadOf(result);
-    const hits = Array.isArray(payload.hits) ? (payload.hits as Array<Record<string, unknown>>) : [];
-    hitsBox.innerHTML =
-      `<div class="settings-block-head"><b>${api.t('sessions.searchResults')}</b><span>${api.escapeHtml(query)}</span></div>` +
-      (hits.length
-        ? hits
-            .map((hit) => {
-              // purged 的归档只剩摘要：正文已删，恢复按钮点了也只会失败，不如不给。
-              const purged = hit.purgedAt != null;
-              const id = str(hit.id);
-              return `<div class="panel-row">
-                <div class="panel-row-body">
-                  <span class="panel-row-title">${api.escapeHtml(str(hit.summary ?? hit.firstUser ?? id).slice(0, 160))}</span>
-                  <span class="panel-row-sub">${api.escapeHtml(str(hit.model))} · ${api.escapeHtml(whenText(str(hit.createdAt)))}${purged ? ` · ${api.escapeHtml(api.t('sessions.purged'))}` : ''}</span>
-                </div>
-                <div class="panel-row-actions">${purged ? '' : `<button class="btn-ghost" data-restore="${api.escapeHtml(id)}">${api.t('sessions.restore')}</button>`}</div>
-              </div>`;
-            })
-            .join('')
-        : emptyBlock(api.t('sessions.noHits')));
-    hitsBox.querySelectorAll<HTMLButtonElement>('[data-restore]').forEach((button) =>
-      button.addEventListener('click', () => void restore(button, button.dataset.restore ?? '')),
-    );
-  };
-  container.querySelector<HTMLButtonElement>('#panel-session-search')?.addEventListener('click', () => void runSearch());
-  input?.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); void runSearch(); } });
 }
 
 /* ────────────────────────────── 用量面板 ────────────────────────────── */
@@ -858,19 +725,28 @@ async function renderUsage(container: HTMLElement): Promise<void> {
 
 /* ────────────────────────────── 记忆面板 ────────────────────────────── */
 
-function memoryEntryRow(entry: Record<string, unknown>): string {
+/** 记忆类型 → 文案键。未知类型原样显示（反思可能引入新类型，不能吞成空串）。 */
+const MEMORY_TYPE_KEYS: Record<string, LocaleKey> = {
+  decision: 'memory.type.decision',
+  fact: 'memory.type.fact',
+  pitfall: 'memory.type.pitfall',
+  reference: 'memory.type.reference',
+  feedback: 'memory.type.feedback',
+  episode: 'memory.type.episode',
+  unknown: 'memory.type.unknown',
+};
+
+function memoryTypeLabel(type: string): string {
   const api = need();
-  const id = str(entry.id);
-  const pinned = entry.pinned === true;
-  return `<div class="panel-row">
-    <div class="panel-row-body">
-      <span class="panel-row-title">${pinned ? '📌 ' : ''}${api.escapeHtml(str(entry.name) || str(entry.summary).slice(0, 60))}</span>
-      <span class="panel-row-sub">${api.escapeHtml(str(entry.type))} · ${api.escapeHtml(str(entry.scope))} · ${api.escapeHtml(str(entry.summary).slice(0, 140))}</span>
-    </div>
-    <div class="panel-row-actions"><button class="btn-ghost danger" data-forget="${api.escapeHtml(id)}">${api.t('memory.forget')}</button></div>
-  </div>`;
+  const key = MEMORY_TYPE_KEYS[type];
+  return key ? api.t(key) : type || api.t('memory.type.unknown');
 }
 
+function memoryScopeLabel(scope: string): string {
+  return need().t(scope === 'global' ? 'memory.scope.global' : 'memory.scope.project');
+}
+
+/** 画像里的一条边（待确认 / 已内化）。确认/撤销按钮走 data 属性，事件在 renderMemory 里绑。 */
 function profileEdgeRow(edge: Record<string, unknown>, action: 'confirm' | 'drop' | null): string {
   const api = need();
   const id = str(edge.id);
@@ -886,49 +762,244 @@ function profileEdgeRow(edge: Record<string, unknown>, action: 'confirm' | 'drop
   </div>`;
 }
 
+/**
+ * 一条记忆的卡片。
+ *
+ * 比原先行式列表多三件事：类型/范围做成徽章（扫一眼能分组）、摘要单独一行（原来被截进
+ * 副标题里，140 字压成一行根本读不了）、脚注给「更新时间 / 被召回次数 / 来源」——这三项
+ * 决定用户要不要留着这条记忆。
+ */
+function memoryCard(entry: Record<string, unknown>): string {
+  const api = need();
+  const id = str(entry.id);
+  const type = str(entry.type) || 'unknown';
+  const scope = str(entry.scope) === 'global' ? 'global' : 'project';
+  const pinned = entry.pinned === true;
+  const title = str(entry.name) || str(entry.summary).slice(0, 60) || id.slice(0, 8);
+  const summary = str(entry.summary);
+  const recall = num(entry.recallCount);
+  const updated = whenText(str(entry.updatedAt));
+  const source = str(entry.seededFrom) || str(entry.fromSession);
+  const sourceName = source ? source.split(/[\\/]/).filter(Boolean).pop() ?? source : '';
+  return `<article class="memory-card" data-memory-type="${api.escapeHtml(type)}" data-memory-scope="${scope}">
+    <header class="memory-card-head">
+      <span class="memory-card-title">${pinned ? '<span class="memory-pin" title="pinned">📌</span>' : ''}${api.escapeHtml(title)}</span>
+      <span class="memory-card-badges"><span class="memory-badge memory-type-${api.escapeHtml(type)}">${api.escapeHtml(memoryTypeLabel(type))}</span><span class="memory-badge memory-scope-${scope}">${api.escapeHtml(memoryScopeLabel(scope))}</span></span>
+    </header>
+    ${summary && summary !== title ? `<p class="memory-card-summary">${api.escapeHtml(summary.slice(0, 300))}</p>` : ''}
+    <footer class="memory-card-foot">
+      <span>${api.escapeHtml(api.t('memory.updated', { when: updated || '—' }))}</span>
+      ${recall > 0 ? `<span>${api.escapeHtml(api.t('memory.recall', { n: recall }))}</span>` : ''}
+      ${sourceName ? `<span class="memory-card-source" title="${api.escapeHtml(source)}">${api.escapeHtml(sourceName)}</span>` : ''}
+      <button class="btn-ghost danger" data-forget="${api.escapeHtml(id)}">${api.t('memory.forget')}</button>
+    </footer>
+  </article>`;
+}
+
+/** 概览顶部的四个数字块。比键值表更快扫读。 */
+function memoryStats(counts: Record<string, unknown>): string {
+  const api = need();
+  const tiles: Array<[string, number]> = [
+    [api.t('memory.total'), num(counts.total)],
+    [api.t('memory.active'), num(counts.active)],
+    [api.t('memory.archived'), num(counts.archived)],
+    [api.t('memory.superseded'), num(counts.superseded)],
+  ];
+  return `<div class="memory-stats">${tiles
+    .map(([label, value]) => `<div class="memory-stat"><b>${value}</b><span>${api.escapeHtml(label)}</span></div>`)
+    .join('')}</div>`;
+}
+
+/** 类型过滤条：只在客户端过滤（条目全量在手），不触发新请求。 */
+function memoryTypeFilters(entries: Array<Record<string, unknown>>, current: string): string {
+  const api = need();
+  const counts = new Map<string, number>();
+  for (const entry of entries) {
+    const type = str(entry.type) || 'unknown';
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  const chips = [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+  const chip = (value: string, label: string, count: number): string =>
+    `<button class="memory-filter${value === current ? ' active' : ''}" data-memory-filter="${api.escapeHtml(value)}">${api.escapeHtml(label)}<span>${count}</span></button>`;
+  return `<div class="memory-filters">${chip('all', api.t('memory.filterAll'), entries.length)}${chips
+    .map(([type, count]) => chip(type, memoryTypeLabel(type), count))
+    .join('')}</div>`;
+}
+
+/** 图谱右侧的节点详情：类型/范围/度数 + 一跳邻居（关系 → 对方实体）。 */
+function memoryGraphDetail(
+  node: Record<string, unknown>,
+  degree: number,
+  neighbors: Array<{ relation: string; other: string; direction: 'out' | 'in' }>,
+): string {
+  const api = need();
+  const title = str(node.name) || str(node.id);
+  const type = str(node.type) || 'unknown';
+  const scope = str(node.scope) === 'global' ? 'global' : 'project';
+  const rows = neighbors
+    .map(
+      (item) =>
+        `<li class="memory-graph-link"><span class="memory-graph-rel">${api.escapeHtml(item.relation)}</span><span class="memory-graph-arrow" aria-hidden="true">${item.direction === 'out' ? '→' : '←'}</span><button class="memory-graph-jump" data-graph-node="${api.escapeHtml(item.other)}">${api.escapeHtml(item.other)}</button></li>`,
+    )
+    .join('');
+  return `<div class="memory-graph-detail">
+    <div class="memory-card-badges"><span class="memory-badge memory-type-${api.escapeHtml(type)}">${api.escapeHtml(memoryTypeLabel(type))}</span><span class="memory-badge memory-scope-${scope}">${api.escapeHtml(memoryScopeLabel(scope))}</span></div>
+    <h4 class="memory-graph-title">${api.escapeHtml(title)}</h4>
+    <p class="memory-graph-meta">${api.escapeHtml(api.t('memory.degree', { n: degree }))}</p>
+    <div class="memory-graph-links-head">${api.escapeHtml(api.t('memory.graphNeighbor'))}</div>
+    ${neighbors.length ? `<ul class="memory-graph-links">${rows}</ul>` : `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphNoNeighbor'))}</p>`}
+  </div>`;
+}
+
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
-  type MemoryTab = 'overview' | 'profile' | 'health' | 'audit';
+  type MemoryTab = 'overview' | 'graph' | 'profile' | 'health' | 'audit';
+  /** 类型过滤只影响概览的客户端展示，切 tab 仍然保留。 */
+  let typeFilter = 'all';
+
   const draw = async (tab: MemoryTab, query = ''): Promise<void> => {
     container.innerHTML = loading();
-    const minAction = tab === 'audit' ? 'audit' : tab === 'health' ? 'health' : tab === 'profile' ? 'profile' : 'overview';
-    const env = await request({ type: 'memory', action: minAction, limit: 50 });
+    const env = await request({ type: 'memory', action: tab, limit: 200 });
     const failure = errorOf(env);
     const payload = payloadOf(env);
     const enabled = payload.enabled !== false;
     const paused = payload.paused === true;
-    const head = shell(
-      api.t('memory.title'),
-      api.t('memory.hint'),
-      `<div class="panel-tabs">
+    const head =
+      shell(
+        api.t('memory.title'),
+        api.t('memory.hint'),
+        `<div class="panel-tabs">
         <button class="${tab === 'overview' ? 'active' : ''}" data-tab="overview">${api.t('memory.overview')}</button>
+        <button class="${tab === 'graph' ? 'active' : ''}" data-tab="graph">${api.t('memory.graph')}</button>
         <button class="${tab === 'profile' ? 'active' : ''}" data-tab="profile">${api.t('memory.profile')}</button>
         <button class="${tab === 'health' ? 'active' : ''}" data-tab="health">${api.t('memory.health')}</button>
         <button class="${tab === 'audit' ? 'active' : ''}" data-tab="audit">${api.t('memory.audit')}</button>
       </div>` +
-      `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
-    );
+          `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
+      );
     const banner = !enabled
       ? `<p class="panel-note">${api.escapeHtml(api.t('memory.disabled'))}</p>`
       : paused
         ? `<p class="panel-note">${api.escapeHtml(api.t('memory.paused'))}</p>`
         : '';
-    if (failure) { container.innerHTML = head + banner + errorBlock(failure); return; }
+    if (failure) {
+      container.innerHTML = head + banner + errorBlock(failure);
+      return;
+    }
 
     let body = '';
     if (tab === 'overview') {
       const counts = (payload.counts ?? {}) as Record<string, unknown>;
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
+      const shown = typeFilter === 'all' ? entries : entries.filter((entry) => (str(entry.type) || 'unknown') === typeFilter);
       body =
-        `<div class="settings-block">${usageTable([
-          [api.t('memory.total'), String(num(counts.total))],
-          [api.t('memory.active'), String(num(counts.active))],
-          [api.t('memory.archived'), String(num(counts.archived))],
-          [api.t('memory.superseded'), String(num(counts.superseded))],
-        ])}</div>` +
-        `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.entries')}</b></div>${
-          entries.length ? entries.map(memoryEntryRow).join('') : emptyBlock(api.t('memory.none'))
-        }</div>`;
+        `<div class="settings-block">${memoryStats(counts)}<div class="memory-overview-actions"><button class="btn-ghost" data-tab="graph">${api.t('memory.openGraph')}</button><span class="memory-entry-count">${api.escapeHtml(api.t('memory.entryCount', { n: entries.length }))}</span></div></div>` +
+        `<div class="settings-block">${entries.length ? memoryTypeFilters(entries, typeFilter) : ''}<div class="memory-grid">${
+          shown.length ? shown.map(memoryCard).join('') : emptyBlock(api.t('memory.none'))
+        }</div></div>`;
+    } else if (tab === 'graph') {
+      const nodes = Array.isArray(payload.nodes) ? (payload.nodes as Array<Record<string, unknown>>) : [];
+      const edges = Array.isArray(payload.edges) ? (payload.edges as Array<Record<string, unknown>>) : [];
+      if (!nodes.length) {
+        body = `<div class="settings-block">${emptyBlock(api.t('memory.graphEmpty'))}</div>`;
+      } else {
+        const graphNodes = nodes.map((node) => ({
+          id: str(node.id),
+          name: str(node.name) || str(node.id),
+          type: str(node.type),
+          scope: str(node.scope),
+          summary: str(node.summary),
+          updatedAt: str(node.updatedAt),
+        }));
+        const graphEdges = edges.map((edge) => ({
+          id: str(edge.id),
+          src: str(edge.src),
+          dst: str(edge.dst),
+          relation: str(edge.relation),
+          fact: str(edge.fact),
+          scope: str(edge.scope),
+          confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
+        }));
+        const layout = layoutGraph({ nodes: graphNodes, edges: graphEdges });
+        const counts = (payload.counts ?? {}) as Record<string, unknown>;
+        body =
+          `<div class="settings-block memory-graph-block"><div class="settings-block-head"><b>${api.t('memory.graph')}</b><span>${api.escapeHtml(api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) }))}</span></div>
+            <p class="panel-note">${api.escapeHtml(api.t('memory.graphHint'))}</p>
+            <div class="memory-graph-wrap">
+              <div class="memory-graph-canvas" data-graph-canvas>${memoryGraphSvg({ nodes: graphNodes, edges: graphEdges }, layout, { ariaLabel: api.t('memory.graph') })}</div>
+              <aside class="memory-graph-side" data-graph-side><p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p></aside>
+            </div>
+            <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}</div>
+          </div>`;
+        // 选中/高亮逻辑在 body 落地后挂（SVG 是字符串拼出来的，没有节点引用可留）。
+        queueMicrotask(() => {
+          const canvas = container.querySelector<HTMLElement>('[data-graph-canvas]');
+          const side = container.querySelector<HTMLElement>('[data-graph-side]');
+          const svg = canvas?.querySelector<SVGSVGElement>('svg.memory-graph');
+          if (!canvas || !side || !svg) return;
+          const nodeById = new Map(graphNodes.map((node) => [node.id, node]));
+          const degree = new Map<string, number>(graphNodes.map((node) => [node.id, 0]));
+          for (const edge of graphEdges) {
+            degree.set(edge.src, (degree.get(edge.src) ?? 0) + 1);
+            degree.set(edge.dst, (degree.get(edge.dst) ?? 0) + 1);
+          }
+          const paint = (id: string | null): void => {
+            const related = new Set<string>();
+            if (id) {
+              related.add(id);
+              for (const edge of graphEdges) {
+                if (edge.src === id) related.add(edge.dst);
+                if (edge.dst === id) related.add(edge.src);
+              }
+            }
+            svg.querySelectorAll<SVGElement>('[data-node-id]').forEach((element) => {
+              const nodeId = element.dataset.nodeId ?? '';
+              element.classList.toggle('is-selected', nodeId === id);
+              element.classList.toggle('is-dim', id !== null && !related.has(nodeId));
+            });
+            svg.querySelectorAll<SVGElement>('[data-edge-from]').forEach((element) => {
+              const from = element.dataset.edgeFrom ?? '';
+              const to = element.dataset.edgeTo ?? '';
+              const touched = id !== null && (from === id || to === id);
+              element.classList.toggle('is-active', touched);
+              element.classList.toggle('is-dim', id !== null && !touched);
+            });
+          };
+          const select = (id: string): void => {
+            const node = nodeById.get(id);
+            if (!node) return;
+            const neighbors = neighborsOf({ nodes: graphNodes, edges: graphEdges }, id).map((item) => ({
+              relation: item.edge.relation,
+              other: item.otherName,
+              direction: item.direction,
+            }));
+            side.innerHTML = memoryGraphDetail({ id: node.id, name: node.name, type: node.type, scope: node.scope }, degree.get(id) ?? 0, neighbors);
+            side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
+              button.addEventListener('click', () => select(button.dataset.graphNode ?? '')),
+            );
+            paint(id);
+          };
+          /**
+           * 事件的落点是 `<circle>` / `<text>`，用 closest 找回带 data-node-id 的组。
+           * 悬停只做「临时高亮」，不替换右侧详情 —— 否则鼠标划过整张图时右侧会疯狂闪烁。
+           */
+          svg.addEventListener('click', (event) => {
+            const target = (event.target as Element | null)?.closest?.('[data-node-id]');
+            if (target instanceof Element) {
+              select(target.getAttribute('data-node-id') ?? '');
+              return;
+            }
+            paint(null);
+          });
+          svg.addEventListener('mouseover', (event) => {
+            const target = (event.target as Element | null)?.closest?.('[data-node-id]');
+            if (target instanceof Element) paint(target.getAttribute('data-node-id') ?? '');
+          });
+          svg.addEventListener('mouseout', (event) => {
+            if ((event.target as Element | null)?.closest?.('[data-node-id]')) paint(null);
+          });
+        });
+      }
     } else if (tab === 'profile') {
       const internalized = Array.isArray(payload.internalized) ? (payload.internalized as Array<Record<string, unknown>>) : [];
       const candidates = Array.isArray(payload.candidates) ? (payload.candidates as Array<Record<string, unknown>>) : [];
@@ -957,6 +1028,12 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) =>
       button.addEventListener('click', () => void draw(button.dataset.tab as MemoryTab, query)),
     );
+    container.querySelectorAll<HTMLButtonElement>('[data-memory-filter]').forEach((button) =>
+      button.addEventListener('click', () => {
+        typeFilter = button.dataset.memoryFilter ?? 'all';
+        void draw('overview', query);
+      }),
+    );
     const input = container.querySelector<HTMLInputElement>('#panel-memory-query');
     const doSearch = async (): Promise<void> => {
       const text = input?.value.trim() ?? '';
@@ -968,7 +1045,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       container.innerHTML =
         head +
         `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.searchResults')}</b><span>${api.escapeHtml(text)}</span></div>${
-          hits.length ? hits.map(memoryEntryRow).join('') : emptyBlock(api.t('memory.noHits'))
+          hits.length ? `<div class="memory-grid">${hits.map(memoryCard).join('')}</div>` : emptyBlock(api.t('memory.noHits'))
         }</div>`;
       bindForget();
       container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) =>
@@ -1037,7 +1114,6 @@ async function renderMemory(container: HTMLElement): Promise<void> {
 /** 面板入口：renderer 调它把整页内容渲染进容器。 */
 export async function renderPanel(kind: PanelKind, container: HTMLElement): Promise<void> {
   activeKind = kind;
-  if (kind === 'sessions') return renderSessions(container);
   if (kind === 'usage') return renderUsage(container);
   return renderMemory(container);
 }
