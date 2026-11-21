@@ -234,7 +234,9 @@ function fileRows(repoRoot: string, files: GitFileView[], staged: boolean): stri
     // 未跟踪文件（code '?'）不在 Git 管辖内：没有可还原的版本，也不该由这个面板删掉它。
     const discardTitle = t('scm.discardFile');
     const discard = file.code === '?' ? '' : `<button class="scm-file-action scm-discard" data-scm-action="discard" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${discardTitle}" aria-label="${discardTitle}">${icon('rollback')}</button>`;
-    return `<div class="scm-file-row"><button class="scm-file-name" data-scm-diff="${escapeHtml(file.path)}" data-scm-repo="${repo}" data-staged="${staged}" title="${escapeHtml(fileLabel(file))}"><span class="scm-file-path">${escapeHtml(fileLabel(file))}</span><span class="scm-file-code"${conflict}>${escapeHtml(file.code)}</span></button><button class="scm-file-action" data-scm-action="${action}" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${title}" aria-label="${title}">${icon(staged ? 'minus' : 'plus')}</button>${discard}</div>`;
+    // 文件名按钮带 data-path（供渲染层的路径右键菜单命中）+ 行级 data-path-base：
+    // git status 里的路径是相对**仓库根**的，不是相对空间根，两者在嵌套仓库 / 子模块里不同。
+    return `<div class="scm-file-row" data-path-base="${repo}"><button class="scm-file-name" data-path="${escapeHtml(file.path)}" data-path-base="${repo}" data-path-kind="file" data-scm-diff="${escapeHtml(file.path)}" data-scm-repo="${repo}" data-staged="${staged}" title="${escapeHtml(fileLabel(file))}"><span class="scm-file-path">${escapeHtml(fileLabel(file))}</span><span class="scm-file-code"${conflict}>${escapeHtml(file.code)}</span></button><button class="scm-file-action" data-scm-action="${action}" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${title}" aria-label="${title}">${icon(staged ? 'minus' : 'plus')}</button>${discard}</div>`;
   }).join('');
 }
 

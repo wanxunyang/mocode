@@ -1865,6 +1865,34 @@ function taskWorkspaceTarget(payload: unknown): { task: TaskRecord; project: Pro
   return project ? { task, project } : null;
 }
 
+/**
+ * 把一个「相对或绝对」的路径解析成磁盘上真实存在的绝对路径，找不到返回 ''。
+ *
+ * 为什么要按顺序试多个根：同一份相对路径在不同面板里有不同的基准 —— 文件树/预览是相对
+ * **选中空间**的根，改动面板与 agent 的产物是相对**正在看的那个任务**的工作区，而用户从别处
+ * 粘来的相对路径可能落在任何一个已登记的空间里。以前只试「当前任务工作区」，于是「看着 A
+ * 空间的任务、去树里右键 B 空间的同名文件」会解析到错误的仓库并报「找不到文件」。
+ *
+ * 顺序即优先级：显式 base（渲染层知道自己在哪个根下渲染，最准）→ 当前任务工作区 →
+ * 选中空间 → 其余空间 → scratch。全都不存在才返回 ''，由调用方给出可读的失败文案。
+ */
+function resolveExistingPath(input: unknown, base?: unknown): string {
+  if (typeof input !== 'string' || !input.trim()) return '';
+  const raw = input.trim();
+  if (path.isAbsolute(raw)) return existsSync(raw) ? raw : '';
+  const roots: string[] = [];
+  const push = (dir: string | undefined): void => { if (dir && !roots.includes(dir)) roots.push(dir); };
+  if (typeof base === 'string' && base) push(path.resolve(base));
+  push(taskWorkspaceTarget(undefined)?.project.root);
+  push(selectedProject()?.root);
+  for (const project of state.projects) push(project.root);
+  for (const root of roots) {
+    const candidate = path.resolve(root, raw);
+    if (existsSync(candidate)) return candidate;
+  }
+  return '';
+}
+
 /** 判定包管理器用的锁文件（顺序无关：packageManagerFor 自己决定优先级）。 */
 const CHECK_LOCKFILES = ['pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'package-lock.json'] as const;
 
@@ -2128,14 +2156,12 @@ function installIpc(): void {
    * 用户真正想做的是去那个目录把文件拿出来 —— 让他在预览面板里看一个 148MB 的二进制毫无意义，
    * 而手动从项目根逐级点进 release/ 又很繁琐。`showItemInFolder` 直接选中该文件。
    *
-   * 路径可以是相对（按当前任务的工作区解析，产物与改动都记在任务里）或绝对
+   * 路径可以是相对（按渲染层给的 base 解析，见 resolveExistingPath）或绝对
    * （用户从别处粘来的路径）。只做存在性检查 —— 定位不会读文件内容，越界读取的风险不适用于这里。
    */
-  ipcMain.handle('work:reveal-file', (_event, input: string) => {
-    if (typeof input !== 'string' || !input.trim()) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
-    const root = taskWorkspaceTarget(undefined)?.project.root ?? state.projects[0]?.root ?? '';
-    const absolute = path.isAbsolute(input) ? input : root ? path.resolve(root, input) : '';
-    if (!absolute || !existsSync(absolute)) return { ok: false, message: tMain('main.reveal.missing', { path: input }) };
+  ipcMain.handle('work:reveal-file', (_event, input: string, base?: string) => {
+    const absolute = resolveExistingPath(input, base);
+    if (!absolute) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
     shell.showItemInFolder(absolute);
     return { ok: true, path: absolute };
   });
@@ -2146,13 +2172,37 @@ function installIpc(): void {
    * 目录路径没有「被选中」的意义，`showItemInFolder` 只会选中它的父目录，所以单独一条。
    * 与 reveal-file 同一套根解析与存在性检查，同样不读内容。
    */
-  ipcMain.handle('work:open-path', async (_event, input: string) => {
-    if (typeof input !== 'string' || !input.trim()) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
-    const root = taskWorkspaceTarget(undefined)?.project.root ?? state.projects[0]?.root ?? '';
-    const absolute = path.isAbsolute(input) ? input : root ? path.resolve(root, input) : '';
-    if (!absolute || !existsSync(absolute)) return { ok: false, message: tMain('main.reveal.missing', { path: input }) };
+  ipcMain.handle('work:open-path', async (_event, input: string, base?: string) => {
+    const absolute = resolveExistingPath(input, base);
+    if (!absolute) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
     const failure = await shell.openPath(absolute);
     return failure ? { ok: false, message: failure } : { ok: true, path: absolute };
+  });
+  /**
+   * 用系统默认程序打开一个**文件**（右键「用默认程序打开」）。
+   *
+   * 与 open-path 的区别只在语义：open-path 是「开门」，这条是「拿去做」（双击 exe / 用
+   * 记事本看日志 / 用播放器放视频）。底层都是 shell.openPath —— 系统自己决定用什么程序。
+   */
+  ipcMain.handle('work:open-external', async (_event, input: string, base?: string) => {
+    const absolute = resolveExistingPath(input, base);
+    if (!absolute) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
+    const failure = await shell.openPath(absolute);
+    return failure ? { ok: false, message: failure } : { ok: true, path: absolute };
+  });
+  /**
+   * 解析一个路径并回报它的绝对路径 + 相对 base 的路径（右键「复制相对路径」用）。
+   *
+   * 为什么不给渲染层自己拼：渲染层拿不到 `path.sep`，Windows 上拼出来会是正斜杠的伪路径；
+   * 而「相对谁」这件事只有主进程按真实磁盘布局才知道。
+   */
+  ipcMain.handle('work:path-info', (_event, payload: { path?: string; base?: string }) => {
+    const input = payload?.path;
+    const base = typeof payload?.base === 'string' && payload.base ? path.resolve(payload.base) : '';
+    const absolute = resolveExistingPath(input, payload?.base);
+    if (!absolute) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
+    const relative = base ? path.relative(base, absolute).split(path.sep).join('/') : '';
+    return { ok: true, path: absolute, relative };
   });
   // 从空间列表中移除一个项目（不删除磁盘文件，仅从 UI 列表移除）。
   ipcMain.handle('work:remove-project', (_event, projectId: string) => {

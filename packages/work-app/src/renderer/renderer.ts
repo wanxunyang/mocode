@@ -190,10 +190,14 @@ declare global {
       renameTask: (id: string, title: string) => Promise<WorkState | null>;
       renameProject: (id: string, name: string) => Promise<WorkState | null>;
       openFolder: (projectId: string) => Promise<boolean>;
-      /** 在系统文件管理器里定位一个文件（相对当前任务工作区或绝对路径）。 */
-      revealFile: (file: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      /** 在系统文件管理器里定位一个文件（相对 base / 当前任务工作区 / 任一空间，或绝对路径）。 */
+      revealFile: (file: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
       /** 用系统文件管理器打开一个目录（正文里以 `/` 收尾的路径）。 */
-      openPath: (target: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      openPath: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      /** 用系统默认程序打开一个文件（右键「用默认程序打开」）。 */
+      openExternal: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      /** 解析路径：磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
+      pathInfo: (payload: { path: string; base?: string }) => Promise<{ ok: boolean; path?: string; relative?: string; message?: string }>;
       removeProject: (projectId: string) => Promise<{ state: WorkState; removed: string } | null>;
       projectOverview: () => Promise<Record<string, unknown>>;
       /** 某个空间里 mocode 终端留下的历史会话（只读列表）。 */
@@ -4774,7 +4778,7 @@ inspectorContent.addEventListener('toggle', (event) => {
  * 合并成一行，省掉逐层点击，这是 VS Code 的文件树行为。
  * 建树时把完整相对路径存到每个节点，点击/折叠都直接可用。
  */
-function renderFileTree(files: string[], openPaths: Set<string>): string {
+function renderFileTree(files: string[], openPaths: Set<string>, baseRoot: string): string {
   interface TreeNode { name: string; path: string; children: Map<string, TreeNode>; file: boolean; }
   const root: TreeNode = { name: '', path: '', children: new Map(), file: false };
   for (const file of files) {
@@ -4815,16 +4819,16 @@ function renderFileTree(files: string[], openPaths: Set<string>): string {
     for (const dir of dirs) {
       const { head: tip, label } = compress(dir);
       const open = openPaths.has(dir.path) ? ' open' : '';
-      html += `<details class="tree-dir"${open} data-path="${escapeHtml(dir.path)}" style="--depth:${depth}"><summary>${escapeHtml(label)}</summary>${render(tip, depth + 1)}</details>`;
+      html += `<details class="tree-dir"${open} data-path="${escapeHtml(dir.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:${depth}"><summary>${escapeHtml(label)}</summary>${render(tip, depth + 1)}</details>`;
     }
     for (const file of fileNodes) {
-      html += `<button class="inspector-row tree-file" data-action="file" data-path="${escapeHtml(file.path)}" style="--depth:${depth}">${escapeHtml(file.name)}</button>`;
+      html += `<button class="inspector-row tree-file" data-action="file" data-path="${escapeHtml(file.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="file" style="--depth:${depth}">${escapeHtml(file.name)}</button>`;
     }
     return html;
   };
   const { head, label } = compress(root);
   return label
-    ? `<details class="tree-dir" data-path="${escapeHtml(head.path)}" style="--depth:0"><summary>${escapeHtml(label)}</summary>${render(head, 1)}</details>`
+    ? `<details class="tree-dir" data-path="${escapeHtml(head.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:0"><summary>${escapeHtml(label)}</summary>${render(head, 1)}</details>`
     : render(root, 0);
 }
 async function refreshInspector(): Promise<void> {
@@ -4899,7 +4903,7 @@ async function refreshInspector(): Promise<void> {
   const root = String((overview.project as { root?: string } | undefined)?.root ?? '');
   const openPaths = fileTreeOpenSet(root);
   fileTreeRoot = root; fileTreeOpen = openPaths;
-  inspectorContent.innerHTML = (files.length ? `<p class="tree-note">${escapeHtml(t('inspector.fileCount', { n: String(files.length) }))}</p>${renderFileTree(files, openPaths)}` : `<p class="inspector-empty">${t('inspector.noFiles')}</p>`)
+  inspectorContent.innerHTML = (files.length ? `<p class="tree-note">${escapeHtml(t('inspector.fileCount', { n: String(files.length) }))}</p>${renderFileTree(files, openPaths, root)}` : `<p class="inspector-empty">${t('inspector.noFiles')}</p>`)
     + (truncated ? `<p class="inspector-empty">${t('inspector.filesTruncated')}</p>` : '');
   inspectorContent.querySelectorAll<HTMLButtonElement>('[data-action="file"]').forEach((button) => button.addEventListener('click', () => void previewFile(button.dataset.path!)));
 }
@@ -4926,17 +4930,71 @@ function openFilePreview(file: string): Promise<void> {
  * 产物（安装包 / 压缩包 / 二进制）在应用里读没有意义，用户要的是去目录把它拿出来 ——
  * 定位到选中状态比「打开所在文件夹」少点一次（不用在几十个文件里再找一遍）。
  */
-async function revealFileInFolder(file: string): Promise<void> {
-  const result = await window.mocodeWork.revealFile(file);
+async function revealFileInFolder(file: string, base?: string): Promise<void> {
+  const result = await window.mocodeWork.revealFile(file, base);
   if (!result.ok) showToast('warn', result.message ?? t('fileLink.reveal', { path: file }));
+}
+
+/** 「用默认程序打开」：exe / 日志 / 视频这类在面板里读没意义的东西，交给系统去处理。 */
+async function openWithDefaultApp(file: string, base: string): Promise<void> {
+  const result = await window.mocodeWork.openExternal(file, base);
+  if (!result.ok) showToast('warn', result.message ?? t('fileLink.reveal', { path: file }));
+}
+
+/**
+ * 「在终端中打开所在目录」：把集成终端切到该文件所在目录，**不新开 shell**。
+ *
+ * 复用用户正在用的那个 shell（venv、环境变量、命令历史都还在），与 VS Code 的
+ * 「在集成终端中打开」语义一致。只有 cmd.exe 需要 `cd /d`：跨盘符直接 `cd` 是不生效的。
+ */
+async function openInTerminal(file: string, base: string, kind: 'file' | 'directory'): Promise<void> {
+  const info = await window.mocodeWork.pathInfo({ path: file, base });
+  const absolute = info.ok ? info.path ?? '' : '';
+  if (!absolute) { showToast('warn', info.message ?? t('fileLink.reveal', { path: file })); return; }
+  const separator = Math.max(absolute.lastIndexOf('/'), absolute.lastIndexOf('\\'));
+  const dir = kind === 'directory' ? absolute : separator > 0 ? absolute.slice(0, separator) : absolute;
+  const command = `${window.mocodeWork.platform === 'win32' ? 'cd /d' : 'cd'} "${dir.replace(/"/g, '\\"')}"`;
+  if (inspector.classList.contains('hidden') || activeInspectorTab !== 'terminal') openInspector('terminal');
+  fillTerminalCommand(command, true);
+}
+
+/**
+ * 「添加到输入框」：把文件路径作为引用插到光标处。
+ *
+ * 用反引号裹起来：这是 agent 写路径的常态，也是 host 的 mentioned-files 认得出的形态 ——
+ * 模型因此知道「这个文件已点名且确实存在」，直接读它，省掉一次 grep 定位的完整往返。
+ * 优先用相对路径：绝对路径贴进对话既长，又把本机目录结构带进上下文。
+ */
+async function addPathToPrompt(file: string, base: string): Promise<void> {
+  const info = await window.mocodeWork.pathInfo({ path: file, base });
+  insertPathReference(info.ok && info.relative ? info.relative : file);
+}
+
+/** 把路径插进输入框光标处（与语音听写同一套插入语义，但用反引号包成引用）。 */
+function insertPathReference(token: string): void {
+  const value = token.trim();
+  if (!value) return;
+  const start = promptInput.selectionStart ?? promptInput.value.length;
+  const end = promptInput.selectionEnd ?? start;
+  const before = promptInput.value.slice(0, start);
+  const after = promptInput.value.slice(end);
+  // 前面紧贴英文/数字/反引号时补一个空格，否则 `src/a.ts` 会和上一句话粘成一个 token。
+  const needsSpace = /[A-Za-z0-9`]$/.test(before);
+  const inserted = `${needsSpace ? ' ' : ''}\`${value}\` `;
+  promptInput.value = `${before}${inserted}${after}`;
+  const caret = start + inserted.length;
+  promptInput.setSelectionRange(caret, caret);
+  promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+  promptInput.focus();
+  showToast('info', t('msg.pathAdded'));
 }
 
 /**
  * 用系统文件管理器打开目录本身（正文里的 `release/win-unpacked/`）。
  * 与定位的区别：目录没有「被选中」的意义，直接开门更符合「我要看里面有什么」。
  */
-async function openFolderPath(folder: string): Promise<void> {
-  const result = await window.mocodeWork.openPath(folder);
+async function openFolderPath(folder: string, base?: string): Promise<void> {
+  const result = await window.mocodeWork.openPath(folder, base);
   if (!result.ok) showToast('warn', result.message ?? t('fileLink.openFolder', { path: folder }));
 }
 
@@ -4954,21 +5012,33 @@ function openFilePath(file: string, kind?: string): void {
   void openFilePreview(file);
 }
 
+/** 右键菜单命中的目标：路径 + 它的基准根（渲染层知道自己在哪个根下画的）+ 文件/目录。 */
+interface ContextPathTarget { path: string; base: string; kind: 'file' | 'directory'; }
+
 /**
- * 右键目标上的路径：正文链接、工具行路径、「改动」面板行、文件树行都带路径属性。
- * 「改动」面板与文件树用 data-change-path / data-path，正文与工具行用 data-file-path。
+ * 右键目标上的路径：正文链接、工具行路径、「改动」面板行、文件树行、源代码管理行、预览正文。
+ *
+ * 属性分工：正文与工具行用 data-file-path，「改动」用 data-change-path，文件树 / 预览 / 
+ * 源代码管理用 data-path；可选 data-path-base 与 data-path-kind 由画它的那处补上。
+ * 用**一个**组合选择器取最近的祖先：三者同时存在时应当以最内层为准（旧实现按种类分三轮
+ * 查 closest，外层的 data-file-path 会抢走内层 data-path 的命中）。
  */
-function pathOfContextTarget(target: HTMLElement | null): string {
-  const link = target?.closest<HTMLElement>('[data-file-path]');
-  if (link?.dataset.filePath) return link.dataset.filePath;
-  const change = target?.closest<HTMLElement>('[data-change-path]');
-  if (change?.dataset.changePath) return change.dataset.changePath;
-  const generic = target?.closest<HTMLElement>('[data-path]');
-  return generic?.dataset.path ?? '';
+function pathOfContextTarget(target: HTMLElement | null): ContextPathTarget | null {
+  const hit = target?.closest<HTMLElement>('[data-file-path],[data-change-path],[data-path]');
+  if (!hit) return null;
+  const path = hit.dataset.filePath || hit.dataset.changePath || hit.dataset.path || '';
+  if (!path) return null;
+  const declared = hit.dataset.pathKind;
+  const kind: 'file' | 'directory' = declared === 'directory' ? 'directory' : declared === 'file' ? 'file' : path.endsWith('/') ? 'directory' : 'file';
+  return { path, base: hit.dataset.pathBase ?? '', kind };
 }
 
 /**
- * 右键路径时的菜单：在文件夹中显示 / 复制路径。
+ * 右键路径时的菜单。
+ *
+ * 项的选择标准：都是「读」或「拿去用」，**没有任何写操作**（新建 / 重命名 / 删除一律不做，
+ * 见 renderChangesPanel 顶部关于不提供回退的说明）。目录与文件给不同项：目录没有「打开它」
+ * 的语义（那是它的父目录），文件则确实可能想丢给系统默认程序。
  *
  * 为什么由渲染层弹 HTML 菜单而不是交给主进程的原生菜单：主进程看不见 DOM，拿不到
  * 「右键的是哪个文件」，只能靠同步 IPC 回问，为一个菜单引入 sendSync 不值得。
@@ -4977,13 +5047,29 @@ function pathOfContextTarget(target: HTMLElement | null): string {
  * `preventDefault` 同时挡住主进程的原生「复制 / 全选」菜单 —— 实测渲染层拦了之后
  * 主进程的 context-menu 事件不触发，两者不会双弹（见 context-menu.ts 注释）。
  */
-function showPathMenu(file: string, x: number, y: number): void {
+function showPathMenu(target: ContextPathTarget, x: number, y: number): void {
+  const file = target.path;
+  const entries: Array<{ action: string; icon: string; label: string }> = target.kind === 'directory'
+    ? [
+      { action: 'open', icon: 'folder-open', label: t('menu.openFolder') },
+      { action: 'terminal', icon: 'terminal', label: t('menu.openInTerminal') },
+      { action: 'prompt', icon: 'edit', label: t('menu.addToPrompt') },
+      { action: 'copy', icon: 'copy', label: t('menu.copyPath') },
+      { action: 'copy-relative', icon: 'copy', label: t('menu.copyRelativePath') },
+    ]
+    : [
+      { action: 'external', icon: 'files', label: t('menu.openWithApp') },
+      { action: 'reveal', icon: 'folder-open', label: t('menu.revealFile') },
+      { action: 'terminal', icon: 'terminal', label: t('menu.openInTerminal') },
+      { action: 'prompt', icon: 'edit', label: t('menu.addToPrompt') },
+      { action: 'copy', icon: 'copy', label: t('menu.copyPath') },
+      { action: 'copy-relative', icon: 'copy', label: t('menu.copyRelativePath') },
+    ];
   document.getElementById('path-context-menu')?.remove();
   const menu = document.createElement('div');
   menu.id = 'path-context-menu';
   menu.className = 'project-context-menu';
-  menu.innerHTML = `<button class="project-context-item" data-path-action="reveal"><span class="project-context-icon" data-icon="folder-open"></span>${t('menu.revealFile')}</button>`
-    + `<button class="project-context-item" data-path-action="copy"><span class="project-context-icon" data-icon="copy"></span>${t('menu.copyPath')}</button>`;
+  menu.innerHTML = entries.map((entry) => `<button class="project-context-item" data-path-action="${entry.action}"><span class="project-context-icon" data-icon="${entry.icon}"></span>${entry.label}</button>`).join('');
   document.body.append(menu);
   mountIcons(menu);
   // 先量再定位：贴光标弹出，但右侧/下侧放不下时往回收，否则菜单会跑出视口。
@@ -5007,17 +5093,34 @@ function showPathMenu(file: string, x: number, y: number): void {
     event.stopPropagation();
     const action = item.dataset.pathAction;
     close();
-    if (action === 'reveal') void revealFileInFolder(file);
-    else void navigator.clipboard.writeText(file).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
+    const copy = navigator.clipboard.writeText.bind(navigator.clipboard);
+    if (action === 'reveal') void revealFileInFolder(file, target.base);
+    else if (action === 'open') void openFolderPath(file, target.base);
+    else if (action === 'external') void openWithDefaultApp(file, target.base);
+    else if (action === 'terminal') void openInTerminal(file, target.base, target.kind);
+    else if (action === 'prompt') void addPathToPrompt(file, target.base);
+    else if (action === 'copy') void copy(file).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
+    else {
+      // 复制相对路径：只有主进程知道「相对谁」以及用哪个分隔符（Windows 上渲染层拼不出反斜杠）。
+      void window.mocodeWork.pathInfo({ path: file, base: target.base }).then((info) => {
+        const value = info.ok ? info.relative || info.path || file : file;
+        return copy(value).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
+      });
+    }
   }));
 }
 
 // 右键任何带路径的目标 → 路径菜单（点击的补充通道：代码块 / diff / 文件树里的路径没被链接化）。
 document.addEventListener('contextmenu', (event) => {
-  const file = pathOfContextTarget(event.target as HTMLElement | null);
-  if (!file) return;
+  const target = event.target as HTMLElement | null;
+  // 预览正文里拖选了文字 → 交给原生「复制 / 全选」菜单：那里的路径属性是为了「右键整块预览」，
+  // 不该把「复制一段代码」变成「只能去文件管理器找它」。判据只看预览区，不看全文选区 ——
+  // 会话区残留一处选区就让文件树 / 目录行右键失灵，是更糟的误伤。
+  if (target?.closest('.file-preview, .file-doc') && (window.getSelection()?.toString().trim() ?? '')) return;
+  const hit = pathOfContextTarget(target);
+  if (!hit) return;
   event.preventDefault();
-  showPathMenu(file, event.clientX, event.clientY);
+  showPathMenu(hit, event.clientX, event.clientY);
 });
 
 async function previewFile(file: string): Promise<void> {
@@ -5026,11 +5129,15 @@ async function previewFile(file: string): Promise<void> {
   // 文档走 markdown 渲染（与正文共用 .message-body.md-rendered 那套排版，见 style.css），
   // 其余仍是等宽原文：代码 / 日志的换行与缩进必须原样保留。
   const asDoc = !content.error && DOC_FILE_PATTERN.test(file);
-  const body = asDoc ? `<div class="message-body md-rendered file-doc">${renderMarkdown(raw)}</div>` : `<pre class="file-preview">${escapeHtml(raw)}</pre>`;
+  // 预览正文也挂路径属性：右键即可定位 / 添加到输入框。有选中文字时上面的 handler 会让路
+  // 给原生复制菜单，所以这不会抢走「复制一段代码」的能力。
+  const pathAttrs = ` data-path="${escapeHtml(file)}" data-path-base="${escapeHtml(selectedProject()?.root ?? '')}" data-path-kind="file"`;
+  const body = asDoc ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>` : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`;
   // 第三个按钮：在文件管理器里定位。预览是「读」，定位是「我要拿去用」—— 读完想拷/双击运行时不必手点目录。
   inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-files">${t('inspector.backToFiles')}</button><button id="show-diff">${t('inspector.gitDiff')}</button><button id="reveal-file" data-icon="folder-open" title="${escapeHtml(t('fileLink.reveal', { path: file }))}">${t('inspector.reveal')}</button></div>${body}`;
   mountIcons(inspectorContent);
-  $('#reveal-file').addEventListener('click', () => void revealFileInFolder(file));
+  // 带上预览的基准根：预览读的是「选中空间」下的相对路径，不能让它落回任务工作区去猜。
+  $('#reveal-file').addEventListener('click', () => void revealFileInFolder(file, selectedProject()?.root ?? ''));
   if (asDoc) {
     enhanceCodeBlocks(inspectorContent);
     // 文档里引用的其它文件（例如方案里提到的 `src/...`）也能继续点开，形成一条链路。
@@ -5085,11 +5192,13 @@ async function renderChangesPanel(): Promise<void> {
   }
   const files = result.files ?? [];
   if (!files.length) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('changes.empty')}</p>`; return; }
+  // changedFiles 是相对**任务工作空间**记录的，右键菜单要按同一个根解析，否则会跑到别的空间去。
+  const taskRoot = state?.projects.find((project) => project.id === selectedTask()?.projectId)?.root ?? selectedProject()?.root ?? '';
   const rows = files.map((file) => {
     const added = file.added > 0 ? `<span class="diff-add">+${file.added}</span>` : '';
     const removed = file.removed > 0 ? `<span class="diff-del">-${file.removed}</span>` : '';
     const badge = file.untracked ? `<span class="changes-badge">${t('changes.untracked')}</span>` : '';
-    return `<button class="inspector-row changes-row" data-change-path="${escapeHtml(file.path)}" title="${escapeHtml(file.path)}"><span class="changes-path">${escapeHtml(file.path)}</span><span class="changes-stat">${badge}${added}${removed}</span></button>`;
+    return `<button class="inspector-row changes-row" data-change-path="${escapeHtml(file.path)}" data-path-base="${escapeHtml(taskRoot)}" data-path-kind="file" title="${escapeHtml(file.path)}"><span class="changes-path">${escapeHtml(file.path)}</span><span class="changes-stat">${badge}${added}${removed}</span></button>`;
   }).join('');
   inspectorContent.innerHTML = `<p class="tree-note">${escapeHtml(t('changes.count', { n: String(files.length) }))}</p>`
     + `<div class="changes-list">${rows}</div>`

@@ -205,13 +205,17 @@ export function refreshTerminalLabels(): void {
  *
  * 面板刚被点开时 PTY 可能还在启动（xterm 的 fit 是异步的），所以命令先记着，
  * openTerminal 就绪后立刻补写进去 —— 否则用户点了按钮什么也不会发生。
+ *
+ * `run = true` 是右键菜单「在终端中打开所在目录」用的：那里要的是「现在就站在这个目录」，
+ * 而不是把 `cd` 丢在提示符后面等用户再敲一次回车。
  */
-export function fillTerminalCommand(command: string): void {
+export function fillTerminalCommand(command: string, run = false): void {
   const value = command.trim();
   if (!value) return;
-  if (!term || !ready) { pendingFill = value; return; }
+  const payload = run ? `${value}\r` : value;
+  if (!term || !ready) { pendingFill = payload; return; }
   pendingFill = '';
-  void need().write(value);
+  void need().write(payload);
   term.focus();
 }
 

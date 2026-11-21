@@ -63,10 +63,14 @@ contextBridge.exposeInMainWorld('mocodeWork', {
   renameTask: (id: string, title: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-task', id, title),
   renameProject: (id: string, name: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-project', id, name),
   openFolder: (projectId: string): Promise<boolean> => ipcRenderer.invoke('work:open-folder', projectId),
-  /** 在系统文件管理器里定位一个文件（相对当前任务工作区或绝对路径）。 */
-  revealFile: (file: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:reveal-file', file),
+  /** 在系统文件管理器里定位一个文件（相对 base / 当前任务工作区 / 任一空间，或绝对路径）。 */
+  revealFile: (file: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:reveal-file', file, base),
   /** 用系统文件管理器打开一个目录（正文里以 `/` 收尾的路径）。 */
-  openPath: (target: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:open-path', target),
+  openPath: (target: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:open-path', target, base),
+  /** 用系统默认程序打开一个文件（右键「用默认程序打开」）。 */
+  openExternal: (target: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:open-external', target, base),
+  /** 解析路径：返回磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
+  pathInfo: (payload: { path: string; base?: string }): Promise<{ ok: boolean; path?: string; relative?: string; message?: string }> => ipcRenderer.invoke('work:path-info', payload),
   removeProject: (projectId: string): Promise<{ state: ProjectState; removed: string } | null> => ipcRenderer.invoke('work:remove-project', projectId),
   projectOverview: (): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:project-overview'),
   // 某个空间里 mocode 终端留下的历史会话（只读列表），以及把其中一条接管成本空间的任务。
