@@ -654,6 +654,7 @@ export const zhCN = {
   // 产物（安装包 / 压缩包 / 二进制）不进预览，点击直接在系统文件管理器里定位。
   'fileLink.reveal': '在文件夹中显示 {path}',
   'fileLink.missing': '找不到这个文件，它可能已被移动或删除：{path}',
+  'fileLink.openFolder': '打开文件夹 {path}',
 
   // ── 「检查」面板（从 package.json 发现校验命令，点击填入终端）──
   'checks.noTask': '先选中一个任务，再看它的工作区该验什么。',
@@ -1768,6 +1769,7 @@ export const enUS: Record<LocaleKey, string> = {
   // Artifacts (installers / archives / binaries) skip the preview and are located in the OS file manager.
   'fileLink.reveal': 'Show {path} in folder',
   'fileLink.missing': 'File not found — it may have been moved or deleted: {path}',
+  'fileLink.openFolder': 'Open folder {path}',
 
   // ── Checks panel (scripts discovered from package.json; click fills the terminal) ──
   'checks.noTask': 'Select a task first to see what its workspace should verify.',

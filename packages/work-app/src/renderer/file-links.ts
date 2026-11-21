@@ -15,8 +15,8 @@
  *     两边职责清晰；渲染器仍然是「纯文本 → HTML」的纯函数。
  */
 
-/** 链接目标的两种语义：可读的文本/代码走右侧预览，产物走系统文件管理器定位。 */
-export type FileLinkKind = 'file' | 'artifact';
+/** 链接目标的三种语义：文本/代码走右侧预览，产物去文件管理器定位，目录直接用管理器打开。 */
+export type FileLinkKind = 'file' | 'artifact' | 'directory';
 
 /**
  * **产物类**扩展名：不看内容，点了就在文件管理器里定位。
@@ -67,11 +67,26 @@ const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00
  */
 const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]+)*\/[A-Za-z0-9_.\u4e00-\u9fff-]+(?: [A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,8}/g;
 
+/**
+ * 目录候选：以 `/` 收尾的路径（`packages/work-app/release/`、`release/win-unpacked/`）。
+ *
+ * 目录没有扩展名，前面两条形态都咬不住它，于是 agent 写「产物在 release/ 下」时
+ * 用户只能从项目根逐层点进去。末段的边界检查（见 isFileLikePath）保证它不会抢走
+ * 更深路径的前缀：`docs/2026/index.md` 里的 `docs/` 后面紧跟数字，会被判成截断而丢弃。
+ */
+const DIRECTORY_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]+)*\//g;
+
 /** 路径内部字符：用来判定匹配的左右边界没有被截断。 */
 const WORD_CHAR = /[A-Za-z0-9_\-/\\]/;
 
-/** 这些标签内部不链接化（代码块 / 行内代码 / 已经是链接）。 */
-const SKIP_TAGS = new Set(['PRE', 'CODE', 'A', 'SCRIPT', 'STYLE']);
+/**
+ * 这些标签内部不链接化（代码块 / 已经是链接）。
+ *
+ * `CODE` 不在这里：agent 写路径的习惯就是套反引号（「安装包：`release/x-setup.exe`」），
+ * 把它排除掉等于让最需要点的地方全都点不动 —— 这一条曾经真的导致产物链接整体失效。
+ * 多行代码块由 `PRE` 与 `.md-code`（shouldSkip 里单独判）挡住，阅读体验不受影响。
+ */
+const SKIP_TAGS = new Set(['PRE', 'A', 'SCRIPT', 'STYLE']);
 
 function extensionOf(path: string): string {
   const base = path.slice(path.lastIndexOf('/') + 1);
@@ -79,8 +94,9 @@ function extensionOf(path: string): string {
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
 }
 
-/** 扩展名 → 链接语义；不认识的扩展名返回 null（不链接化）。 */
+/** 扩展名（或尾部斜杠）→ 链接语义；认不出的返回 null（不链接化）。 */
 export function kindOfPath(path: string): FileLinkKind | null {
+  if (path.endsWith('/')) return 'directory';
   const ext = extensionOf(path);
   if (ARTIFACT_EXTENSIONS.has(ext)) return 'artifact';
   if (FILE_EXTENSIONS.has(ext)) return 'file';
@@ -108,22 +124,32 @@ function isFileLikePath(text: string, offset: number, source: string): boolean {
 
 function makeLink(doc: Document, path: string, kind: FileLinkKind): HTMLElement {
   const link = doc.createElement('a');
-  link.className = kind === 'artifact' ? 'file-link file-link-artifact' : 'file-link';
+  link.className = kind === 'artifact'
+    ? 'file-link file-link-artifact'
+    : kind === 'directory' ? 'file-link file-link-dir' : 'file-link';
   link.href = '#';
   link.dataset.filePath = path;
-  // 点击分流由 renderer 的事件代理读这里：artifact 去文件管理器定位，file 进面板预览。
+  // 点击分流由 renderer 的事件代理读这里：artifact 去文件管理器定位，directory 打开该目录，file 进面板预览。
   link.dataset.fileKind = kind;
   link.textContent = path;
   return link;
 }
 
 function shouldSkip(node: Node): boolean {
+  const ancestors: Array<{ tagName: string; mdCode?: boolean }> = [];
   for (let el = node.parentElement; el; el = el.parentElement) {
-    if (SKIP_TAGS.has(el.tagName)) return true;
-    // 已经处理过的容器（同一次渲染里重建时不会重复，但防御性保留）。
-    if (el.classList.contains('md-code')) return true;
+    ancestors.push({ tagName: el.tagName, mdCode: el.classList.contains('md-code') });
   }
-  return false;
+  return !canLinkify(ancestors);
+}
+
+/**
+ * 祖先链是否允许链接化。抽成纯函数，是为了让「行内代码可点、多行代码块不可点」
+ * 这条策略能在没有 DOM 的测试里被钉住 —— 它曾以 `SKIP_TAGS` 含 `CODE` 的形式
+ * 静默失效，导致 agent 用反引号写出的产物路径全都点不动。
+ */
+export function canLinkify(ancestors: ReadonlyArray<{ tagName: string; mdCode?: boolean }>): boolean {
+  return !ancestors.some((node) => SKIP_TAGS.has(node.tagName) || node.mdCode === true);
 }
 
 /**
@@ -153,8 +179,8 @@ export interface FilePathHit {
 
 export function findFilePaths(text: string): FilePathHit[] {
   const raw: Array<{ path: string; index: number; kind: FileLinkKind }> = [];
-  // 两条候选形态都要跑：带空格的分段只有产物才合法，但产物也可能不带空格。
-  for (const pattern of [ARTIFACT_CANDIDATE, PATH_CANDIDATE]) {
+  // 三条候选形态都要跑：带空格的分段只有产物才合法（产物也可能不带空格），目录则以 `/` 收尾。
+  for (const pattern of [ARTIFACT_CANDIDATE, DIRECTORY_CANDIDATE, PATH_CANDIDATE]) {
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text))) {

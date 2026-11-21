@@ -1,7 +1,7 @@
 import { PET_CHARACTERS } from '../pet-characters.js';
 import { renderMarkdown, enhanceCodeBlocks, setMarkdownLabels } from './markdown.js';
-// 正文里的文件路径 → 可点击入口（点击后在本应用的右侧面板里预览）。
-import { isArtifactPath, linkifyFilePaths } from './file-links.js';
+// 正文里的文件路径 → 可点击入口（点击后在本应用的右侧面板里预览，产物去文件夹，目录直接打开）。
+import { isArtifactPath, kindOfPath, linkifyFilePaths } from './file-links.js';
 import { buildFileChange, renderFileChangeHtml, summarizeFileChange, type FileChangeLabels } from './diff-view.js';
 import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
@@ -192,6 +192,8 @@ declare global {
       openFolder: (projectId: string) => Promise<boolean>;
       /** 在系统文件管理器里定位一个文件（相对当前任务工作区或绝对路径）。 */
       revealFile: (file: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      /** 用系统文件管理器打开一个目录（正文里以 `/` 收尾的路径）。 */
+      openPath: (target: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
       removeProject: (projectId: string) => Promise<{ state: WorkState; removed: string } | null>;
       projectOverview: () => Promise<Record<string, unknown>>;
       /** 某个空间里 mocode 终端留下的历史会话（只读列表）。 */
@@ -4930,14 +4932,25 @@ async function revealFileInFolder(file: string): Promise<void> {
 }
 
 /**
- * 路径点击的统一去向：产物去文件管理器定位，文本 / 代码进右侧面板预览。
+ * 用系统文件管理器打开目录本身（正文里的 `release/win-unpacked/`）。
+ * 与定位的区别：目录没有「被选中」的意义，直接开门更符合「我要看里面有什么」。
+ */
+async function openFolderPath(folder: string): Promise<void> {
+  const result = await window.mocodeWork.openPath(folder);
+  if (!result.ok) showToast('warn', result.message ?? t('fileLink.openFolder', { path: folder }));
+}
+
+/**
+ * 路径点击的统一去向：产物去文件管理器定位，目录直接打开，文本 / 代码进右侧面板预览。
  *
  * 正文链接、工具行路径、预览面板内的链接共用这一条，避免三处各判一次导致行为不一致。
  * `kind` 来自 file-links 的数据属性；没有时按扩展名兜底（工具行不带这个属性）。
  */
 function openFilePath(file: string, kind?: string): void {
   if (!file) return;
-  if (kind === 'artifact' || (kind !== 'file' && isArtifactPath(file))) { void revealFileInFolder(file); return; }
+  const resolved = kind === 'file' || kind === 'artifact' || kind === 'directory' ? kind : kindOfPath(file);
+  if (resolved === 'directory') { void openFolderPath(file); return; }
+  if (resolved === 'artifact') { void revealFileInFolder(file); return; }
   void openFilePreview(file);
 }
 

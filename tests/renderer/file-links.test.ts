@@ -12,7 +12,12 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findFilePaths, isArtifactPath, kindOfPath } from '../../packages/work-app/src/renderer/file-links.js';
+import {
+  canLinkify,
+  findFilePaths,
+  isArtifactPath,
+  kindOfPath,
+} from '../../packages/work-app/src/renderer/file-links.js';
 
 const paths = (text: string): string[] => findFilePaths(text).map((hit) => hit.path);
 
@@ -41,10 +46,37 @@ test('产物扩展名归到 artifact（点击 → 文件管理器定位），文
   assert.equal(kindOfPath('src/a.unknownext'), null);
 });
 
+test('目录以 `/` 收尾：归到 directory（点击直接打开该文件夹），且不会抢走更深路径的前缀', () => {
+  assert.equal(kindOfPath('packages/work-app/release/'), 'directory');
+  assert.equal(kindOfPath('release/win-unpacked/'), 'directory');
+  assert.deepEqual(paths('产物在 packages/work-app/release/ 里'), ['packages/work-app/release/']);
+  // `src/` 后面紧跟 `a`：这是被截断的前缀，不是用户想点的目录。
+  assert.deepEqual(paths('见 src/a.ts'), ['src/a.ts']);
+  assert.deepEqual(paths('见 docs/2026/index.md'), ['docs/2026/index.md']);
+});
+
+test('同一条路径上的产物与目录候选不会重复命中', () => {
+  const hits = findFilePaths('安装包 release/MoCode Work-1.1.0-setup.exe 与目录 release/win-unpacked/ 都在这里');
+  assert.deepEqual(
+    hits.map((hit) => `${hit.kind}:${hit.path}`),
+    ['artifact:release/MoCode Work-1.1.0-setup.exe', 'directory:release/win-unpacked/'],
+  );
+});
+
 test('isArtifactPath 与 kindOfPath 同源（工具行文案据此选「去文件夹拿」还是「预览」）', () => {
   assert.equal(isArtifactPath('release/setup.exe'), true);
   assert.equal(isArtifactPath('src/main.ts'), false);
   assert.equal(isArtifactPath('随便一句没有路径的话'), false);
+});
+
+test('行内代码里的路径可以点，多行代码块里不行', () => {
+  // agent 写路径的默认姿势就是反引号：`packages/work-app/release/x-setup.exe`。
+  // 这条一旦回退，产物链接会整体失效（历史事故），所以钉成断言而不是只写注释。
+  assert.equal(canLinkify([{ tagName: 'CODE' }, { tagName: 'P' }]), true);
+  assert.equal(canLinkify([{ tagName: 'PRE' }, { tagName: 'DIV' }]), false);
+  assert.equal(canLinkify([{ tagName: 'CODE' }, { tagName: 'PRE' }]), false, 'fenced code 里的 code 仍然跳过');
+  assert.equal(canLinkify([{ tagName: 'CODE' }, { tagName: 'DIV', mdCode: true }]), false, 'md-code 容器整块跳过');
+  assert.equal(canLinkify([{ tagName: 'A' }]), false, '已经是链接的文本不重复包一层');
 });
 
 test('URL 与相对跳转不当路径', () => {

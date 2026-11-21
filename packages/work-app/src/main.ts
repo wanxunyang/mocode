@@ -2139,6 +2139,21 @@ function installIpc(): void {
     shell.showItemInFolder(absolute);
     return { ok: true, path: absolute };
   });
+  /**
+   * 用系统管理器**打开目录**（正文里 `release/win-unpacked/` 这类以 `/` 收尾的路径）。
+   *
+   * 与 reveal-file 的分工：定位是「在这堆文件里选中它」，开门是「我要看这个目录里有什么」。
+   * 目录路径没有「被选中」的意义，`showItemInFolder` 只会选中它的父目录，所以单独一条。
+   * 与 reveal-file 同一套根解析与存在性检查，同样不读内容。
+   */
+  ipcMain.handle('work:open-path', async (_event, input: string) => {
+    if (typeof input !== 'string' || !input.trim()) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
+    const root = taskWorkspaceTarget(undefined)?.project.root ?? state.projects[0]?.root ?? '';
+    const absolute = path.isAbsolute(input) ? input : root ? path.resolve(root, input) : '';
+    if (!absolute || !existsSync(absolute)) return { ok: false, message: tMain('main.reveal.missing', { path: input }) };
+    const failure = await shell.openPath(absolute);
+    return failure ? { ok: false, message: failure } : { ok: true, path: absolute };
+  });
   // 从空间列表中移除一个项目（不删除磁盘文件，仅从 UI 列表移除）。
   ipcMain.handle('work:remove-project', (_event, projectId: string) => {
     if (typeof projectId !== 'string' || !projectId) return null;

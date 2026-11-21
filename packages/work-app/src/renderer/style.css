@@ -1803,6 +1803,12 @@ body.inspector-resizing * { cursor: ew-resize !important; }
    用实线 + 文件夹图标区分于虚线预览链接 —— 用户点之前就该知道会跳出去。 */
 .message-body.md-rendered a.file-link-artifact { text-decoration-style: dashed; opacity: 0.95; }
 .message-body.md-rendered a.file-link-artifact::before { content: '📦\FE0E'; margin-right: 2px; font-size: 0.9em; }
+/* 目录链接（以 / 收尾）：点一下用文件管理器打开该目录，图标与「去文件夹拿」区分开。 */
+.message-body.md-rendered a.file-link-dir { text-decoration-style: dashed; }
+.message-body.md-rendered a.file-link-dir::before { content: '📂\FE0E'; margin-right: 2px; font-size: 0.9em; }
+/* 行内代码里的路径：底色由 code 提供，这里只把「可点」这件事表达出来 —— 
+   否则 `.exe` 路径看起来和普通代码片段一模一样，用户不会去点。 */
+.message-body.md-rendered code a.file-link { text-decoration: underline dotted; text-underline-offset: 2px; }
 .message-body.md-rendered strong { color: var(--color-ink); font-weight: 500; }
 .message-body.md-rendered em { font-style: italic; }
 .message-body.md-rendered del { color: var(--color-subtle); }
