@@ -1,5 +1,15 @@
 import type { Tool } from '../types.js';
-import { addTriple, graphStats, neighborsOf, parseAsOf, pathBetween, type EdgeProvenance } from '../../memory/graph.js';
+import {
+  addTriple,
+  graphStats,
+  neighborsOf,
+  orphanEdgeReport,
+  parseAsOf,
+  pathBetween,
+  resolveOrphanEdge,
+  type EdgeProvenance,
+  type OrphanEdgeReport,
+} from '../../memory/graph.js';
 import { formatRecallStats } from '../../memory/recall-stats.js';
 
 // ---------- memory_graph ----------
@@ -20,6 +30,25 @@ function fmtEntities(entities: { id: string; name: string; summary: string; scop
   return entities.map((e) => `- ${e.id}: ${e.name}${e.summary ? ` — ${e.summary}` : ''} [${e.scope}]`).join('\n');
 }
 
+/**
+ * 一条孤岛边的可读块。
+ *
+ * 为什么把 verdict 放在第一行:`drop` / `merge` / `anchor` / `review` 要求四种完全不同的
+ * 动作,混在一段长文本里人只会看候选锚点然后随手挑一个——而"挑错锚点"正是这里唯一
+ * 不可逆的错误(合并会抹掉更具体那一端的身份)。
+ */
+function fmtOrphanEdge(r: OrphanEdgeReport): string {
+  const head = `${r.edgeId} [${r.scope}] ${r.src.name} --${r.relation}--> ${r.dst.name}`;
+  const factLine = r.fact ? `\n  事实:${r.fact}` : '';
+  const cands =
+    r.candidates.length === 0
+      ? '\n  候选:(无)'
+      : `\n  候选:${r.candidates
+          .map((c) => `${c.name}(度${c.degree},分${c.score},${c.reason}→${c.kind}@${c.endSide})`)
+          .join(' | ')}`;
+  return `${head}${factLine}\n  判定:${r.verdict} — ${r.reason}${cands}\n  端点 id: src=${r.src.id} dst=${r.dst.id}`;
+}
+
 export const memoryGraphTool: Tool = {
   name: 'memory_graph',
   risk: 'confirm',
@@ -28,14 +57,38 @@ export const memoryGraphTool: Tool = {
     'action=neighbors: BFS 1-3 hops around an entity (optional relation filter to follow one edge type); ' +
     'action=path: shortest path between two entities (bidirectional BFS, max 6 hops); ' +
     'action=add: add a triple (src --relation--> dst); existing edges with same src/relation/dst are temporally invalidated, not deleted; ' +
-    'action=stats: graph size overview.',
+    'action=stats: graph size overview; ' +
+    'action=orphans: READ-ONLY listing of disconnected edges (both ends degree 1) with a deterministic verdict (drop/merge/anchor/review) and up to 3 candidate anchor entities each — the graph fragments because past reflections invented bare names for both ends; ' +
+    'action=resolve_orphan: act on ONE orphan edge the USER has approved (verdict=drop invalidates it; verdict=merge folds mergeEnd into target; verdict=anchor adds endId --part_of--> target). Never call this on your own judgement.',
   parameters: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        enum: ['neighbors', 'path', 'add', 'stats'],
+        enum: ['neighbors', 'path', 'add', 'stats', 'orphans', 'resolve_orphan'],
         description: 'What to do',
+      },
+      limit: { type: 'integer', description: 'orphans: max edges to list, default 40, cap 200' },
+      edgeId: { type: 'string', description: 'resolve_orphan: edge id from the orphans listing' },
+      verdict: {
+        type: 'string',
+        enum: ['drop', 'merge', 'anchor'],
+        description:
+          'resolve_orphan: drop = invalidate this edge (both ends were generic bare nouns); merge = fold one end into an existing hub (SAME entity, two spellings); anchor = connect the more specific end to a hub with part_of (never merge — that would erase its identity)',
+      },
+      mergeEnd: {
+        type: 'string',
+        description: 'resolve_orphan+merge: entity id being folded away (must be an endpoint of edgeId)',
+      },
+      target: {
+        type: 'string',
+        description: 'resolve_orphan+merge/anchor: entity id of the hub to merge into / attach to',
+      },
+      endSide: {
+        type: 'string',
+        enum: ['src', 'dst'],
+        description:
+          'resolve_orphan+anchor: which endpoint to attach to target; omit to let the scorer pick the more specific end',
       },
       query: { type: 'string', description: 'neighbors: entity name or id; path: start entity' },
       depth: { type: 'integer', description: 'neighbors: hops, 1-3, default 1' },
@@ -152,6 +205,42 @@ export const memoryGraphTool: Tool = {
       return `已写入三元组 ${src} --[${relation.toLowerCase().replace(/\s+/g, '_')}]--> ${dst} [${r.edgeId}]${sup}。`;
     }
 
-    return `错误:未知 action "${action}",可用 neighbors/path/add/stats(关键词搜索请用 memory_search)。`;
+    if (action === 'orphans') {
+      // 纯读:这个动作不能有任何写盘副作用(用户可能只是看一眼)。
+      const limit = typeof args.limit === 'number' ? args.limit : 40;
+      const r = orphanEdgeReport(limit);
+      if (r.total === 0) return '没有孤岛边(两端 active 度数都为 1 的边为 0):图谱没有碎片。';
+      // 用报表自带的全量计数,不要在这里数 r.edges——edges 已被 limit 截断,
+      // limit=3 时会显示 "anchor 0" 而全库实际有 9 条,比不显示更误导。
+      const byVerdict = r.verdictCounts;
+      const header =
+        `## 孤岛边 ${r.total} 条` +
+        (r.truncated ? `(本次列出 ${r.edges.length} 条,可调大 limit)` : '') +
+        `\n建议:drop ${byVerdict.drop} · merge ${byVerdict.merge} · anchor ${byVerdict.anchor} · review ${byVerdict.review}`;
+      const legend =
+        '\n判定含义: drop = 两端都是通用裸名词,建议失效该边; merge = 某端是已有枢纽的同义写法,建议并成一个实体;' +
+        '\n          anchor = 某端比枢纽更具体(如 mocode_router 之于 mocode),加 part_of 挂主干而**不能合并**(合并会抹掉身份); review = 需人工判断。' +
+        '\n确认后用 memory_graph action=resolve_orphan 执行(一次一条)。';
+      return [header, legend, '', ...r.edges.map(fmtOrphanEdge)].join('\n');
+    }
+
+    if (action === 'resolve_orphan') {
+      const edgeId = String(args.edgeId ?? '').trim();
+      const verdict =
+        args.verdict === 'drop' || args.verdict === 'merge' || args.verdict === 'anchor' ? args.verdict : null;
+      if (!edgeId) return '错误:resolve_orphan 需要 edgeId(先跑 action=orphans 取 id)。';
+      if (!verdict) return '错误:resolve_orphan 需要 verdict=drop|merge|anchor。';
+      const r = resolveOrphanEdge({
+        edgeId,
+        verdict,
+        mergeEnd: typeof args.mergeEnd === 'string' ? args.mergeEnd : undefined,
+        target: typeof args.target === 'string' ? args.target : undefined,
+        endSide: args.endSide === 'src' || args.endSide === 'dst' ? args.endSide : undefined,
+      });
+      if (!r.ok) return `错误:${r.reason}`;
+      return `已处理:${r.detail}`;
+    }
+
+    return `错误:未知 action "${action}",可用 neighbors/path/add/stats/orphans/resolve_orphan(关键词搜索请用 memory_search)。`;
   },
 };

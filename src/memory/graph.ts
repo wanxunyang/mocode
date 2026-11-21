@@ -1289,6 +1289,496 @@ function computeStructure(g: GraphFile, active: GraphEdge[]): GraphStructureStat
   };
 }
 
+// ── 存量孤岛边的收编(P4)──────────────────────────────────────────────────
+//
+// 写入侧修复(规则 ⑦a/⑦b + 实体消解)只对新写入生效。存量 161 条孤岛边的两端是当年
+// 自由起名的**裸名词**(`instructions` / `state` / `questions` / `native-few-shot`…),
+// 不是拼法漂移——实测把它们按名字重放一遍,296 个实体只并掉 3 个,orphan 率 0.287→0.276。
+// 也就是说名字消解对存量无能为力,必须逐条给出**判定**让人来定:
+//   - `drop`:两端都是通用裸名词,这条边没有可复用的语义,该失效掉;
+//   - `merge`:某一端像是某个枢纽实体的碎片,该并进去(边随之被改写挂到枢纽上);
+//   - `review`:有候选但没有强证据,需要人看。
+//
+// 关键约束:**只读**。自动猜锚点等于往记忆里灌错误,而记忆的错误比碎片更难发现。
+// 判定与候选锚点都由确定性规则算出(名字 token / 事实文本提及 / 度数),不改任何边。
+
+/** 通用裸名词实体名(与反思规则 ⑦a 的黑名单同源):这些名字不承载可辨识身份。 */
+const GENERIC_ENTITY_NAMES = new Set<string>([
+  'instructions',
+  'instruction',
+  'state',
+  'questions',
+  'question',
+  'notes',
+  'note',
+  'readme',
+  'code',
+  'config',
+  'configs',
+  'tests',
+  'test',
+  'data',
+  'output',
+  'outputs',
+  'result',
+  'results',
+  'tool',
+  'tools',
+  'file',
+  'files',
+  'prompt',
+  'prompts',
+  'context',
+  'session',
+  'sessions',
+  'message',
+  'messages',
+  'item',
+  'items',
+  'stuff',
+  'thing',
+  'things',
+  'work',
+  'works',
+  'behavior',
+  'behaviour',
+  'clarity',
+  'simplicity',
+  'balance',
+  'growth',
+  'robustness',
+  'quality',
+  'info',
+  'information',
+  'details',
+  'detail',
+  'options',
+  'option',
+  'list',
+  'value',
+  'values',
+  'content',
+  'system',
+  'user',
+  'agent',
+  'skill',
+  'skills',
+  'script',
+  'scripts',
+  'process',
+  'method',
+  'approach',
+  'feature',
+  'features',
+  'change',
+  'changes',
+  'update',
+  'updates',
+]);
+
+/**
+ * 名字是否**只是一个**通用裸名词(`instructions` / `state` / `tools` / `readme`…)。
+ *
+ * 口径刻意保守:只有整个名字恰好等于一个通用词才算。多词组合一律不算,即便尾部是通用词
+ * ——`mocode-tools`、`banner-lines` 是真实的模块名,把它们判成"无意义"会导致 drop
+ * 掉有效事实。代价是 `notes-md` / `skill-description` 这类会落到 review 由人判断;
+ * 这是正确的方向:drop 是破坏性动作,宁可多问一次。
+ */
+export function isGenericEntityName(name: string): boolean {
+  const parts = name
+    .trim()
+    .toLowerCase()
+    .split(/[\s_\-.]+/)
+    .filter(Boolean);
+  if (parts.length !== 1) return false; // 多词一律不算通用(见上:`mocode-tools` 是真模块名)
+  return GENERIC_ENTITY_NAMES.has(parts[0]!);
+}
+
+export interface OrphanAnchorCandidate {
+  id: string;
+  name: string;
+  /** 候选锚点的 active 度数(越大越像主干)。 */
+  degree: number;
+  score: number;
+  /** 为什么推荐它(`same-name` / `name-contains 0.33` / `fact-mention` / `name-substring`)。 */
+  reason: string;
+  /**
+   * 该候选暗示的动作:
+   *  - `merge` = 同一实体的两种写法,应并成一个实体;
+   *  - `anchor` = 端点比候选**更具体**(`mocode_router` ⊃ `mocode`),应加 `part_of` 挂到主干,
+   *    绝不能合并——合并会把 `router` 这个身份抹掉;
+   *  - `weak` = 只够当线索,交人判断。
+   */
+  kind: AnchorKind;
+  /** 是哪个端点匹配上的(anchor 时用它决定 part_of 的方向)。 */
+  endSide: 'src' | 'dst';
+}
+
+export interface OrphanEdgeReport {
+  edgeId: string;
+  relation: string;
+  fact: string;
+  scope: MemoryScope;
+  src: { id: string; name: string };
+  dst: { id: string; name: string };
+  /**
+   * `drop`   = 两端都是通用裸名词,这条边没有可锚定的语义 → 失效这条边;
+   * `merge`  = 某一端是某个枢纽的**同义写法** → 并成一个实体;
+   * `anchor` = 某一端比某个枢纽**更具体**(`mocode_router` ⊃ `mocode`) → 加 `part_of` 挂到主干
+   *            (绝不能合并:合并会把 `router` 这个身份抹掉);
+   * `review` = 有候选但证据不足,需要人判断。
+   */
+  verdict: 'drop' | 'merge' | 'anchor' | 'review';
+  reason: string;
+  candidates: OrphanAnchorCandidate[];
+}
+
+export interface OrphanReport {
+  /** 图中孤岛边总数(两端 active 度数都是 1)。 */
+  total: number;
+  edges: OrphanEdgeReport[];
+  truncated: boolean;
+  /**
+   * 按判定分组的**全量**计数(不受 limit 截断影响)。
+   *
+   * 为什么单独给:第一版让调用方自己数 `edges`,于是 `limit=3` 时表头显示
+   * "anchor 0",而全库实际有 9 条 —— 数字比不显示更误导,让人以为没有可收编的。
+   */
+  verdictCounts: Record<OrphanEdgeReport['verdict'], number>;
+}
+
+/** active 边上的度数(墓碑与失效边不计)。 */
+function activeDegreeMap(g: GraphFile): Map<string, number> {
+  const degree = new Map<string, number>();
+  for (const e of g.edges) {
+    if (e.invalidAt) continue;
+    degree.set(e.src, (degree.get(e.src) ?? 0) + 1);
+    degree.set(e.dst, (degree.get(e.dst) ?? 0) + 1);
+  }
+  return degree;
+}
+
+/**
+ * 通用 token:出现在名字里但不承载身份(`src`/`index`/`ts`…)。
+ *
+ * 为什么必须排除:真实库上第一版规则把 `src/notify/index.ts` 建议并入
+ * `src/config/index.ts` —— 两者共享 `src`、`index`、`ts` 三个 token,Jaccard 0.6,
+ * 但语义毫无关系。**误建议比没有建议更糟**:人照着做就是把两条互不相干的事实焊在一起。
+ */
+const GENERIC_NAME_TOKENS = new Set([
+  'src',
+  'tests',
+  'test',
+  'lib',
+  'dist',
+  'index',
+  'main',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'json',
+  'md',
+  'py',
+  'util',
+  'utils',
+  'helper',
+  'helpers',
+  'common',
+  'core',
+  'base',
+  'internal',
+  'types',
+  'type',
+]);
+
+/** 名字是否像文件路径(含 `/` 或带常见扩展名)。这类实体用名字相似度建议合并不靠谱。 */
+function looksLikePath(name: string): boolean {
+  const n = name.trim();
+  if (n.includes('/')) return true;
+  return /\.(ts|tsx|js|jsx|json|md|py|html|css|yml|yaml|txt)$/i.test(n);
+}
+
+/** 名字里是否至少有一个"有身份"的 token(不只是 src/index/ts 这类结构词)。 */
+function hasDistinctiveToken(tokens: Set<string>): boolean {
+  for (const t of tokens) {
+    if (!GENERIC_NAME_TOKENS.has(t) && t.length >= 3) return true;
+  }
+  return false;
+}
+
+/** a 是否包含 b 的全部 token(a ⊇ b)。 */
+function tokensContain(a: Set<string>, b: Set<string>): boolean {
+  if (a.size === 0 || b.size === 0) return false;
+  for (const t of b) if (!a.has(t)) return false;
+  return true;
+}
+
+/** 锚点评级:`merge` = 同一实体的两种写法;`anchor` = 更具体的实体挂了通用词,应接主干;`weak` = 证据不足。 */
+export type AnchorKind = 'merge' | 'anchor' | 'weak';
+
+/**
+ * 给一个孤岛端点找锚点分数。
+ *
+ * 分级(高 → 低),每一级都要求"证据独特",宁可漏报也不误报:
+ *  1. `merge` / `same-name`:规范键相同 —— 同一个概念的两种写法,应并成一个实体;
+ *  2. `anchor` / `name-contains`:端点的 token 是 hub 的**严格超集**(`mocode_router` ⊃
+ *     `mocode`),且多出来的 token 有身份。这时**不能合并**——合并会把 `router` 这个
+ *     身份抹掉;正确动作是加一条 `part_of` 把它挂到主干上;
+ *  3. `weak` / `fact-mention`、`name-substring`:只够当线索,交给 review。
+ *
+ * 反向的包含关系(端点比 hub 更泛)一律不算 anchor:高连接度的枢纽不该被挂到一个
+ * 只出现一次的孤岛实体下面。
+ *
+ * 路径实体直接 0 分:真实库上曾经把 `src/notify/index.ts` 建议并入
+ * `src/config/index.ts`(共享 `src`/`index`/`ts`,Jaccard 0.6) —— 误建议比没有建议更糟。
+ */
+function anchorScore(
+  hub: GraphEntity,
+  end: GraphEntity,
+  fact: string,
+): { score: number; reason: string; kind: AnchorKind } {
+  const hubName = hub.name.trim();
+  const endName = end.name.trim();
+  if (!hubName || !endName) return { score: 0, reason: '', kind: 'weak' };
+  if (looksLikePath(hubName) || looksLikePath(endName)) return { score: 0, reason: '', kind: 'weak' };
+
+  if (canonicalKey(hubName) === canonicalKey(endName)) return { score: 10, reason: 'same-name', kind: 'merge' };
+
+  const hubTokens = nameTokens(hubName);
+  const endTokens = nameTokens(endName);
+  // 端点比 hub 更具体(mocode_router ⊃ mocode)→ 挂主干,不合并。
+  if (endTokens.size > hubTokens.size && tokensContain(endTokens, hubTokens) && hasDistinctiveToken(endTokens)) {
+    const ratio = hubTokens.size / endTokens.size;
+    return { score: 4 + ratio * 2, reason: `name-contains ${ratio.toFixed(2)}`, kind: 'anchor' };
+  }
+
+  const haystack = fact.toLowerCase();
+  if (hubName.length >= 3 && haystack.includes(hubName.toLowerCase())) {
+    return { score: 3, reason: 'fact-mention', kind: 'weak' };
+  }
+
+  const a = endName.toLowerCase();
+  const b = hubName.toLowerCase();
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (
+    shorter.length >= 4 &&
+    longer.includes(shorter) &&
+    shorter.length / longer.length >= 0.6 &&
+    hasDistinctiveToken(nameTokens(shorter))
+  ) {
+    return { score: 2, reason: 'name-substring', kind: 'weak' };
+  }
+  return { score: 0, reason: '', kind: 'weak' };
+}
+
+/**
+ * 列出存量孤岛边及其判定与候选锚点(**纯读,不写盘**)。
+ *
+ * 候选锚点只从度数 ≥ 3 的活实体里挑——度数低的实体本身也是碎片,拿它当锚点等于
+ * 把两个碎片绑在一起。排序规则:分数 → 度数 → id,保证同一张图每次给出的建议一致。
+ */
+export function orphanEdgeReport(limit: number = 40): OrphanReport {
+  const g = loadAllGraph();
+  const degree = activeDegreeMap(g);
+  const byId = new Map<string, GraphEntity>();
+  for (const e of g.entities) {
+    if ((e as GraphEntity & { mergedInto?: string }).mergedInto) continue;
+    if (!byId.has(e.id)) byId.set(e.id, e);
+  }
+  const hubs = [...byId.values()]
+    .filter((e) => (degree.get(e.id) ?? 0) >= 3)
+    .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.id.localeCompare(b.id));
+
+  const orphans = g.edges.filter(
+    (e) => !e.invalidAt && (degree.get(e.src) ?? 0) === 1 && (degree.get(e.dst) ?? 0) === 1,
+  );
+  const cap = Math.max(1, Math.min(Math.floor(limit) || 40, 200));
+  const reports: OrphanEdgeReport[] = [];
+  // 全量计数:截断只影响"列出多少条",不影响"有多少条可收编"。
+  const verdictCounts: OrphanReport['verdictCounts'] = { drop: 0, merge: 0, anchor: 0, review: 0 };
+  for (const edge of orphans) {
+    const src = byId.get(edge.src);
+    const dst = byId.get(edge.dst);
+    if (!src || !dst) continue;
+    const fact = edge.fact ?? '';
+    const candidates: OrphanAnchorCandidate[] = [];
+    for (const hub of hubs) {
+      if (hub.id === src.id || hub.id === dst.id) continue;
+      const a = anchorScore(hub, src, fact);
+      const b = anchorScore(hub, dst, fact);
+      const best = a.score >= b.score ? a : b;
+      if (best.score <= 0) continue;
+      candidates.push({
+        id: hub.id,
+        name: hub.name,
+        degree: degree.get(hub.id) ?? 0,
+        score: Math.round(best.score * 100) / 100,
+        reason: best.reason,
+        kind: best.kind,
+        endSide: a.score >= b.score ? 'src' : 'dst',
+      });
+    }
+    candidates.sort((x, y) => y.score - x.score || y.degree - x.degree || x.id.localeCompare(y.id));
+    const top = candidates.slice(0, 3);
+
+    const bothGeneric = isGenericEntityName(src.name) && isGenericEntityName(dst.name);
+    let verdict: OrphanEdgeReport['verdict'];
+    let reason: string;
+    if (bothGeneric) {
+      verdict = 'drop';
+      reason = '两端都是通用裸名词,这条边没有可复用的语义';
+    } else if (top[0] && top[0].score >= 4 && top[0].kind === 'merge') {
+      verdict = 'merge';
+      reason = `建议并入 ${top[0].name}(${top[0].reason})`;
+    } else if (top[0] && top[0].score >= 4 && top[0].kind === 'anchor') {
+      // 合并会抹掉更具体那一端的身份(router/subsystem/cli),所以只连主干。
+      verdict = 'anchor';
+      const endName = top[0].endSide === 'src' ? src.name : dst.name;
+      reason = `建议加 part_of: ${endName} → ${top[0].name}(${top[0].reason})`;
+    } else if (top.length > 0) {
+      verdict = 'review';
+      reason = `只有弱候选 ${top[0]!.name}(${top[0]!.reason}),需人工判断`;
+    } else {
+      verdict = 'review';
+      reason = '没有候选锚点:可能是真的事实,只是还没接入主干';
+    }
+    // 全量计数在前、截断在后:limit 只决定"列出多少条",不决定"有多少条待收编"。
+    // 代价是评分对全部孤岛边都跑一遍——图规模上限 MAX_GRAPH_ENTITIES,这点开销可接受;
+    // 换来的是表头数字永远诚实(第一版只数了被列出的部分,limit=3 时显示 anchor 0)。
+    verdictCounts[verdict]++;
+    if (reports.length >= cap) continue;
+    reports.push({
+      edgeId: edge.id,
+      relation: edge.relation,
+      fact,
+      scope: edge.scope,
+      src: { id: src.id, name: src.name },
+      dst: { id: dst.id, name: dst.name },
+      verdict,
+      reason,
+      candidates: top,
+    });
+  }
+  return {
+    total: orphans.length,
+    edges: reports,
+    truncated: orphans.length > reports.length,
+    verdictCounts,
+  };
+}
+
+export interface ResolveOrphanInput {
+  edgeId: string;
+  verdict: 'drop' | 'merge' | 'anchor';
+  /** merge:被并掉的一端实体 id(必须是这条边的端点)。 */
+  mergeEnd?: string;
+  /** merge / anchor:目标枢纽实体 id。 */
+  target?: string;
+  /** anchor:把哪一端挂到枢纽上;缺省时按 anchorScore 推断(更具体的那端)。 */
+  endSide?: 'src' | 'dst';
+}
+
+export type ResolveOrphanResult =
+  | { ok: true; verdict: 'drop' | 'merge' | 'anchor'; detail: string }
+  | { ok: false; reason: string };
+
+/**
+ * 用户确认后收编一条孤岛边。
+ *
+ * - `drop`:时序失效这条边(不删,可审计);实体是否还留下由容量保护决定。
+ * - `merge`:把 `mergeEnd` 并入 `target`——边随后被改写挂到 target 上,孤岛接进主干。
+ * - `anchor`:给更具体的那一端加一条 `part_of` → `target`,把孤岛挂进主干。
+ *   为什么不合并:`mocode_router` 与 `mocode` 共享 token 但**前者更具体**,合并会把
+ *   `router` 这个身份抹掉,而"这个实体是什么"正是图谱唯一有价值的东西。
+ *
+ * 为什么必须显式传 mergeEnd/target:自动挑一端合并会把"该并谁"这个判断从人手里拿走,
+ * 而这是唯一不该自动做的判断(并错了看不出、修起来还要靠人工考古)。
+ */
+export function resolveOrphanEdge(input: ResolveOrphanInput): ResolveOrphanResult {
+  const id = (input.edgeId ?? '').trim();
+  if (!id) return { ok: false, reason: 'missing edgeId' };
+  if (input.verdict === 'drop') {
+    const r = invalidateEdge(id, 'orphan-drop');
+    if (!r.ok) return { ok: false, reason: r.reason };
+    return { ok: true, verdict: 'drop', detail: `边 ${id} 已时序失效(保留可审计)` };
+  }
+
+  const target = (input.target ?? '').trim();
+  if (!target) return { ok: false, reason: `${input.verdict} 需要 target` };
+
+  if (input.verdict === 'anchor') {
+    for (const scope of ['project', 'global'] as const) {
+      const g = loadScopeGraph(scope);
+      const edge = g.edges.find((e) => e.id === id && !e.invalidAt);
+      if (!edge) continue;
+      const src = g.entities.find((e) => e.id === edge.src);
+      const dst = g.entities.find((e) => e.id === edge.dst);
+      if (!src || !dst) return { ok: false, reason: `边 ${id} 的端点在 ${scope} 图里不存在` };
+      // 端点必须有一个就是 target 之外的实体——否则无从挂起。
+      let endSide = input.endSide;
+      if (!endSide) {
+        // 缺省:挂"更具体"的那一端(anchorScore 分数高的那侧)。
+        const hubEntity = g.entities.find((e) => e.id === target);
+        if (!hubEntity) return { ok: false, reason: `target ${target} 不存在` };
+        const a = anchorScore(hubEntity, src, edge.fact ?? '');
+        const b = anchorScore(hubEntity, dst, edge.fact ?? '');
+        endSide = a.score >= b.score ? 'src' : 'dst';
+      }
+      const endId = endSide === 'src' ? edge.src : edge.dst;
+      if (endId === target) {
+        return { ok: false, reason: `${endId} 就是 target,不需要再挂 part_of` };
+      }
+      // target 必须真的存在于某一 scope(否则会造出悬空端点)。
+      const targetExists = loadAllGraph().entities.some(
+        (e) => e.id === target && !(e as GraphEntity & { mergedInto?: string }).mergedInto,
+      );
+      if (!targetExists) return { ok: false, reason: `target ${target} 不存在或已被合并` };
+
+      const r = addTriple({
+        src: endId,
+        relation: 'part_of',
+        dst: target,
+        fact: `把孤岛实体挂到主干上(收编自 ${id})`,
+        scope,
+        prov: 'tool_observed',
+        confidence: 0.9,
+      });
+      if (!r.ok) return { ok: false, reason: r.reason };
+      if (r.duplicate)
+        return { ok: true, verdict: 'anchor', detail: `${endId} --part_of--> ${target} 已存在,幂等跳过` };
+      return {
+        ok: true,
+        verdict: 'anchor',
+        detail: `已加 ${endId} --part_of--> ${target} [${r.edgeId}],孤岛接进主干`,
+      };
+    }
+    return { ok: false, reason: `找不到 active 边 ${id}` };
+  }
+
+  const mergeEnd = (input.mergeEnd ?? '').trim();
+  if (!mergeEnd) return { ok: false, reason: 'merge 需要 mergeEnd' };
+  if (mergeEnd === target) return { ok: false, reason: 'mergeEnd 与 target 不能相同' };
+  for (const scope of ['project', 'global'] as const) {
+    const g = loadScopeGraph(scope);
+    const edge = g.edges.find((e) => e.id === id && !e.invalidAt);
+    if (!edge) continue;
+    if (edge.src !== mergeEnd && edge.dst !== mergeEnd) {
+      return { ok: false, reason: `${mergeEnd} 不是边 ${id} 的端点` };
+    }
+    const r = mergeEntities(target, mergeEnd, scope);
+    if (!r) return { ok: false, reason: '实体不存在或 mergeEnd 与 target 相同' };
+    if (r.rejected) return { ok: false, reason: r.rejected };
+    return {
+      ok: true,
+      verdict: 'merge',
+      detail: `${mergeEnd} 已并入 ${target}(顺带失效重复边 ${r.dedupedEdges} 条)`,
+    };
+  }
+  return { ok: false, reason: `找不到 active 边 ${id}` };
+}
+
 // ── 规范用户画像实体(G0 身份归一)──────────────────────────────────────────
 //
 // 全局图里历史上反思自由起名,把同一个用户碎成多个实体(实测:mocode user / 万 /
