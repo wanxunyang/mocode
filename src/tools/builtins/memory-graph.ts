@@ -44,7 +44,9 @@ function fmtOrphanEdge(r: OrphanEdgeReport): string {
     r.candidates.length === 0
       ? '\n  候选:(无)'
       : `\n  候选:${r.candidates
-          .map((c) => `${c.name}(度${c.degree},分${c.score},${c.reason}→${c.kind}@${c.endSide})`)
+          // 必须带 id:resolve_orphan 的 target 要的是**实体 id**,不是名字。
+          // 只显示名字时(`uia_service` vs id `uia-service`)照着抄会报"target 不存在"。
+          .map((c) => `${c.name}[${c.id}](度${c.degree},分${c.score},${c.reason}→${c.kind}@${c.endSide})`)
           .join(' | ')}`;
   return `${head}${factLine}\n  判定:${r.verdict} — ${r.reason}${cands}\n  端点 id: src=${r.src.id} dst=${r.dst.id}`;
 }
