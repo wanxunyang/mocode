@@ -345,11 +345,12 @@ export async function validateRepoRoot(workspaceRoot: string, requested: string)
   return resolved;
 }
 
-function assertSafePaths(root: string, paths: string[], status: GitStatus, staged: boolean): void {
+function assertSafePaths(status: GitStatus, paths: string[], allowedFiles: GitFile[]): void {
   if (!status.isRepo) throw new Error('NOT_REPOSITORY');
   if (!paths.length) return; // 空仓库/干净工作区的「全部」操作是幂等 no-op。
   if (paths.length > MAX_PATHS || new Set(paths).size !== paths.length) throw new Error('INVALID_PATHS');
-  const allowed = new Set((staged ? status.staged : status.changes).map((file) => file.path));
+  const allowed = new Set(allowedFiles.map((file) => file.path));
+  const root = status.root;
   for (const file of paths) {
     const normalized = path.posix.normalize(file);
     const relative = path.relative(root, path.resolve(root, file));
@@ -385,7 +386,7 @@ export function stageFiles(root: string, paths?: string[]): Promise<GitMutationR
   return mutate(root, async () => {
     const status = await gitStatus(root);
     const targets = paths ?? status.changes.map((file) => file.path);
-    assertSafePaths(status.root, targets, status, false);
+    assertSafePaths(status, targets, status.changes);
     // git add 会把 UU 变成普通暂存项，不能把它当作用户已确认解决冲突。
     if (status.conflicted) throw new Error('UNRESOLVED_CONFLICTS');
     if (!targets.length) return { ok: true, code: 0, stdout: '', stderr: '' };
@@ -397,7 +398,7 @@ export function unstageFiles(root: string, paths?: string[]): Promise<GitMutatio
   return mutate(root, async () => {
     const status = await gitStatus(root);
     const targets = paths ?? status.staged.map((file) => file.path);
-    assertSafePaths(status.root, targets, status, true);
+    assertSafePaths(status, targets, status.staged);
     if (!targets.length) return { ok: true, code: 0, stdout: '', stderr: '' };
     const expanded = [...targets];
     for (const file of status.staged) {
@@ -405,6 +406,34 @@ export function unstageFiles(root: string, paths?: string[]): Promise<GitMutatio
     }
     // 无 HEAD 时不能 reset HEAD；rm --cached 只移除索引，工作区文件原样保留。
     return runGit(status.root, status.hasHead ? ['reset', '-q', 'HEAD', '--', ...expanded] : ['rm', '--cached', '-r', '-q', '--', ...expanded]);
+  });
+}
+
+/**
+ * 撤回：把已跟踪文件在暂存区和工作区的改动一起还原到 HEAD。
+ *
+ * 口径只覆盖 **Git 已跟踪** 的文件 —— 未跟踪的新文件（code `'?'`）不在 Git 管辖内，
+ * 删掉它们是越权，面板也不给它们撤回按钮。暂存区里的 `A`（已 add 的新文件）算已跟踪：
+ * 它已进 index，restore 会把它从 index 和工作区一并撤回。
+ *
+ * 空仓库（无 HEAD）没有可还原的基准：明确拒绝，绝不退化成「删掉工作区文件」。
+ * 冲突态与 stage 一致地拒绝：restore 会清掉冲突标记，那不是用户确认过的解决。
+ */
+export function discardFiles(root: string, paths?: string[]): Promise<GitMutationResult> {
+  return mutate(root, async () => {
+    const status = await gitStatus(root);
+    if (!status.hasHead) throw new Error('NO_HEAD');
+    if (status.conflicted) throw new Error('UNRESOLVED_CONFLICTS');
+    const candidates = [...status.staged, ...status.changes].filter((file) => file.code !== '?');
+    const targets = paths ?? candidates.map((file) => file.path);
+    assertSafePaths(status, targets, candidates);
+    if (!targets.length) return { ok: true, code: 0, stdout: '', stderr: '' };
+    // rename 的旧路径也要还原，否则旧名字回不来、新名字只剩一个空壳。
+    const expanded = [...targets];
+    for (const file of [...status.staged, ...status.changes]) {
+      if (targets.includes(file.path) && file.previousPath && !expanded.includes(file.previousPath)) expanded.push(file.previousPath);
+    }
+    return runGit(status.root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...expanded]);
   });
 }
 
@@ -428,7 +457,7 @@ async function untrackedDiff(root: string, file: string, limit: number): Promise
 export async function gitDiff(root: string, file: string, staged: boolean): Promise<GitDiffResult> {
   const status = await gitStatus(root);
   const known = staged ? status.staged : status.changes;
-  try { assertSafePaths(status.root, [file], status, staged); }
+  try { assertSafePaths(status, [file], staged ? status.staged : status.changes); }
   catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
   if (!staged && known.some((entry) => entry.path === file && entry.code === '?')) return untrackedDiff(status.root, file, DIFF_PREVIEW_LIMIT);
   const args = ['-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv'];

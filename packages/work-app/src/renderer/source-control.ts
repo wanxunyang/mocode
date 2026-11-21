@@ -63,6 +63,10 @@ export interface SourceControlDeps {
   diff: (target: SourceControlTarget, path: string, staged: boolean) => Promise<{ ok: boolean; content?: string; truncated?: boolean; message?: string }>;
   stage: (target: SourceControlTarget, paths?: string[]) => Promise<GitMutationView>;
   unstage: (target: SourceControlTarget, paths?: string[]) => Promise<GitMutationView>;
+  /** 撤回：把已跟踪文件的暂存 + 工作区改动还原到 HEAD（未跟踪新文件不在服务层管辖内）。 */
+  discard: (target: SourceControlTarget, paths?: string[]) => Promise<GitMutationView>;
+  /** 撤回前的二次确认；缺省用 window.confirm（测试注入可断言文案）。 */
+  confirm?: (text: string) => boolean;
   commit: (target: SourceControlTarget, message: string) => Promise<GitMutationView>;
   generate: (command: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<PanelEnvelope>;
 }
@@ -161,6 +165,7 @@ function errorText(raw: string | undefined): string {
     PATH_NOT_CHANGED: 'scm.pathChanged',
     INVALID_PATH: 'scm.pathChanged',
     INVALID_PATHS: 'scm.pathChanged',
+    NO_HEAD: 'scm.noHead',
   };
   return known[raw] ? t(known[raw]) : raw;
 }
@@ -171,6 +176,8 @@ function fileLabel(file: GitFileView): string {
 
 /** 「暂存的更改」/「更改」两个分组的折叠状态，按「空间 + 仓库 + 分组」记。 */
 type ScmGroup = 'staged' | 'changes';
+/** 写操作：暂存类可逆，撤回类会还原文件内容（因此单独走确认）。 */
+type MutationAction = 'stage' | 'unstage' | 'stage-all' | 'unstage-all' | 'discard' | 'discard-all';
 const COLLAPSED_KEY = 'mocode-work-scm-collapsed';
 
 /** 折叠偏好跨任务共用（只与仓库有关，与哪个任务在看无关），所以键里不带 taskId。 */
@@ -224,7 +231,10 @@ function fileRows(repoRoot: string, files: GitFileView[], staged: boolean): stri
     const action = staged ? 'unstage' : 'stage';
     const title = t(staged ? 'scm.unstageFile' : 'scm.stageFile');
     const conflict = file.conflict ? ` title="${t('scm.conflictHint')}"` : '';
-    return `<div class="scm-file-row"><button class="scm-file-name" data-scm-diff="${escapeHtml(file.path)}" data-scm-repo="${repo}" data-staged="${staged}" title="${escapeHtml(fileLabel(file))}"><span class="scm-file-path">${escapeHtml(fileLabel(file))}</span><span class="scm-file-code"${conflict}>${escapeHtml(file.code)}</span></button><button class="scm-file-action" data-scm-action="${action}" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${title}" aria-label="${title}">${icon(staged ? 'minus' : 'plus')}</button></div>`;
+    // 未跟踪文件（code '?'）不在 Git 管辖内：没有可还原的版本，也不该由这个面板删掉它。
+    const discardTitle = t('scm.discardFile');
+    const discard = file.code === '?' ? '' : `<button class="scm-file-action scm-discard" data-scm-action="discard" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${discardTitle}" aria-label="${discardTitle}">${icon('rollback')}</button>`;
+    return `<div class="scm-file-row"><button class="scm-file-name" data-scm-diff="${escapeHtml(file.path)}" data-scm-repo="${repo}" data-staged="${staged}" title="${escapeHtml(fileLabel(file))}"><span class="scm-file-path">${escapeHtml(fileLabel(file))}</span><span class="scm-file-code"${conflict}>${escapeHtml(file.code)}</span></button><button class="scm-file-action" data-scm-action="${action}" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${title}" aria-label="${title}">${icon(staged ? 'minus' : 'plus')}</button>${discard}</div>`;
   }).join('');
 }
 
@@ -268,6 +278,23 @@ function upstreamMarkup(status: GitStatusView): string {
   return `<span class="scm-upstream" title="${escapeHtml(status.upstream)}">${escapeHtml(status.upstream)}${counts ? ` ${escapeHtml(counts)}` : ''}</span>`;
 }
 
+/** 有可撤回的已跟踪改动吗？未跟踪新文件不算 —— 它们不在 Git 管辖内。 */
+function hasTrackedChanges(status: GitStatusView): boolean {
+  return [...status.staged, ...status.changes].some((file) => file.code !== '?');
+}
+
+/**
+ * 「全部撤回」放在仓库头而不是分组头：它同时清暂存区和工作区，
+ * 挂在「更改」或「暂存的更改」任一组下面都会误导成只管那一组。
+ */
+function discardAllMarkup(status: GitStatusView, repo: string): string {
+  const { t, icon } = need();
+  const title = t('scm.discardAll');
+  const disabled = hasTrackedChanges(status) ? '' : ' disabled';
+  // 带文字而不是纯图标：它是个不可恢复的删除性操作，藏在图标里没人找得到。
+  return `<button data-scm-action="discard-all" data-scm-repo="${repo}" class="scm-discard-all"${disabled} title="${title}" aria-label="${title}">${icon('rollback')}<span>${t('scm.discardAllShort')}</span></button>`;
+}
+
 /**
  * 一个仓库一块：仓库名 + 分支/上游标识 + 自己的暂存区/更改 + 自己的提交框与 AI 生成。
  * 多仓库时各块互不影响：提交只动这个仓库的 index，AI 生成也只读这个仓库的暂存 diff。
@@ -292,6 +319,7 @@ function repoMarkup(repo: GitRepoView): string {
       ${kindLabel}
       <span class="scm-repo-branch${status.detached ? ' detached' : ''}">${escapeHtml(branchLabel(status))}</span>
       ${upstreamMarkup(status)}
+      ${discardAllMarkup(status, root)}
       <button data-scm-action="refresh" data-scm-repo="${root}" class="scm-icon-button" title="${t('scm.refresh')}" aria-label="${t('scm.refresh')}">${icon('regen')}</button>
     </header>
     ${status.conflicted ? `<p class="scm-warning">${t('scm.conflicts')}</p>` : ''}
@@ -340,20 +368,38 @@ async function showFileDiff(container: HTMLElement, repoRoot: string, path: stri
   }
 }
 
-async function mutate(container: HTMLElement, repoRoot: string, action: 'stage' | 'unstage', paths?: string[]): Promise<void> {
+/**
+ * 暂存 / 取消暂存 / 撤回共用一条写路径：同一时刻只允许一个在跑，完成后整块重读状态。
+ *
+ * 撤回是不可恢复的（文件被还原到 HEAD），所以先弹确认；用户取消时连 busy 都不置，
+ * 面板保持原样。撤回只作用于已跟踪文件 —— 未跟踪新文件既不渲染撤回按钮，
+ * 服务层也会把 `?` 过滤掉，两处各自成立，不靠单一闸门。
+ */
+async function mutate(container: HTMLElement, repoRoot: string, action: MutationAction, paths?: string[]): Promise<void> {
   if (busy || generating) return;
+  const api = need();
+  if (action === 'discard' || action === 'discard-all') {
+    const text = action === 'discard'
+      ? api.t('scm.discardConfirm', { path: paths?.[0] ?? '' })
+      : api.t('scm.discardConfirmAll');
+    const ask = api.confirm ?? ((value: string) => window.confirm(value));
+    if (!ask(text)) return;
+  }
   busy = true;
   const operation = ++operationSequence;
-  const api = need();
   const key = workspaceKey;
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
-    const result = action === 'stage'
-      ? await api.stage(target, paths)
-      : await api.unstage(target, paths);
+    const result = action === 'stage' || action === 'stage-all'
+      ? await api.stage(target, action === 'stage' ? paths : undefined)
+      : action === 'unstage' || action === 'unstage-all'
+        ? await api.unstage(target, action === 'unstage' ? paths : undefined)
+        : await api.discard(target, action === 'discard' ? paths : undefined);
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     if (!result.ok) { api.toast('error', errorText(result.message), 6000); return; }
+    if (action === 'discard') api.toast('success', api.t('scm.discarded'), 3000);
+    else if (action === 'discard-all') api.toast('success', api.t('scm.discardedAll'), 4000);
   } catch (cause) {
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
@@ -508,10 +554,13 @@ function renderSourceControl(container: HTMLElement): void {
     const repoRoot = button.dataset.scmRepo ?? '';
     if (action === 'refresh') void refreshSourceControl(container);
     else if (!repoRoot) return;
+    // 单个撤回要路径；全部撤回不看路径（未跟踪文件由服务层过滤掉）。
+    else if (action === 'discard') void mutate(container, repoRoot, 'discard', [button.dataset.path!]);
+    else if (action === 'discard-all') void mutate(container, repoRoot, 'discard-all');
     else if (action === 'stage') void mutate(container, repoRoot, 'stage', [button.dataset.path!]);
     else if (action === 'unstage') void mutate(container, repoRoot, 'unstage', [button.dataset.path!]);
-    else if (action === 'stage-all') void mutate(container, repoRoot, 'stage');
-    else if (action === 'unstage-all') void mutate(container, repoRoot, 'unstage');
+    else if (action === 'stage-all') void mutate(container, repoRoot, 'stage-all');
+    else if (action === 'unstage-all') void mutate(container, repoRoot, 'unstage-all');
     else if (action === 'generate') void generate(container, repoRoot);
     else if (action === 'commit') void commit(container, repoRoot);
   }));

@@ -207,6 +207,8 @@ declare global {
       gitDiff: (target: SourceControlTarget, path: string, staged: boolean) => Promise<{ ok: boolean; content?: string; truncated?: boolean; message?: string }>;
       gitStage: (target: SourceControlTarget, paths?: string[]) => Promise<{ ok: boolean; message?: string; status?: GitStatusView }>;
       gitUnstage: (target: SourceControlTarget, paths?: string[]) => Promise<{ ok: boolean; message?: string; status?: GitStatusView }>;
+      /** 撤回：把已跟踪文件还原到 HEAD（未跟踪文件不在管辖内）。 */
+      gitDiscard: (target: SourceControlTarget, paths?: string[]) => Promise<{ ok: boolean; message?: string; status?: GitStatusView }>;
       gitCommit: (target: SourceControlTarget, message: string) => Promise<{ ok: boolean; message?: string; status?: GitStatusView; commit?: string }>;
       /** 历史视图：提交列表分页（只读）。 */
       gitLog: (target: SourceControlTarget, options?: { limit?: number; skip?: number }) => Promise<{ ok: boolean; commits: Array<{ sha: string; shortSha: string; parents: string[]; author: string; email: string; date: string; refs: string[]; subject: string }>; truncated: boolean; message?: string }>;
@@ -5541,6 +5543,7 @@ initSourceControl({
   diff: (target, path, staged) => window.mocodeWork.gitDiff(target, path, staged),
   stage: (target, paths) => window.mocodeWork.gitStage(target, paths),
   unstage: (target, paths) => window.mocodeWork.gitUnstage(target, paths),
+  discard: (target, paths) => window.mocodeWork.gitDiscard(target, paths),
   commit: (target, message) => window.mocodeWork.gitCommit(target, message),
   generate: (command, options) => requestPanelCommand(command, options),
 });

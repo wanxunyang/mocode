@@ -79,7 +79,7 @@ import {
   type HostEnvelope,
 } from '@mocode/runtime/host';
 import { isUserConfigEnvKey } from '@mocode/protocol';
-import { commitStaged, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
+import { commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
 
@@ -2736,6 +2736,14 @@ function installIpc(): void {
     if (!project || (paths !== undefined && (!Array.isArray(paths) || paths.some((item) => typeof item !== 'string')))) return { ok: false, message: tMain('main.task.projectNotExist') };
     const root = await repoFor(project, payload);
     return root ? unstageFiles(root, paths as string[] | undefined) : { ok: false, message: tMain('main.task.projectNotExist') };
+  });
+  /** 撤回：只还原 Git 已跟踪文件（未跟踪新文件不在管辖内，服务层会过滤掉）。 */
+  ipcMain.handle('work:git-discard', async (_event, payload: Record<string, unknown>) => {
+    const project = gitWorkspace(payload);
+    const paths = payload.paths;
+    if (!project || (paths !== undefined && (!Array.isArray(paths) || paths.some((item) => typeof item !== 'string')))) return { ok: false, message: tMain('main.task.projectNotExist') };
+    const root = await repoFor(project, payload);
+    return root ? discardFiles(root, paths as string[] | undefined) : { ok: false, message: tMain('main.task.projectNotExist') };
   });
   ipcMain.handle('work:git-commit', async (_event, payload: Record<string, unknown>) => {
     const project = gitWorkspace(payload);

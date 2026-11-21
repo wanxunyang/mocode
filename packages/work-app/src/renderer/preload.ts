@@ -82,6 +82,7 @@ contextBridge.exposeInMainWorld('mocodeWork', {
   gitDiff: (target: GitTarget, path: string, staged: boolean): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-diff', { ...target, path, staged }),
   gitStage: (target: GitTarget, paths?: string[]): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-stage', { ...target, paths }),
   gitUnstage: (target: GitTarget, paths?: string[]): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-unstage', { ...target, paths }),
+  gitDiscard: (target: GitTarget, paths?: string[]): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-discard', { ...target, paths }),
   gitCommit: (target: GitTarget, message: string): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-commit', { ...target, message }),
   /** 历史视图：提交列表（分页，skip 用于「加载更多」）。 */
   gitLog: (target: GitTarget, options?: { limit?: number; skip?: number }): Promise<{ ok: boolean; commits: GitCommitLogEntry[]; truncated: boolean; message?: string }> =>

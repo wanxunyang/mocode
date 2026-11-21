@@ -1523,6 +1523,15 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .scm-file-action { width: 26px; height: 26px; flex: 0 0 auto; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-subtle); }
 .scm-file-action:hover { background: var(--surface-hover); color: var(--color-accent-ink); }
 .scm-file-action .icon { width: 14px; height: 14px; }
+/* 撤回会重写工作区文件，用失败色把「这是破坏性操作」摆在按钮上；
+   平时仍保持低对比，避免每行都跳红。 */
+.scm-discard { color: var(--color-subtle); }
+.scm-discard:hover:not(:disabled) { background: color-mix(in oklab, var(--color-fail) 10%, transparent); color: var(--color-fail); }
+/* 仓库头的「全部撤回」：与刷新按钮同高，带文字说明它比单文件撤回更大一档。 */
+.scm-discard-all { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; height: 24px; padding: 0 var(--space-2xs); border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-2xs); }
+.scm-discard-all:hover:not(:disabled) { background: color-mix(in oklab, var(--color-fail) 10%, transparent); color: var(--color-fail); }
+.scm-discard-all:disabled { cursor: default; opacity: .45; }
+.scm-discard-all .icon { width: 12px; height: 12px; }
 .scm-commit { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: var(--rule-soft); }
 .scm-commit-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
 .scm-commit-head > label { color: var(--text-muted); font-size: var(--text-xs); font-weight: 500; }

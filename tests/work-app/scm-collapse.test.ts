@@ -46,6 +46,7 @@ const deps = {
   diff: async () => ({ ok: true }),
   stage: async () => ({ ok: true }),
   unstage: async () => ({ ok: true }),
+  discard: async () => ({ ok: true }),
   commit: async () => ({ ok: true }),
   generate: async () => ({ type: 'event' }),
 };

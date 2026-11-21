@@ -13,6 +13,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { SourceControlDeps } from '../../packages/work-app/src/renderer/source-control.js';
 import { FakeContainer, installGlobals } from './dom-stub.js';
 
 const REPO_ROOT = 'F:/proj';
@@ -20,7 +21,8 @@ const REPO_ROOT = 'F:/proj';
 /** 一套最小依赖；repoCalls 用来断言「打开/轮询到底读了几次 status」。 */
 function makeDeps(projectId: string) {
   let repoCalls = 0;
-  const deps = {
+  // 显式标类型：测试要就地替换 repos/discard/confirm 来观察路径与确认文案。
+  const deps: SourceControlDeps = {
     t: (key: string) => key,
     icon: (name: string) => `<svg class="icon" data-n="${name}"></svg>`,
     escapeHtml: (value: string) => value,
@@ -54,6 +56,7 @@ function makeDeps(projectId: string) {
     diff: async () => ({ ok: true }),
     stage: async () => ({ ok: true }),
     unstage: async () => ({ ok: true }),
+    discard: async () => ({ ok: true }),
     commit: async () => ({ ok: true, commit: 'fffffff' }),
     generate: async () => ({ type: 'event' }),
   };
@@ -109,13 +112,69 @@ test('打开面板与轮询都只读 status，不额外拉历史', async () => {
   }
 });
 
+test('撤回按钮：只给已跟踪文件，未跟踪新文件不渲染；确认取消则不撤回', async () => {
+  const stub = installGlobals();
+  try {
+    const { deps } = makeDeps('proj-discard');
+    const calls: Array<string[] | undefined> = [];
+    const asks: string[] = [];
+    let allow = false;
+    const base = deps.repos;
+    deps.repos = async (target) => {
+      const result = await base(target);
+      result.repos[0].status.staged = [{ path: 'a.ts', code: 'M' }];
+      result.repos[0].status.changes = [
+        { path: 'b.ts', code: 'M' },
+        { path: 'new-file.ts', code: '?' },
+      ];
+      return result;
+    };
+    deps.discard = async (_target, paths) => {
+      calls.push(paths);
+      return { ok: true };
+    };
+    deps.confirm = (text: string) => {
+      asks.push(text);
+      return allow;
+    };
+
+    const scm = await import('../../packages/work-app/src/renderer/source-control.js');
+    scm.initSourceControl(deps);
+    const container = new FakeContainer();
+    await scm.refreshSourceControl(container as unknown as HTMLElement);
+
+    const html = container.innerHTML;
+    // 两个已跟踪文件各一个撤回按钮；未跟踪那行一个都没有（删它不是这个面板的事）。
+    assert.equal((html.match(/data-scm-action="discard"/g) ?? []).length, 2);
+    assert.ok(html.includes('data-scm-action="discard-all"'), '仓库头要有「全部撤回」');
+    const untrackedRow = html.slice(html.indexOf('new-file.ts'));
+    assert.equal(untrackedRow.slice(0, untrackedRow.indexOf('</div>')).includes('data-scm-action="discard"'), false);
+
+    // 用户点「取消」：一次 git 都不动。
+    container.click('[data-scm-action]', 'discard-all');
+    await container.settle();
+    assert.equal(asks.length, 1);
+    assert.deepEqual(calls, []);
+
+    // 确认后才真正撤回（全部撤回不带 paths，由服务层过滤未跟踪文件）。
+    allow = true;
+    container.click('[data-scm-action]', 'discard-all');
+    await container.settle();
+    assert.equal(asks.length, 2);
+    assert.deepEqual(calls, [undefined]);
+    scm.closeSourceControl();
+  } finally {
+    stub.restore();
+  }
+});
+
 test('渲染抛异常时报「渲染失败」，绝不说成「不是 Git 仓库」', async () => {
   const stub = installGlobals();
   try {
     const { deps } = makeDeps('proj-render-crash');
     const base = deps.repos;
-    deps.repos = async () => {
-      const result = await base();
+    deps.repos = async (target) => {
+      const result = await base(target);
       // 只在渲染路径上炸：读 staged 里的 file.path 时抛 —— 正是当年那次事故的真实形态。
       result.repos[0].status.staged = [
         {

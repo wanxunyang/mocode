@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   commitStaged,
+  discardFiles,
   filterIgnoredPaths,
   gitDiff,
   gitStatus,
@@ -32,6 +33,9 @@ async function withRepo(run: (root: string) => Promise<void>): Promise<void> {
     git(root, ['config', 'user.email', 'mocode-test@example.invalid']);
     git(root, ['config', 'commit.gpgsign', 'false']);
     git(root, ['config', 'core.hooksPath', '.test-hooks-disabled']);
+    // 撤回要断言「还原后的文件内容与 HEAD 一致」：autocrlf 会把 LF 检出成 CRLF，
+    // 在 Windows 上让内容比较变成平台差异，与被测行为无关。
+    git(root, ['config', 'core.autocrlf', 'false']);
     await run(root);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -259,6 +263,98 @@ test('filterIgnoredPaths 只剔除 .gitignore 命中的路径，保留顺序与�
     const input = ['src/a.ts', 'b.log', 'release/win-unpacked/locales/af.pak', 'notes.md', 'build/out.js', 'a[1].ts'];
     const kept = await filterIgnoredPaths(root, input);
     assert.deepEqual(kept, ['src/a.ts', 'notes.md', 'a[1].ts']);
+  });
+});
+
+test('撤回只还原已跟踪文件，未跟踪的新文件原样保留', async () => {
+  await withRepo(async (root) => {
+    write(root, 'a.txt', 'base\n');
+    write(root, 'keep.txt', 'tracked\n');
+    await stageFiles(root);
+    assert.equal((await commitStaged(root, 'chore: base')).ok, true);
+
+    write(root, 'a.txt', 'changed\n');
+    write(root, 'keep.txt', 'changed too\n');
+    write(root, 'new.txt', 'not tracked\n');
+    const before = await gitStatus(root);
+    assert.deepEqual(before.changes.map((file) => file.code).sort(), ['?', 'M', 'M']);
+
+    // 单个撤回：只还这一个。
+    const one = await discardFiles(root, ['a.txt']);
+    assert.equal(one.ok, true, one.message);
+    assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'base\n');
+    assert.equal(fs.readFileSync(path.join(root, 'keep.txt'), 'utf8'), 'changed too\n');
+    assert.equal(fs.existsSync(path.join(root, 'new.txt')), true);
+
+    // 全部撤回：已跟踪的都回 HEAD，未跟踪的仍然不动。
+    const all = await discardFiles(root);
+    assert.equal(all.ok, true, all.message);
+    assert.equal(fs.readFileSync(path.join(root, 'keep.txt'), 'utf8'), 'tracked\n');
+    assert.equal(fs.readFileSync(path.join(root, 'new.txt'), 'utf8'), 'not tracked\n');
+    assert.deepEqual(
+      all.status?.changes.map((file) => file.path),
+      ['new.txt'],
+    );
+    assert.equal(all.status?.staged.length, 0);
+  });
+});
+
+test('撤回能清掉暂存的新增文件与 rename，冲突态拒绝', async () => {
+  await withRepo(async (root) => {
+    write(root, 'a.txt', 'base\n');
+    await stageFiles(root);
+    assert.equal((await commitStaged(root, 'chore: base')).ok, true);
+
+    // 已 add 的新文件算已跟踪：撤回会把它从 index 和工作区一并撤掉。
+    write(root, 'staged-new.txt', 'added\n');
+    await stageFiles(root, ['staged-new.txt']);
+    assert.equal((await discardFiles(root, ['staged-new.txt'])).ok, true);
+    assert.equal(fs.existsSync(path.join(root, 'staged-new.txt')), false);
+    assert.equal((await gitStatus(root)).staged.length, 0);
+
+    // rename：新名字撤掉、旧名字回来。
+    git(root, ['mv', 'a.txt', 'renamed.txt']);
+    assert.equal((await discardFiles(root, ['renamed.txt'])).ok, true);
+    assert.equal(fs.existsSync(path.join(root, 'renamed.txt')), false);
+    assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'base\n');
+
+    // 未跟踪文件的路径不能借撤回删掉。
+    write(root, 'loose.txt', 'loose\n');
+    const rejected = await discardFiles(root, ['loose.txt']);
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.message, 'PATH_NOT_CHANGED');
+    assert.equal(fs.existsSync(path.join(root, 'loose.txt')), true);
+  });
+});
+
+test('无 HEAD 的空仓库拒绝撤回，冲突态同样拒绝', async () => {
+  await withRepo(async (root) => {
+    write(root, 'a.txt', 'first\n');
+    await stageFiles(root);
+    const unborn = await discardFiles(root);
+    assert.equal(unborn.ok, false);
+    assert.equal(unborn.message, 'NO_HEAD');
+    // 拒绝之后暂存内容还在：不能变成「悄悄删文件」。
+    assert.deepEqual(
+      (await gitStatus(root)).staged.map((file) => file.path),
+      ['a.txt'],
+    );
+    assert.equal(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), 'first\n');
+
+    assert.equal((await commitStaged(root, 'chore: base')).ok, true);
+    git(root, ['checkout', '-q', '-b', 'other']);
+    write(root, 'a.txt', 'other\n');
+    await stageFiles(root);
+    assert.equal((await commitStaged(root, 'feat: other')).ok, true);
+    git(root, ['checkout', '-q', '-']);
+    write(root, 'a.txt', 'main\n');
+    await stageFiles(root);
+    assert.equal((await commitStaged(root, 'feat: main')).ok, true);
+    assert.throws(() => git(root, ['merge', 'other']));
+    const conflict = await discardFiles(root);
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.message, 'UNRESOLVED_CONFLICTS');
+    assert.match(fs.readFileSync(path.join(root, 'a.txt'), 'utf8'), /<<<<<<</);
   });
 });
 
