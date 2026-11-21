@@ -89,7 +89,7 @@ test('SVG 带出每个节点与每条边，且转义用户数据', () => {
   const layout = layoutGraph(nasty);
   const svg = memoryGraphSvg(nasty, layout);
   assert.match(svg, /<svg class="memory-graph"/);
-  assert.match(svg, /viewBox="0 0 960 560"/);
+  assert.ok(svg.includes(`viewBox="0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}"`));
   assert.ok(!svg.includes('<script>'), 'script 标签必须被转义');
   assert.ok(!svg.includes('<img'), 'img 标签必须被转义');
   assert.match(svg, /data-node-id="/, '节点必须带 data-node-id 供事件委托');

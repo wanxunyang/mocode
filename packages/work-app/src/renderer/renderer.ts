@@ -5079,10 +5079,11 @@ $('#new-task').addEventListener('click', () => void startNewTask());
  * 渲染函数 renderSkillsView / renderMcpView 与弹窗解耦，接收容器参数。 */
 const extensionsView = $('#extensions-view');
 const extensionsViewBody = $('#extensions-view-body');
-/** 扩展整页视图承载两类内容：扩展（skills/mcp）与数据面板（用量/记忆）。 */
+/** 扩展整页视图承载两类内容：扩展（skills/mcp）与记忆面板。 */
 type ExtensionsViewTab = 'skills' | 'mcp' | PanelKind;
 let extensionsActiveTab: ExtensionsViewTab = 'skills';
-const PANEL_TABS: readonly PanelKind[] = ['usage', 'memory'];
+/** 仍留在扩展整页视图里的数据面板。用量已挪进设置（设置分类 `usage`），不在这里。 */
+const PANEL_TABS: readonly PanelKind[] = ['memory'];
 const PANEL_TITLE_KEYS: Record<PanelKind, LocaleKey> = {
   usage: 'nav.usage',
   memory: 'nav.memory',
@@ -5127,16 +5128,13 @@ initPanels({
   reloadTask: (taskId) => void openTask(taskId),
   send: (command) => window.mocodeWork.panel(command),
 });
-// 数据面板复用同一个整页视图。记忆仍然必须有任务：它的命令打到「当前选中任务」的 host 上，
-// 没有任务就是空列表，提示一句比空白页好懂。
-// 用量例外：跨项目口径读的是全局账本 ~/.mocode/usage-daily.jsonl，与任何工作区无关
-// （主进程直接算完回执，见 main.ts 的 work:panel），所以任何时候都能打开。
-for (const kind of PANEL_TABS) {
-  $(`#nav-${kind}`).addEventListener('click', () => {
-    if (kind !== 'usage' && !viewingTaskId()) { showToast('warn', t('panel.noTask')); return; }
-    showExtensionsView(kind);
-  });
-}
+// 记忆仍必须有任务：它的命令打到「当前选中任务」的 host 上，没有任务就是空列表，
+// 提示一句比空白页好懂。（用量已挪进设置：跨项目口径读全局账本 ~/.mocode/usage-daily.jsonl，
+// 与任何工作区无关，见 main.ts 的 work:panel。）
+$('#nav-memory').addEventListener('click', () => {
+  if (!viewingTaskId()) { showToast('warn', t('panel.noTask')); return; }
+  showExtensionsView('memory');
+});
 $('#extensions-view-back').addEventListener('click', hideExtensionsView);
 
 /**
@@ -5476,11 +5474,12 @@ function refreshLanguageSegmented(): void {
 }
 
 /* ── 设置弹窗:左侧分类导航 + 右侧内容 ─────────────────────── */
-type SettingsSectionId = 'model' | 'behavior' | 'voice' | 'appearance' | 'about';
+type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'appearance' | 'about';
 /** 分类元数据存 i18n key（不存译文）—— 模块级常量在启动时求值一次，存译文会锁死语言。 */
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; labelKey: LocaleKey; icon: string; descKey: LocaleKey }> = [
   { id: 'model', labelKey: 'settings.model', icon: 'spark-bot', descKey: 'settings.modelDesc' },
   { id: 'behavior', labelKey: 'settings.behavior', icon: 'wrench', descKey: 'settings.behaviorDesc' },
+  { id: 'usage', labelKey: 'settings.usage', icon: 'files', descKey: 'settings.usageDesc' },
   { id: 'voice', labelKey: 'settings.voice', icon: 'mic', descKey: 'settings.voiceDesc' },
   { id: 'appearance', labelKey: 'settings.appearance', icon: 'sun', descKey: 'settings.appearanceDesc' },
   { id: 'about', labelKey: 'settings.about', icon: 'info', descKey: 'settings.aboutDesc' },
@@ -7361,6 +7360,9 @@ async function renderSettingsSection(): Promise<void> {
   if (!settingsSection) return;
   const meta = SETTINGS_SECTIONS.find((item) => item.id === settingsActiveSection) ?? SETTINGS_SECTIONS[0]!;
   if (settingsSectionTitle) settingsSectionTitle.textContent = t(meta.labelKey);
+  // 用量是图表页（热力图 / 环形 / 折线），760px 的常规卡片宽度会把它挤成三条竖线；
+  // 其它分类都是行列表，保持原宽度。
+  settingsModal?.querySelector('.settings-card')?.classList.toggle('is-wide', settingsActiveSection === 'usage');
   settingsNav?.querySelectorAll<HTMLButtonElement>('.settings-nav-item').forEach((button) => {
     const active = button.dataset.section === settingsActiveSection;
     button.classList.toggle('active', active);
@@ -7369,6 +7371,11 @@ async function renderSettingsSection(): Promise<void> {
   // 按需渲染当前分类，避免一次性拉全部数据
   if (settingsActiveSection === 'model') await renderSettingsModelSection();
   else if (settingsActiveSection === 'behavior') renderSettingsBehaviorSection();
+  else if (settingsActiveSection === 'usage') {
+    // 用量面板整体复用 panels.ts 的实现（页签 / 热力图 / 环形图 / 折线），
+    // 不再另写一套设置版：跨项目口径读全局账本，与本机任何工作区无关，所以任何时候都能打开。
+    await renderPanel('usage', settingsSection);
+  }
   else if (settingsActiveSection === 'voice') await renderSettingsVoiceSection();
   else if (settingsActiveSection === 'appearance') renderSettingsAppearanceSection();
   else renderSettingsAboutSection();

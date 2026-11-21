@@ -19,7 +19,7 @@
  */
 import type { LocaleKey } from '../i18n/index.js';
 import { GRAPH_HEIGHT, GRAPH_WIDTH, layoutGraph, memoryGraphSvg, neighborsOf } from './memory-graph.js';
-import { attachMemoryGraphView } from './memory-graph-view.js';
+import { attachMemoryGraphView, type MemoryGraphView } from './memory-graph-view.js';
 
 export type PanelKind = 'usage' | 'memory';
 
@@ -852,9 +852,179 @@ function memoryGraphDetail(
   </div>`;
 }
 
+/* ────────────────────────────── 图谱弹窗 ────────────────────────────── */
+
+/**
+ * 图谱是一个独立弹窗，而不是面板里的一个 tab。
+ *
+ * 原因：力导向图要「动」才看得懂结构，而 tab 内嵌在 780px 正文里，画布会被压到一半宽度、
+ * 高度还被折叠区限制。弹窗给的是整块画布 + 右侧详情两栏，拖动与缩放才有意义。
+ * 弹窗是单例：反复打开复用同一个 DOM，但每次都重新取数（结构可能已经变了），
+ * 关闭时销毁 rAF 循环（静止的图不该继续烧 CPU，图也不该在后台偷偷算）。
+ */
+interface GraphModal {
+  root: HTMLElement;
+  canvas: HTMLElement;
+  side: HTMLElement;
+  title: HTMLElement;
+  meta: HTMLElement;
+  view: MemoryGraphView | null;
+  onKey: (event: KeyboardEvent) => void;
+}
+
+let graphModal: GraphModal | null = null;
+
+function closeMemoryGraph(): void {
+  if (!graphModal) return;
+  graphModal.view?.destroy();
+  graphModal.view = null;
+  graphModal.root.classList.add('hidden');
+  document.removeEventListener('keydown', graphModal.onKey);
+}
+
+function ensureGraphModal(): GraphModal {
+  if (graphModal) return graphModal;
+  const api = need();
+  const root = document.createElement('section');
+  root.className = 'modal memory-graph-modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  const close = api.escapeHtml(api.t('common.close'));
+  root.innerHTML = `<div class="modal-card memory-graph-card">
+      <header class="modal-head">
+        <b class="memory-graph-modal-title"></b>
+        <span class="memory-graph-head-meta"><span class="memory-graph-modal-meta"></span><button class="btn-ghost" data-graph-reset>${api.escapeHtml(api.t('memory.graphReset'))}</button><button class="modal-close icon-button muted" data-graph-close title="${close}" aria-label="${close}">${api.icon('close')}</button></span>
+      </header>
+      <div class="memory-graph-modal-body">
+        <div class="memory-graph-canvas" data-graph-canvas></div>
+        <aside class="memory-graph-side" data-graph-side></aside>
+      </div>
+      <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}<span class="memory-graph-legend-hint">${api.escapeHtml(api.t('memory.graphHint'))}</span></div>
+    </div>`;
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMemoryGraph();
+    }
+  };
+  document.body.append(root);
+  root.addEventListener('click', (event) => {
+    // 点遮罩关闭；点卡片内部不关。
+    if (event.target === root) closeMemoryGraph();
+  });
+  root.querySelector('[data-graph-close]')?.addEventListener('click', closeMemoryGraph);
+  // 「重新布局」只挂一次：弹窗是单例，每次打开都挂一遍会让同一个按钮上叠出 N 个监听器
+  // （旧的 view 已经被 destroyed，点一次会把历史 view 全重置一遍）。
+  root.querySelector('[data-graph-reset]')?.addEventListener('click', () => {
+    if (!graphModal?.view) return;
+    graphModal.view.reset();
+    graphModal.side.innerHTML = `<p class="inspector-empty">${need().escapeHtml(need().t('memory.graphPick'))}</p>`;
+  });
+  graphModal = {
+    root,
+    canvas: root.querySelector<HTMLElement>('[data-graph-canvas]')!,
+    side: root.querySelector<HTMLElement>('[data-graph-side]')!,
+    title: root.querySelector<HTMLElement>('.memory-graph-modal-title')!,
+    meta: root.querySelector<HTMLElement>('.memory-graph-modal-meta')!,
+    view: null,
+    onKey,
+  };
+  return graphModal;
+}
+
+/** 打开图谱弹窗：重新取一次图数据，重建 SVG 与物理仿真。 */
+async function openMemoryGraph(): Promise<void> {
+  const api = need();
+  const modal = ensureGraphModal();
+  modal.root.classList.remove('hidden');
+  document.addEventListener('keydown', modal.onKey);
+  modal.title.textContent = api.t('memory.graph');
+  modal.meta.textContent = '';
+  modal.canvas.innerHTML = loading();
+  modal.side.innerHTML = `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
+  modal.view?.destroy();
+  modal.view = null;
+
+  const env = await request({ type: 'memory', action: 'graph' });
+  // 取数期间弹窗可能已经被关掉 / 又重新打开过一次，旧结果直接丢弃。
+  if (!graphModal || modal.root.classList.contains('hidden')) return;
+  const failure = errorOf(env);
+  if (failure) {
+    modal.canvas.innerHTML = '';
+    modal.side.innerHTML = errorBlock(failure);
+    return;
+  }
+
+  const payload = payloadOf(env);
+  const nodes = Array.isArray(payload.nodes) ? (payload.nodes as Array<Record<string, unknown>>) : [];
+  const edges = Array.isArray(payload.edges) ? (payload.edges as Array<Record<string, unknown>>) : [];
+  const counts = (payload.counts ?? {}) as Record<string, unknown>;
+  if (!nodes.length) {
+    modal.canvas.innerHTML = '';
+    modal.side.innerHTML = emptyBlock(api.t('memory.graphEmpty'));
+    return;
+  }
+  modal.meta.textContent = api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) });
+
+  const graphNodes = nodes.map((node) => ({
+    id: str(node.id),
+    name: str(node.name) || str(node.id),
+    type: str(node.type),
+    scope: str(node.scope),
+  }));
+  const graphEdges = edges.map((edge) => ({
+    id: str(edge.id),
+    src: str(edge.src),
+    dst: str(edge.dst),
+    relation: str(edge.relation),
+    scope: str(edge.scope),
+    confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
+  }));
+  const graphInput = { nodes: graphNodes, edges: graphEdges };
+  // 布局只作为仿真的种子：第一帧就可读，随后交给物理把它抖开、理顺。
+  const layout = layoutGraph(graphInput);
+  modal.canvas.innerHTML = memoryGraphSvg(graphInput, layout, { ariaLabel: api.t('memory.graph') });
+  const svg = modal.canvas.querySelector<SVGSVGElement>('svg.memory-graph');
+  if (!svg) return;
+
+  const nodeById = new Map(graphNodes.map((node) => [node.id, node]));
+  const degree = new Map<string, number>(graphNodes.map((node) => [node.id, 0]));
+  for (const edge of graphEdges) {
+    degree.set(edge.src, (degree.get(edge.src) ?? 0) + 1);
+    degree.set(edge.dst, (degree.get(edge.dst) ?? 0) + 1);
+  }
+  const pick = (): string => `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
+  /** 右侧详情只负责「内容」；高亮与选中态由 view 统一管（悬停不会替换它）。 */
+  const detail = (id: string | null): void => {
+    if (!graphModal || !id) {
+      modal.side.innerHTML = pick();
+      return;
+    }
+    const node = nodeById.get(id);
+    if (!node) return;
+    const neighbors = neighborsOf(graphInput, id).map((item) => ({
+      relation: item.edge.relation,
+      other: item.otherName,
+      direction: item.direction,
+    }));
+    modal.side.innerHTML = memoryGraphDetail(node, degree.get(id) ?? 0, neighbors);
+    modal.side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
+      button.addEventListener('click', () => modal.view?.select(button.dataset.graphNode ?? null)),
+    );
+  };
+  const view = attachMemoryGraphView(svg, graphInput, layout, {
+    onSelect: detail,
+    width: GRAPH_WIDTH,
+    height: GRAPH_HEIGHT,
+  });
+  modal.view = view;
+  // 注意：「重新布局」的监听器不在这里挂 —— 弹窗是单例，重复挂会叠出 N 个监听器，
+  // 点一次把历史 view 全部重置一遍。统一在 ensureGraphModal 里挂一次。
+}
+
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
-  type MemoryTab = 'overview' | 'graph' | 'profile' | 'health' | 'audit';
+  type MemoryTab = 'overview' | 'profile' | 'health' | 'audit';
   /** 类型过滤只影响概览的客户端展示，切 tab 仍然保留。 */
   let typeFilter = 'all';
 
@@ -871,12 +1041,11 @@ async function renderMemory(container: HTMLElement): Promise<void> {
         api.t('memory.hint'),
         `<div class="panel-tabs">
         <button class="${tab === 'overview' ? 'active' : ''}" data-tab="overview">${api.t('memory.overview')}</button>
-        <button class="${tab === 'graph' ? 'active' : ''}" data-tab="graph">${api.t('memory.graph')}</button>
         <button class="${tab === 'profile' ? 'active' : ''}" data-tab="profile">${api.t('memory.profile')}</button>
         <button class="${tab === 'health' ? 'active' : ''}" data-tab="health">${api.t('memory.health')}</button>
         <button class="${tab === 'audit' ? 'active' : ''}" data-tab="audit">${api.t('memory.audit')}</button>
       </div>` +
-          `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
+          `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-graph">${api.t('memory.openGraph')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
       );
     const banner = !enabled
       ? `<p class="panel-note">${api.escapeHtml(api.t('memory.disabled'))}</p>`
@@ -894,88 +1063,10 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
       const shown = typeFilter === 'all' ? entries : entries.filter((entry) => (str(entry.type) || 'unknown') === typeFilter);
       body =
-        `<div class="settings-block">${memoryStats(counts)}<div class="memory-overview-actions"><button class="btn-ghost" data-tab="graph">${api.t('memory.openGraph')}</button><span class="memory-entry-count">${api.escapeHtml(api.t('memory.entryCount', { n: entries.length }))}</span></div></div>` +
+        `<div class="settings-block">${memoryStats(counts)}<div class="memory-overview-actions"><button class="btn-ghost" data-open-graph>${api.t('memory.openGraph')}</button><span class="memory-entry-count">${api.escapeHtml(api.t('memory.entryCount', { n: entries.length }))}</span></div></div>` +
         `<div class="settings-block">${entries.length ? memoryTypeFilters(entries, typeFilter) : ''}<div class="memory-grid">${
           shown.length ? shown.map(memoryCard).join('') : emptyBlock(api.t('memory.none'))
         }</div></div>`;
-    } else if (tab === 'graph') {
-      const nodes = Array.isArray(payload.nodes) ? (payload.nodes as Array<Record<string, unknown>>) : [];
-      const edges = Array.isArray(payload.edges) ? (payload.edges as Array<Record<string, unknown>>) : [];
-      if (!nodes.length) {
-        body = `<div class="settings-block">${emptyBlock(api.t('memory.graphEmpty'))}</div>`;
-      } else {
-        const graphNodes = nodes.map((node) => ({
-          id: str(node.id),
-          name: str(node.name) || str(node.id),
-          type: str(node.type),
-          scope: str(node.scope),
-          summary: str(node.summary),
-          updatedAt: str(node.updatedAt),
-        }));
-        const graphEdges = edges.map((edge) => ({
-          id: str(edge.id),
-          src: str(edge.src),
-          dst: str(edge.dst),
-          relation: str(edge.relation),
-          fact: str(edge.fact),
-          scope: str(edge.scope),
-          confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
-        }));
-        const graphInput = { nodes: graphNodes, edges: graphEdges };
-        const layout = layoutGraph(graphInput);
-        const counts = (payload.counts ?? {}) as Record<string, unknown>;
-        body =
-          `<div class="settings-block memory-graph-block"><div class="settings-block-head"><b>${api.t('memory.graph')}</b><span class="memory-graph-head-meta">${api.escapeHtml(api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) }))}<button class="btn-ghost" id="memory-graph-reset">${api.t('memory.graphReset')}</button></span></div>
-            <p class="panel-note">${api.escapeHtml(api.t('memory.graphHint'))}</p>
-            <div class="memory-graph-wrap">
-              <div class="memory-graph-canvas" data-graph-canvas>${memoryGraphSvg(graphInput, layout, { ariaLabel: api.t('memory.graph') })}</div>
-              <aside class="memory-graph-side" data-graph-side><p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p></aside>
-            </div>
-            <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}</div>
-          </div>`;
-        // 交互（拖动 / 平移 / 缩放 / 选中）在 body 落地后再挂：SVG 是字符串拼出来的，此刻才有 DOM。
-        queueMicrotask(() => {
-          const canvas = container.querySelector<HTMLElement>('[data-graph-canvas]');
-          const side = container.querySelector<HTMLElement>('[data-graph-side]');
-          const svg = canvas?.querySelector<SVGSVGElement>('svg.memory-graph');
-          if (!canvas || !side || !svg) return;
-          const nodeById = new Map(graphNodes.map((node) => [node.id, node]));
-          const degree = new Map<string, number>(graphNodes.map((node) => [node.id, 0]));
-          for (const edge of graphEdges) {
-            degree.set(edge.src, (degree.get(edge.src) ?? 0) + 1);
-            degree.set(edge.dst, (degree.get(edge.dst) ?? 0) + 1);
-          }
-          const pick = (): string => `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
-          /** 右侧详情只负责「内容」；高亮与选中态由 view 统一管（悬停不会替换它）。 */
-          const detail = (id: string | null): void => {
-            if (!id) {
-              side.innerHTML = pick();
-              return;
-            }
-            const node = nodeById.get(id);
-            if (!node) return;
-            const neighbors = neighborsOf(graphInput, id).map((item) => ({
-              relation: item.edge.relation,
-              other: item.otherName,
-              direction: item.direction,
-            }));
-            side.innerHTML = memoryGraphDetail(
-              { id: node.id, name: node.name, type: node.type, scope: node.scope },
-              degree.get(id) ?? 0,
-              neighbors,
-            );
-            side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
-              button.addEventListener('click', () => view.select(button.dataset.graphNode ?? null)),
-            );
-          };
-          const view = attachMemoryGraphView(svg, graphInput, layout, {
-            onSelect: detail,
-            width: GRAPH_WIDTH,
-            height: GRAPH_HEIGHT,
-          });
-          container.querySelector<HTMLButtonElement>('#memory-graph-reset')?.addEventListener('click', () => view.reset());
-        });
-      }
     } else if (tab === 'profile') {
       const internalized = Array.isArray(payload.internalized) ? (payload.internalized as Array<Record<string, unknown>>) : [];
       const candidates = Array.isArray(payload.candidates) ? (payload.candidates as Array<Record<string, unknown>>) : [];
@@ -1001,6 +1092,10 @@ async function renderMemory(container: HTMLElement): Promise<void> {
 
     container.innerHTML = head + banner + body;
 
+    // 图谱是弹窗入口：面板里的任何位置（tab 头与概览卡片）都能打开它。
+    container.querySelectorAll<HTMLButtonElement>('[data-open-graph], #panel-memory-graph').forEach((button) =>
+      button.addEventListener('click', () => void openMemoryGraph()),
+    );
     container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((button) =>
       button.addEventListener('click', () => void draw(button.dataset.tab as MemoryTab, query)),
     );

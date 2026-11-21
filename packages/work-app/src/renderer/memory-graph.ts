@@ -52,13 +52,34 @@ export interface MemoryGraphLayoutOptions {
 }
 
 /** 画布逻辑尺寸（SVG viewBox）。CSS 再把它拉伸到容器宽度。 */
-export const GRAPH_WIDTH = 960;
-export const GRAPH_HEIGHT = 560;
+export const GRAPH_WIDTH = 1200;
+export const GRAPH_HEIGHT = 760;
+
+/** 节点之间最少留的呼吸缝（半径之外）。布局与物理仿真共用。 */
+export const LABEL_GAP = 12;
 
 /** 超过这个实体数就裁掉度数最低的，避免 O(n²) 布局拖死面板。 */
 export const MAX_NODES = 240;
 const MAX_ITERATIONS = 240;
 const MIN_ITERATIONS = 160;
+
+/**
+ * 实体球的半径：度数越高球越大（重要节点一眼看得出）。
+ *
+ * 这是**唯一**的半径来源 —— SVG 的 `<circle r>`、碰撞分离、标签避让全都读它。
+ * 三处各写一遍的代价是：碰撞按 8px 算、画出来却是 18px，于是「明明没重叠却压在一起」。
+ */
+export function nodeRadius(degree: number): number {
+  return 8 + Math.min(Math.max(0, degree), 8) * 1.9;
+}
+
+/** 标签用的估算字宽（10px 字号下 CJK 约 10px/字，拉丁约 5.6px/字）。 */
+export function estimateLabelWidth(text: string): number {
+  const chars = [...text];
+  let width = 0;
+  for (const char of chars) width += /[\u3000-\u9fff\uff00-\uffef]/.test(char) ? 10 : 5.6;
+  return width;
+}
 
 /** 32 位 FNV-1a：只需要稳定，不需要密码学强度。 */
 function fnv1a(text: string): number {
@@ -98,7 +119,7 @@ export function layoutGraph(
 ): Map<string, MemoryGraphPoint> {
   const width = options.width ?? GRAPH_WIDTH;
   const height = options.height ?? GRAPH_HEIGHT;
-  const padding = options.padding ?? 84;
+  const padding = options.padding ?? 96;
   const degree = degreeMap(input);
 
   // 裁剪：按 (度数, id) 排序取前 MAX_NODES，保证同样输入得到同样子集。
@@ -123,12 +144,25 @@ export function layoutGraph(
   const points = nodes.map((node, index) => {
     const angle = index * golden + unit(node.id, 1) * 0.35;
     const radius = spawnRadius * (0.35 + 0.65 * Math.sqrt((index + 1) / nodes.length));
-    return { id: node.id, x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius };
+    return {
+      id: node.id,
+      r: nodeRadius(degree.get(node.id) ?? 0),
+      x: cx + Math.cos(angle) * radius,
+      y: cy + Math.sin(angle) * radius,
+    };
   });
   const indexOf = new Map(points.map((point, index) => [point.id, index]));
 
+  /**
+   * 两点之间必须留的间距：各自半径 + 呼吸缝。
+   * 原来的常数间距 64px 在高度数的大球旁边等于没留 —— 球本身半径就有 20px,
+   * 默认径向排布下标签会压在一起。碰撞按半径算，SVG 与物理仿真共用同一个 nodeRadius。
+   */
+  const gapBetween = (left: { r: number }, right: { r: number }): number => left.r + right.r + LABEL_GAP;
+  const maxR = points.reduce((max, point) => Math.max(max, point.r), 0);
+
   const area = (width - padding * 2) * (height - padding * 2);
-  const ideal = Math.sqrt(area / points.length) * 1.15;
+  const ideal = Math.max(maxR * 2 + LABEL_GAP, Math.sqrt(area / points.length) * 1.2);
   const dx = new Float64Array(points.length);
   const dy = new Float64Array(points.length);
   const iterations = options.iterations ?? (points.length > 120 ? MIN_ITERATIONS : MAX_ITERATIONS);
@@ -197,7 +231,6 @@ export function layoutGraph(
    * 画出来就是「标签互相盖住、看起来少了一个实体」。这里按固定顺序两两推开，
    * 不引入随机数，结果仍然确定。
    */
-  const minGap = 64;
   for (let pass = 0; pass < 24; pass += 1) {
     let moved = false;
     for (let i = 0; i < points.length; i += 1) {
@@ -205,6 +238,7 @@ export function layoutGraph(
         let vx = points[j]!.x - points[i]!.x;
         let vy = points[j]!.y - points[i]!.y;
         let distance = Math.hypot(vx, vy);
+        const minGap = gapBetween(points[i]!, points[j]!);
         if (distance >= minGap) continue;
         if (distance < 0.01) {
           const angle = (i + j) % 2 === 0 ? 0.7 : 2.4;
@@ -232,7 +266,7 @@ export function layoutGraph(
    * 画出来就是少了一个实体（后画的盖住先画的）。所以按固定顺序逐个落位，
    * 撞上已落位的节点就按网格扫描找最近空位 —— 确定性、且保证每个节点都看得见。
    */
-  const placed: MemoryGraphPoint[] = [];
+  const placed: Array<{ x: number; y: number; r: number }> = [];
   const columns = Math.max(18, Math.ceil(points.length / 11));
   const rows = Math.max(11, Math.ceil(points.length / 18));
   const cellW = (width - padding * 2) / columns;
@@ -240,7 +274,7 @@ export function layoutGraph(
   for (const point of points) {
     point.x = Math.min(width - padding, Math.max(padding, point.x));
     point.y = Math.min(height - padding, Math.max(padding, point.y));
-    const taken = placed.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < minGap);
+    const taken = placed.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < gapBetween(other, point));
     if (taken) {
       // 在所有空网格里挑**离原位置最近**的一个：从角上开始扫会把所有冲突节点排成一行，
       // 看起来像被谁摆过一遍。最近空位只做「微调」，保留力导向的形状。
@@ -252,7 +286,7 @@ export function layoutGraph(
         for (let column = 0; column < columns; column += 1) {
           const x = padding + (column + 0.5) * cellW;
           const y = padding + (row + 0.5) * cellH;
-          if (!placed.every((other) => Math.hypot(other.x - x, other.y - y) >= minGap)) continue;
+          if (!placed.every((other) => Math.hypot(other.x - x, other.y - y) >= gapBetween(other, { r: point.r }))) continue;
           const distance = (x - point.x) ** 2 + (y - point.y) ** 2;
           if (distance < bestDistance) {
             bestDistance = distance;
@@ -289,6 +323,103 @@ function clip(value: string, max: number): string {
   return chars.length <= max ? value : `${chars.slice(0, max).join('')}…`;
 }
 
+/** 节点标签固定截断到这么多字符：再长就靠 title 与右侧详情看全名。 */
+export const LABEL_MAX_CHARS = 8;
+
+/**
+ * 标签的垂直偏移：位于图上半部的球把标签放下面、下半部放上面。
+ *
+ * 原来按节点下标奇偶交替，结果是「谁上下」取决于渲染顺序，拖动后完全对不上。
+ * 按位置决定则不管怎么动（图没有固定边界，会长成任意大小），标签都朝图的内侧让。
+ *
+ * `referenceCenterY` 是「内侧」的判断基准 —— 传当前内容的垂直中心，而不是画布高度的一半。
+ */
+export function labelOffsetY(centerY: number, radius: number, referenceCenterY: number): number {
+  return centerY < referenceCenterY ? radius + 13 : -(radius + 8);
+}
+
+interface LabelBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+function overlaps(left: LabelBox, right: LabelBox): boolean {
+  return left.x0 < right.x1 && right.x0 < left.x1 && left.y0 < right.y1 && right.y0 < left.y1;
+}
+
+export interface LabelDeclutterOptions {
+  /**
+   * 标签占位框额外内边距（世界单位）。
+   *
+   * 估算的框按字宽算出来是"逻辑尺寸"，而真正渲染出来的文字还带着
+   * `paint-order: stroke` 的 3px 描边（CSS 里用来让压在连线上的字也读得清）。
+   * 不补这一圈，浏览器里的实测就会冒出几处 1~2px 的压字 —— 肉眼刚好能看出来。
+   */
+  pad?: number;
+}
+
+/**
+ * 标签避让：算出哪些节点的标签该显示。
+ *
+ * 球本身靠物理碰撞永不重叠，但标签比球宽得多 —— 两个球相距 40px 不重叠，
+ * 它们的 8 字标签（约 80px）照样会糊成一片。这里按优先级（度数高的先占位）
+ * 贪心放标签：和已放下的标签或**任何一个球**相交就隐藏。
+ *
+ * 纯函数且只依赖位置，所以每帧都能重算一遍：拖动时被挤走的标签会自己让开，
+ * 而不是像静态布局那样留下永远压着的那一对。
+ */
+export function declutterLabels(
+  input: MemoryGraphInput,
+  positions: Map<string, MemoryGraphPoint>,
+  options: LabelDeclutterOptions = {},
+): Set<string> {
+  const pad = options.pad ?? 3;
+  const degree = degreeMap(input);
+  const circles: Array<LabelBox & { id: string }> = [];
+  const entries: Array<{ id: string; name: string; point: MemoryGraphPoint; radius: number; priority: number }> = [];
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const node of input.nodes) {
+    const point = positions.get(node.id);
+    if (!point) continue;
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  // 标签朝「图的内侧」让：基准是内容自身的垂直中心。图没有固定画布，用画布中点会让
+  // 整张图偏向一侧时标签全部朝同一边叠。
+  const centerY = Number.isFinite(minY) && Number.isFinite(maxY) ? (minY + maxY) / 2 : 0;
+  for (const node of input.nodes) {
+    const point = positions.get(node.id);
+    if (!point) continue;
+    const links = degree.get(node.id) ?? 0;
+    const radius = nodeRadius(links);
+    circles.push({ id: node.id, x0: point.x - radius, y0: point.y - radius, x1: point.x + radius, y1: point.y + radius });
+    entries.push({ id: node.id, name: clip(node.name || node.id, LABEL_MAX_CHARS), point, radius, priority: links });
+  }
+  entries.sort((left, right) => right.priority - left.priority || left.id.localeCompare(right.id));
+
+  const visible = new Set<string>();
+  const taken: LabelBox[] = [];
+  for (const entry of entries) {
+    const width = estimateLabelWidth(entry.name);
+    const baseline = entry.point.y + labelOffsetY(entry.point.y, entry.radius, centerY);
+    const box: LabelBox = {
+      x0: entry.point.x - width / 2 - pad,
+      x1: entry.point.x + width / 2 + pad,
+      y0: baseline - 9 - pad,
+      y1: baseline + 3 + pad,
+    };
+    // 自己的球不可能相交（偏移已经让开半径），所以这里一视同仁地全查。
+    if (circles.some((circle) => overlaps(box, circle))) continue;
+    if (taken.some((other) => overlaps(box, other))) continue;
+    taken.push(box);
+    visible.add(entry.id);
+  }
+  return visible;
+}
+
 export interface MemoryGraphSvgOptions {
   width?: number;
   height?: number;
@@ -312,6 +443,14 @@ export function memoryGraphSvg(
   const degree = degreeMap(input);
   const nodes = input.nodes.filter((node) => layout.has(node.id));
   const edges = input.edges.filter((edge) => layout.has(edge.src) && layout.has(edge.dst));
+  // 标签「朝内侧让」的基准：内容自身的垂直中心（图不再被塞进固定画布，见 view 的 fitToContent）。
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const point of layout.values()) {
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  const contentCenterY = Number.isFinite(minY) ? (minY + maxY) / 2 : height / 2;
 
   const edgeMarkup = edges
     .map((edge) => {
@@ -329,19 +468,19 @@ export function memoryGraphSvg(
     .join('');
 
   const nodeMarkup = nodes
-    .map((node, nodeIndex) => {
+    .map((node) => {
       const point = layout.get(node.id)!;
       const links = degree.get(node.id) ?? 0;
-      const radius = (7 + Math.min(links, 8) * 1.3).toFixed(1);
+      const radius = nodeRadius(links);
       const scope = node.scope === 'global' ? 'global' : 'project';
       const type = node.type ? String(node.type) : 'unknown';
-      const name = clip(node.name || node.id, 8);
-      // 标签上下交替：同排相邻节点的标签会互相压住，交替之后视觉间距翻倍。
-      // （放在节点中心会盖住圆点，放在右侧则长名字互相撞。）
-      const labelY = (nodeIndex % 2 === 0 ? 1 : -1) * (Number(radius) + 10) + (nodeIndex % 2 === 0 ? 8 : 0);
+      const name = clip(node.name || node.id, LABEL_MAX_CHARS);
+      // 标签朝图的内侧让（见 labelOffsetY）。基准取内容的垂直中心，而不是 viewBox 的一半 ——
+      // 图没有固定画布，首帧就可能偏在一侧。交互层每帧复算，所以拖动后也成立。
+      const labelY = labelOffsetY(point.y, radius, contentCenterY);
       // 节点组用 transform 定位（圆心在 0,0）：拖动时只改这一个属性，
       // 不用同时改 circle 的 cx/cy 和 text 的 x/y —— 少一处能写歪的地方。
-      return `<g class="mg-node mg-scope-${scope}" transform="translate(${point.x.toFixed(1)} ${point.y.toFixed(1)})" data-node-id="${escapeSvg(node.id)}" data-node-name="${escapeSvg(node.name)}" data-node-type="${escapeSvg(type)}" data-node-scope="${escapeSvg(scope)}" data-node-degree="${links}"><title>${escapeSvg(`${node.name} · ${type} · ${links}`)}</title><circle class="mg-node-circle" r="${radius}" /><text class="mg-node-label" y="${labelY}" text-anchor="middle">${escapeSvg(name)}</text></g>`;
+      return `<g class="mg-node mg-scope-${scope}" transform="translate(${point.x.toFixed(1)} ${point.y.toFixed(1)})" data-node-id="${escapeSvg(node.id)}" data-node-name="${escapeSvg(node.name)}" data-node-type="${escapeSvg(type)}" data-node-scope="${escapeSvg(scope)}" data-node-degree="${links}"><title>${escapeSvg(`${node.name} · ${type} · ${links}`)}</title><circle class="mg-node-circle" r="${radius.toFixed(1)}" /><text class="mg-node-label" y="${labelY.toFixed(1)}" text-anchor="middle">${escapeSvg(name)}</text></g>`;
     })
     .join('');
 
