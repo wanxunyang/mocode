@@ -48,6 +48,8 @@ export const ICONS: Record<string, string> = {
   // composer
   'paper-airplane': `<svg ${SVG_ATTRS}><path d="M3 17L17 4M17 4l-3.5 12.5L9 12 3 17"/></svg>`,
   'square': `<svg viewBox="0 0 20 20" fill="currentColor" stroke="none"><rect x="6" y="6" width="8" height="8" rx="1"/></svg>`,
+  'shield': `<svg ${SVG_ATTRS}><path d="M10 2.5l6 2.4v4.5c0 3.6-2.2 6.2-6 8.1-3.8-1.9-6-4.5-6-8.1V4.9z"/><path d="M7.3 10l1.8 1.8 3.8-3.9"/></svg>`,
+  'bolt': `<svg ${SVG_ATTRS}><path d="M11 2.5 4 11h5l-1 6.5 8-9h-5z"/></svg>`,
   'mic': `<svg ${SVG_ATTRS}><rect x="7" y="2.5" width="6" height="10" rx="3"/><path d="M4.5 10a5.5 5.5 0 0 0 11 0"/><path d="M10 15.5V18"/></svg>`,
   'sparkles': `<svg ${SVG_ATTRS}><path d="M10 3l1.5 3.8L15 8.5l-3.5 1.7L10 14l-1.5-3.8L5 8.5l3.5-1.7z"/><path d="M15 13.5l.7 1.5L17 15.5l-1.3.6L15 17.5l-.7-1.4L13 15.5l1.3-.6z"/></svg>`,
   'layers-compress': `<svg ${SVG_ATTRS}><path d="M3 6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2H3V6z" opacity=".35"/><path d="M3 9h14v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" opacity=".65"/><path d="M6 13.5h8v1a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-1z"/><path d="M16 7l-3 3m0 0l3 3m-3-3H8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,

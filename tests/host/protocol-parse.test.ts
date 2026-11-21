@@ -63,6 +63,27 @@ test('set_mode 只接受 auto/plan', () => {
   assert.equal(parseCommand({ id: 'm3', type: 'set_mode' }), null);
 });
 
+test('输入框工具清单请求只接受自己的请求 ID', () => {
+  assert.deepEqual(parseCommand({ id: 'panel-1', type: 'composer_catalog', sessionId: 'ignored' }), {
+    id: 'panel-1',
+    type: 'composer_catalog',
+  });
+});
+
+test('桌面运行保留本轮模式与自动批准选项，压缩保留会话和重点', () => {
+  const run = { id: 'task', type: 'run', prompt: 'review', sessionId: 'saved' };
+  assert.deepEqual(parseCommand({ ...run, mode: 'plan', autoApprove: true }), {
+    ...run,
+    attachments: undefined,
+    mode: 'plan',
+    autoApprove: true,
+  });
+  assert.equal(parseCommand({ ...run, mode: 'planning' }), null);
+  assert.deepEqual(parseCommand({ ...run, autoApprove: 'true' }), { ...run, attachments: undefined });
+  const compact = { id: 'task', type: 'compact', sessionId: 'saved', focus: '保留测试结论' };
+  assert.deepEqual(parseCommand(compact), compact);
+});
+
 test('sessions：action 白名单 + limit 上限钳制', () => {
   const list = parseCommand({ id: 's1', type: 'sessions', action: 'list', limit: 20 });
   assert.deepEqual(list, {

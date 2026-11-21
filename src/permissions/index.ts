@@ -23,6 +23,8 @@ export interface PermissionGrant {
 
 export interface PermissionCheckOptions {
   projectRoot?: string;
+  /** 由控制面为当前轮指定，允许常规操作跳过确认。 */
+  autoApprove?: boolean;
   /** Test seam; production uses the normal intervention panel. */
   prompt?: (request: Parameters<typeof promptIntervention>[0]) => Promise<InterventionResult>;
   /** Tests may keep project grants in memory instead of touching the user profile. */
@@ -207,7 +209,8 @@ async function checkPermissionWithSessionGrants(
   signal?: AbortSignal,
   options: PermissionCheckOptions = {},
 ): Promise<'allow' | 'deny'> {
-  if (!runtimeConfig.permissionEnabled || getToolRisk(tool) === 'safe') return 'allow';
+  const risk = getToolRisk(tool);
+  if (!runtimeConfig.permissionEnabled || risk === 'safe') return 'allow';
   if (signal?.aborted) return 'deny';
 
   loadPermanent();
@@ -221,6 +224,7 @@ async function checkPermissionWithSessionGrants(
   const forceOnce =
     (tool.name === 'computer' && computerArgsNeedReview(args)) ||
     (flowReview !== undefined && flowReview.reasons.length > 0);
+  if (options.autoApprove && risk === 'confirm' && !forceOnce) return 'allow';
 
   const fingerprint = permissionFingerprint(tool, args);
   const projectRoot = canonicalProjectRoot(options.projectRoot ?? getSandboxRoot() ?? process.cwd());
@@ -238,7 +242,7 @@ async function checkPermissionWithSessionGrants(
   const projectOption = t('permission.allowProjectResource');
   const alwaysOption = t('permission.allowForever');
   const denyOption = t('permission.deny');
-  const dangerous = getToolRisk(tool) === 'dangerous';
+  const dangerous = risk === 'dangerous';
   const choices = forceOnce
     ? [onceOption, denyOption]
     : [onceOption, sessionOption, projectOption, alwaysOption, denyOption];

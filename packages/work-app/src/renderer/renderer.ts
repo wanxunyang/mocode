@@ -7,6 +7,8 @@ import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
+import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
+import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
 import { initPanels, handlePanelEvent, renderPanel, requestPanelCommand, type PanelKind } from './panels.js';
 import { initSourceControl, refreshSourceControl, reopenSourceControl, closeSourceControl, type GitRepoView, type GitStatusView, type SourceControlTarget } from './source-control.js';
 // 历史视图（只读）：提交泳道图 + 某提交的文件 + 文件内容/diff。
@@ -70,7 +72,7 @@ function applyLanguage(): void {
   applyStaticI18n();
   // cheatsheet / 会话搜索浮层的 DOM 是懒建 + 缓存的，直接丢掉让下次重建。
   if (cheatsheetEl) { cheatsheetEl.remove(); cheatsheetEl = null; }
-  if (searchOverlay) { searchOverlay.remove(); searchOverlay = null; }
+  if (searchOverlay) { closeConvSearch(); searchOverlay.remove(); searchOverlay = null; }
   if (modelFormEl) rebuildModelTemplates();
   // 视图层整体按新语言重生成。
   renderProjects();
@@ -87,6 +89,8 @@ function applyLanguage(): void {
   const plannedTask = viewingTaskId();
   if (plannedTask) syncPlanPanel(plannedTask);
   setRunning(isRunning(viewingTaskId()));
+  renderComposerPreferences();
+  slashPicker.refresh();
   updateContextUsage(streams.get(viewingTaskId() ?? '')?.contextUsage ?? null);
   refreshTokenUsage();
   // 系统提示行（「上下文已压缩」）是生成时按当时语言写死的文案 —— 结构存在 data-notice 里，
@@ -291,12 +295,22 @@ const taskList = $('#task-list'); const conversation = $('#conversation');
 const emptyState = $('#empty-state'); const approvalPanel = $('#approval-panel'); const promptInput = $('#prompt') as HTMLTextAreaElement;
 const sendButton = $('#send-button') as HTMLButtonElement; const inspector = $('#inspector'); const inspectorContent = $('#inspector-content');
 const inspectorTitle = $('#inspector-title'); const inspectorTabs = $('#inspector-tabs');
+const composerArea = $('.composer-area');
+const composerCard = $('.composer');
+const composerPlan = $('#composer-plan');
+const permissionButton = $('#permission-button') as HTMLButtonElement;
+const permissionLabel = $('.permission-label');
+const permissionMenu = $('#permission-menu');
+const permissionItems = Array.from(permissionMenu.querySelectorAll<HTMLButtonElement>('[data-auto-approve]'));
+const slashPanel = $('#slash-picker');
 const attachmentList = $('#attachment-list'); const searchPanel = $('#search-panel'); const searchInput = $('#search-input') as HTMLInputElement;
 const contextUsageEl = $('#context-usage') as HTMLButtonElement;
 const contextUsagePopover = $('#context-usage-popover');
-/** 输入框下方那行 token 消耗（本轮实时 + 本会话累计）。 */
+const contextUsageDetailsEl = $('#context-usage-details');
+const contextUsagePercent = $('#context-usage-percent');
 const tokenUsageEl = $('#token-usage') as HTMLElement;
 const convRail = $('#conv-rail') as HTMLElement;
+const jumpToLatest = $('#jump-to-latest') as HTMLButtonElement;
 const planPanel = $('#plan-panel') as HTMLElement;
 const attentionBar = $('#attention-bar') as HTMLElement;
 const attentionBadge = $('#attention-badge') as HTMLButtonElement;
@@ -315,11 +329,10 @@ let activeInspectorTab: InspectorTab = 'files';
  * 没有它就没法复原用户正在看的那份文档。
  */
 let previewFilePath: string | null = null;
-/**
- * 当前是否 plan 模式（只读探查 + 出方案）。事实源在 host（进程级状态），
- * 这里只是它推回来的镜像：切任务不回退、重启后回 auto（host 新建时即 auto）。
- */
-let planMode = false;
+type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
+const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false };
+const composerPreferences = new Map<string, ComposerPreferences>();
+let submittingPrompt = false;
 
 /* ── 多任务并行:每个任务一份事件流缓冲,后台任务照常累积,随时切换查看 ── */
 type StreamItem =
@@ -343,6 +356,7 @@ interface ContextUsageSnapshot {
 interface TaskStream {
   items: StreamItem[];
   running: boolean;
+  manualCompacting?: boolean;
   contextUsage: ContextUsageSnapshot | null;
   /** 本轮（一次 run）累计消耗，live_usage 流式刷新；run 结束后保留最后一次的最终值。 */
   turnUsage: TurnUsage | null;
@@ -380,6 +394,7 @@ function streamFor(taskId: string): TaskStream {
   return stream;
 }
 function isRunning(taskId: string | undefined): boolean { return !!taskId && streams.get(taskId)?.running === true; }
+function isCompacting(taskId: string | undefined): boolean { return !!taskId && streams.get(taskId)?.manualCompacting === true; }
 /** 当前正在查看的任务 id(= 选中任务),事件与渲染按它路由。 */
 function viewingTaskId(): string | undefined { return state?.selectedTaskId; }
 
@@ -1055,12 +1070,11 @@ function sessionDisplayTotals(stream: TaskStream | undefined): { input: number; 
   };
 }
 
-/** 悬浮明细里的精确数字：k/M 缩写只适合一行摘要，核账要看原数。 */
 function exactTokens(n: number): string { return Math.max(0, Math.round(n)).toLocaleString(); }
 
 let lastTokenUsageSignature = '';
 
-/** 重画输入框下面那行 token 消耗；没有会话或还没有任何消耗时整行隐藏。 */
+/** 本轮和会话累计和上下文占用共用一个详情面板。 */
 function refreshTokenUsage(): void {
   const stream = streams.get(viewingTaskId() ?? '');
   const turn = stream?.turnUsage ?? null;
@@ -1074,33 +1088,21 @@ function refreshTokenUsage(): void {
   ].join('|');
   if (signature === lastTokenUsageSignature) return;
   lastTokenUsageSignature = signature;
-  const turnSpent = turn ? turn.prompt + turn.completion : 0;
-  const sessionSpent = session ? session.input + session.output : 0;
-  const parts: string[] = [];
-  if (turnSpent > 0) {
-    parts.push(
-      `${t('composer.tokenTurn')} ↑${tokenShort(turn!.prompt)} ↓${tokenShort(turn!.completion)}` +
-        (turn!.cached > 0 ? ` ↻${tokenShort(turn!.cached)}` : ''),
-    );
-  }
-  if (sessionSpent > 0) parts.push(`${t('composer.tokenSession')} ${tokenShort(sessionSpent)}`);
-  const text = parts.join(' · ');
-  const title = [
-    turnSpent > 0
-      ? `${t('composer.tokenTurn')}：${t('usage.input')} ${exactTokens(turn!.prompt)} · ${t('usage.output')} ${exactTokens(turn!.completion)}` +
-        (turn!.cached > 0 ? ` · ${t('usage.cached')} ${exactTokens(turn!.cached)}` : '') +
-        ` · ${t('composer.tokenTotal')} ${exactTokens(turnSpent)}`
-      : '',
-    sessionSpent > 0
-      ? `${t('composer.tokenSession')}：${t('usage.input')} ${exactTokens(session!.input)} · ${t('usage.output')} ${exactTokens(session!.output)}` +
-        (session!.cached > 0 ? ` · ${t('usage.cached')} ${exactTokens(session!.cached)}` : '') +
-        ` · ${t('composer.tokenTotal')} ${exactTokens(sessionSpent)}` +
-        (session!.calls > 0 ? ` · ${session!.calls} ${t('usage.calls')}` : '')
-      : '',
-  ].filter(Boolean).join('\n');
-  tokenUsageEl.textContent = text;
-  tokenUsageEl.title = title;
-  tokenUsageEl.classList.toggle('hidden', !text);
+  const summary = (label: string, input: number, output: number, cached: number, calls = 0): string => {
+    if (input + output <= 0) return '';
+    const detail = [
+      `${t('usage.input')} ${exactTokens(input)}`,
+      `${t('usage.output')} ${exactTokens(output)}`,
+      cached > 0 ? `${t('usage.cached')} ${exactTokens(cached)}` : '',
+      calls > 0 ? `${calls} ${t('usage.calls')}` : '',
+    ].filter(Boolean).join(' · ');
+    return `<div class="context-token-summary"><div>${escapeHtml(label)} · ${escapeHtml(t('composer.tokenTotal'))} <strong>${exactTokens(input + output)}</strong></div><div>${escapeHtml(detail)}</div></div>`;
+  };
+  const html = (turn ? summary(t('composer.tokenTurn'), turn.prompt, turn.completion, turn.cached) : '') +
+    (session ? summary(t('composer.tokenSession'), session.input, session.output, session.cached, session.calls) : '');
+  tokenUsageEl.innerHTML = html ? `<div class="context-usage-heading">${escapeHtml(t('composer.tokenUsage'))}</div>${html}` : '';
+  tokenUsageEl.classList.toggle('hidden', !html);
+  refreshUsageButtonVisibility();
 }
 
 let sessionUsageQuerySequence = 0;
@@ -1162,32 +1164,34 @@ function updateContextUsage(usage: ContextUsageSnapshot | null): void {
     : `${getLang()}|none`;
   if (signature === lastContextUsageSignature) return;
   lastContextUsageSignature = signature;
-  contextUsageEl.textContent = t('composer.contextUsageValue', { percent: usage ? `${usage.percent}%` : '--' });
+  const percent = usage ? `${usage.percent}%` : '';
+  contextUsagePercent.textContent = percent;
+  contextUsageEl.style.setProperty('--context-percent', `${Math.min(100, Math.max(0, usage?.percent ?? 0))}%`);
   contextUsageEl.classList.toggle('usage-high', (usage?.percent ?? 0) >= 70);
-  contextUsageEl.tabIndex = usage ? 0 : -1;
-  contextUsagePopover.innerHTML = usage ? contextUsageDetails(usage) : '';
-  if (!usage) contextUsagePopover.classList.add('hidden');
+  contextUsageEl.setAttribute('aria-label', usage ? t('composer.contextUsageValue', { percent }) : t('composer.contextUsageHint'));
+  contextUsageDetailsEl.innerHTML = usage ? contextUsageDetails(usage) : '';
+  refreshUsageButtonVisibility();
 }
 
-function showContextUsageDetails(): void {
-  const usage = streams.get(viewingTaskId() ?? '')?.contextUsage;
-  if (!usage) return;
-  contextUsagePopover.innerHTML = contextUsageDetails(usage);
-  contextUsagePopover.classList.remove('hidden');
-  const anchor = contextUsageEl.getBoundingClientRect();
-  const width = contextUsagePopover.offsetWidth;
-  const height = contextUsagePopover.offsetHeight;
-  const left = Math.max(12, Math.min(window.innerWidth - width - 12, anchor.left + anchor.width / 2 - width / 2));
-  const above = anchor.top - height - 10;
-  contextUsagePopover.style.left = `${Math.round(left)}px`;
-  contextUsagePopover.style.top = `${Math.round(above >= 12 ? above : anchor.bottom + 10)}px`;
+function refreshUsageButtonVisibility(): void {
+  const visible = Boolean(contextUsagePercent.textContent) || !tokenUsageEl.classList.contains('hidden');
+  contextUsageEl.classList.toggle('hidden', !visible);
+  if (!visible) hideContextUsageDetails();
 }
-function hideContextUsageDetails(): void { contextUsagePopover.classList.add('hidden'); }
-contextUsageEl.addEventListener('mouseenter', showContextUsageDetails);
-contextUsageEl.addEventListener('mouseleave', hideContextUsageDetails);
-contextUsageEl.addEventListener('focus', showContextUsageDetails);
-contextUsageEl.addEventListener('blur', hideContextUsageDetails);
-window.addEventListener('resize', hideContextUsageDetails);
+
+function hideContextUsageDetails(): void {
+  contextUsagePopover.classList.add('hidden');
+  contextUsageEl.setAttribute('aria-expanded', 'false');
+}
+contextUsageEl.addEventListener('click', () => {
+  if (!contextUsagePopover.classList.contains('hidden')) { hideContextUsageDetails(); return; }
+  hidePermissionMenu();
+  hideModelPicker();
+  hideWorkspacePicker();
+  contextUsagePopover.classList.remove('hidden');
+  contextUsageEl.setAttribute('aria-expanded', 'true');
+  positionComposerPopover(contextUsagePopover, contextUsageEl, 'end');
+});
 
 let contextUsageQuerySequence = 0;
 const latestContextUsageQuery = new Map<string, number>();
@@ -1868,12 +1872,26 @@ function updateState(next: WorkState): void {
   syncSpaceSessionCache();
   // 切空间 = 切浏览器分区 + 换一份 PTY（shell 的 cwd 绑在空间根上）。
   if (activeProjectId() !== previousProject) {
+    slashPicker.hide();
     refreshBrowserPanelProject();
     refreshTerminalProject();
   }
   if (activeInspectorTab === 'source' && !inspector.classList.contains('hidden')) void refreshSourceControl(inspectorContent);
 }
-function clearWorkspace(): void { lastTokenUsageSignature = ''; tokenUsageEl.textContent = ''; tokenUsageEl.title = ''; tokenUsageEl.classList.add('hidden'); hideExtensionsView(); conversation.innerHTML = ''; userTurnIndex = 0; emptyState.classList.remove('hidden'); activeAssistant = null; activeTextBlock = null; activeToolGroup = null; setRunning(false); renderStatus(IDLE_STATUS); syncComposerTo(state?.selectedTaskId); }
+function clearWorkspace(): void {
+  hideExtensionsView();
+  hideContextUsageDetails();
+  closeConvSearch();
+  conversation.innerHTML = '';
+  userTurnIndex = 0;
+  emptyState.classList.remove('hidden');
+  activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+  setRunning(false);
+  renderStatus(IDLE_STATUS);
+  syncComposerTo(state?.selectedTaskId);
+  updateContextUsage(null);
+  refreshTokenUsage();
+}
 
 /**
  * 一轮 assistant 输出 = 一条 message 内的**有序 block 流**:
@@ -2754,6 +2772,7 @@ async function openTask(taskId: string): Promise<void> {
  */
 function dropTaskRuntime(taskId: string): void {
   streams.delete(taskId);
+  composerPreferences.delete(taskId);
   clearRunWatchdog(taskId);
   // 草稿跟着任务一起消失：留着的话，同 id 复用的任务会凭空冒出一段旧输入。
   drafts.delete(taskId);
@@ -2907,7 +2926,17 @@ function showApproval(taskId: string, payload: Record<string, unknown>, intent?:
     }
   }
 }
-function setRunning(running: boolean): void { running = running && !promptInput.value.trim() && !attachments.length; sendButton.innerHTML = icon(running ? 'square' : 'paper-airplane'); sendButton.classList.toggle('stop', running); sendButton.title = running ? t('composer.stop') : t('composer.send'); sendButton.setAttribute('aria-label', running ? t('composer.stopAria') : t('composer.sendAria')); }
+function setRunning(running: boolean): void {
+  const hasDraft = Boolean(promptInput.value.trim() || attachments.length);
+  const stop = running && !hasDraft;
+  if (stop !== sendButton.classList.contains('stop')) sendButton.innerHTML = icon(stop ? 'square' : 'paper-airplane');
+  sendButton.classList.toggle('stop', stop);
+  sendButton.disabled = submittingPrompt || isCompacting(viewingTaskId()) || (!stop && !hasDraft);
+  sendButton.title = stop ? t('composer.stop') : t('composer.send');
+  sendButton.setAttribute('aria-label', t(stop ? 'composer.stopAria' : 'composer.sendAria'));
+  permissionButton.disabled = running || isCompacting(viewingTaskId()) || submittingPrompt;
+  if (permissionButton.disabled) hidePermissionMenu();
+}
 function resizePrompt(): void { promptInput.style.height = 'auto'; promptInput.style.height = `${Math.min(promptInput.scrollHeight, 128)}px`; setRunning(isRunning(viewingTaskId())); }
 
 /**
@@ -2927,6 +2956,7 @@ function keepBottomOnComposerResize(): void {
   if (!area || typeof ResizeObserver === 'undefined') return;
   new ResizeObserver(() => {
     if (!userScrolled) smartScrollToBottom(true);
+    positionComposerPopovers();
   }).observe(area);
 }
 /* ── 图片预览：输入附件与已发送消息共用 ────────────────── */
@@ -3095,6 +3125,7 @@ function renderAttachments(): void {
     chip.append(remove);
     attachmentList.append(chip);
   });
+  setRunning(isRunning(viewingTaskId()));
 }
 
 /* ── 按会话隔离的输入框草稿 ──────────────────────────────
@@ -3124,6 +3155,8 @@ function stashComposer(): void {
 /** 把输入框切到某个任务的草稿：先存旧的，再装回目标的（没有就清空）。 */
 function syncComposerTo(taskId: string | undefined): void {
   if ((taskId ?? '') === composerTaskId) return;
+  slashPicker.hide();
+  hidePermissionMenu();
   stashComposer();
   composerTaskId = taskId ?? '';
   const draft = drafts.get(composerTaskId);
@@ -3132,6 +3165,7 @@ function syncComposerTo(taskId: string | undefined): void {
   renderAttachments();
   // 高度按文本重算（切到一条长草稿时不能停在单行高度上）。
   resizePrompt();
+  renderComposerPreferences();
 }
 
 /** 发送成功：这份内容已被消费，草稿与输入框都收掉。 */
@@ -3233,9 +3267,16 @@ function scheduleFollowBottom(): void {
 // 高亮重算要遍历每条用户消息的 offsetTop —— 滚动事件每秒几十次，必须并到一帧一次。
 const requestScrollSync = frameThrottle(() => {
   userScrolled = !isAtBottom();
+  jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
 conversation.addEventListener('scroll', () => { requestScrollSync(); }, { passive: true });
+jumpToLatest.addEventListener('click', () => {
+  smartScrollToBottom(true);
+  userScrolled = false;
+  jumpToLatest.classList.add('hidden');
+  conversation.focus({ preventScroll: true });
+});
 
 /* ── 消息导航轨(minimap rail)─────────────────────────────
  * 会话列左侧一排小圆点:一个用户消息一个点,点击滚到那条提问。
@@ -3484,9 +3525,9 @@ function scheduleConvRail(force = false): void {
  * 增(addMessage)、删(回滚重建 / 重新生成截断 / 切任务清空)都能自动跟上,
  * 少一处漏调用就少一个"点数对不上"的 bug。只看直接子节点(childList,不带 subtree):
  * 流式写入发生在 .message-body 内部,不该触发轨道重建。 */
-new MutationObserver(() => scheduleConvRail()).observe(conversation, { childList: true });
+new MutationObserver(() => { scheduleConvRail(); requestScrollSync(); }).observe(conversation, { childList: true });
 // 视口尺寸变了要重算间距上限(窄窗 / 拖侧栏 / 开 inspector 都会改会话高度)。
-new ResizeObserver(() => scheduleConvRail(true)).observe(conversation);
+new ResizeObserver(() => { scheduleConvRail(true); requestScrollSync(); }).observe(conversation);
 let userScrolled = false;
 // 放在 userScrolled 声明之后：回调内部会读它（贴底跟随判断），
 // 在声明之前注册会踩 TDZ（ESM 模块求值期直接抛 ReferenceError）。
@@ -3594,6 +3635,7 @@ function openMessageMenu(message: HTMLElement, anchor: HTMLElement): void {
 /** 回滚:截断这段对话(含这条用户消息),原文回填输入框,改完可再发一次。 */
 async function rollbackToMessage(message: HTMLElement): Promise<void> {
   const viewing = viewingTaskId();
+  if (isCompacting(viewing)) { showToast('info', t('composer.commandBusy')); return; }
   const userIndex = Number(message.dataset.userIndex ?? '');
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.cannotRollback')); return; }
   // 回滚会连这条用户消息一起抹掉 —— 先把原文捞出来,成功后回填输入框。
@@ -3677,6 +3719,7 @@ function startMessageEdit(message: HTMLElement): void {
  */
 async function submitEdited(message: HTMLElement, text: string): Promise<boolean> {
   const viewing = viewingTaskId();
+  if (isCompacting(viewing)) { showToast('info', t('composer.commandBusy')); return false; }
   const userIndex = Number(message.dataset.userIndex ?? '');
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.noUserMsg')); return false; }
   const task = state?.tasks.find((item) => item.id === viewing);
@@ -3718,6 +3761,7 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
  */
 async function regenerate(): Promise<void> {
   const viewing = viewingTaskId();
+  if (isCompacting(viewing)) { showToast('info', t('composer.commandBusy')); return; }
   if (isRunning(viewing)) { showToast('warn', t('toast.taskRunning')); return; }
   const task = selectedTask();
   if (!task?.sessionId) { showToast('warn', t('toast.noSession')); return; }
@@ -3773,7 +3817,7 @@ async function regenerate(): Promise<void> {
   setRunning(true);
   armRunWatchdog(task.id);
   window.mocodeWork.send({ type: 'user_message', id: task.id });
-  window.mocodeWork.send({ type: 'run', id: task.id, prompt: userText, sessionId: task.sessionId, attachments: regenerationAttachments });
+  sendTaskRun(task, userText, regenerationAttachments);
   showToast('info', t('toast.regenerated'));
 }
 
@@ -3824,7 +3868,7 @@ function ensureCheatsheet(): HTMLElement {
     [`${MOD}+K`, t('cheatsheet.search')],
     [`${MOD}+⇧+N`, t('nav.newTask')],
     [`${MOD}+/`, t('cheatsheet.switchModel')],
-    [`${MOD}+⏎`, t('cheatsheet.send')],
+    ['Enter', t('cheatsheet.send')],
     ['⇧+⏎', t('cheatsheet.newline')],
     [`${MOD}+.`, t('cheatsheet.stop')],
     [`${MOD}+F`, t('cheatsheet.searchConv')],
@@ -3945,6 +3989,7 @@ setupDragDrop();
 
 /* ── Conversation search (Ctrl/Cmd+F) ─────────────────── */
 let searchOverlay: HTMLElement | null = null;
+let convSearchReturnFocus: HTMLElement | null = null;
 function ensureSearchOverlay(): HTMLElement {
   if (searchOverlay) return searchOverlay;
   const overlay = document.createElement('div');
@@ -3967,18 +4012,14 @@ function openConvSearch(): void {
   let hits: HTMLElement[] = [];
   let cursor = 0;
 
+  if (!overlay.classList.contains('hidden')) { input.focus(); input.select(); return; }
+  convSearchReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   overlay.classList.remove('hidden');
   input.focus();
   input.select();
 
-  function clearHits(): void {
-    conversation.querySelectorAll<HTMLElement>('.conv-search-hit').forEach((el) => {
-      el.replaceWith(document.createTextNode(el.textContent ?? ''));
-    });
-    conversation.querySelectorAll<HTMLElement>('.conv-search-current').forEach((el) => el.classList.remove('conv-search-current'));
-  }
   function runSearch(): void {
-    clearHits(); hits = []; cursor = 0;
+    clearConvSearchHighlights(); hits = []; cursor = 0;
     const needle = input.value.trim();
     if (!needle) { status.textContent = ''; return; }
     const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
@@ -4022,20 +4063,30 @@ function openConvSearch(): void {
 
   input.oninput = runSearch;
   input.onkeydown = (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Enter') { event.preventDefault(); goTo(cursor + (event.shiftKey ? -1 : 1)); }
     if (event.key === 'Escape') { event.preventDefault(); closeConvSearch(); }
   };
-  overlay.querySelector('[data-prev]')!.addEventListener('click', () => goTo(cursor - 1));
-  overlay.querySelector('[data-next]')!.addEventListener('click', () => goTo(cursor + 1));
-  overlay.querySelector('[data-close]')!.addEventListener('click', closeConvSearch);
+  overlay.querySelector<HTMLButtonElement>('[data-prev]')!.onclick = () => goTo(cursor - 1);
+  overlay.querySelector<HTMLButtonElement>('[data-next]')!.onclick = () => goTo(cursor + 1);
+  overlay.querySelector<HTMLButtonElement>('[data-close]')!.onclick = closeConvSearch;
 }
-function closeConvSearch(): void {
-  if (!searchOverlay) return;
-  searchOverlay.classList.add('hidden');
-  searchOverlay.querySelectorAll<HTMLElement>('.conv-search-hit').forEach((el) => {
+function clearConvSearchHighlights(): void {
+  const parents = new Set<Node>();
+  conversation.querySelectorAll<HTMLElement>('.conv-search-hit').forEach((el) => {
+    if (el.parentNode) parents.add(el.parentNode);
     el.replaceWith(document.createTextNode(el.textContent ?? ''));
   });
-  searchOverlay.querySelectorAll<HTMLElement>('.conv-search-current').forEach((el) => el.classList.remove('conv-search-current'));
+  for (const parent of parents) parent.normalize();
+}
+function closeConvSearch(): void {
+  if (!searchOverlay || searchOverlay.classList.contains('hidden')) return;
+  searchOverlay.classList.add('hidden');
+  searchOverlay.querySelector('input')!.value = '';
+  searchOverlay.querySelector('.conv-search-status')!.textContent = '';
+  clearConvSearchHighlights();
+  convSearchReturnFocus?.focus({ preventScroll: true });
+  convSearchReturnFocus = null;
 }
 
 // 只剥「帮我」这类不会构成实词的引导语；「请」不动（请求体…会被切坏）。
@@ -4089,67 +4140,97 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
   // 新一轮：本轮消耗归零，会话累计开始叠加本轮（见 sessionDisplayTotals）。
   stream.turnUsage = null;
   stream.sessionAddsTurn = true;
-  refreshTokenUsage();
+  const viewing = viewingTaskId() === task.id;
+  if (viewing) refreshTokenUsage();
   stream.items.push({ kind: 'user', text: prompt, attachments: batch });
   stream.running = true;
   stream.startedAt = Date.now();
-  addMessage('user', prompt, batch);
-  setRunning(true);
-  // 助手消息就地建好:思考阶段就能看到头像与 "MoCode",状态行也稳定落在这条消息下面。
-  startAssistantTurn();
+  if (viewing) {
+    addMessage('user', prompt, batch);
+    setRunning(true);
+    // 思考阶段也有稳定的助手消息与状态行锚点。
+    startAssistantTurn();
+  }
   // 立刻上状态:此刻到首个 token 之间可能好几秒(工具组路由 + 首次 LLM 调用),
   // 状态行是这段时间里界面唯一的"收到了、在干活"证据。
-  applyStatus(stream, true, busyStatus('starting', 'status.starting'));
+  applyStatus(stream, viewing, busyStatus('starting', 'status.starting'));
   // 同时挂看门狗:好几秒可以，一直没有动静不行（见 armRunWatchdog）。
   armRunWatchdog(task.id);
-  window.mocodeWork.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
+  sendTaskRun(task, prompt, batch);
+}
+
+function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
+  window.mocodeWork.send({
+    type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
+    ...composerPreferencesFor(task.id),
+  });
 }
 
 async function submit(): Promise<void> {
-  const prompt = promptInput.value.trim();
-  // 附件先取快照：下面首次使用时可能新建任务，而建任务会改选中态 → 输入区被同步成
-  // 新任务的空草稿（见 syncComposerTo），那时再读 attachments 就只剩空数组了。
-  const batch = attachments;
+  if (submittingPrompt) return;
+  const rawPrompt = promptInput.value;
+  const prompt = rawPrompt.trim();
+  const command = parseComposerCommand(prompt);
+  if (command) { executeComposerCommand(command); return; }
+  if (isCompacting(viewingTaskId())) { showToast('info', t('composer.commandBusy')); return; }
+  const batch = [...attachments];
   if (!prompt && !batch.length) return;
-  // 目标任务是当前查看的那个；没有就新建（第一次使用）。
+  const submittedDraftId = composerTaskId;
   let task = selectedTask();
-  if (!task) {
-    // 这段内容马上要发出去：先清空输入区，避免建任务引发的切换把它存成「未归属草稿」。
-    promptInput.value = ''; attachments = []; renderAttachments();
-    const created = await window.mocodeWork.createTask('', undefined);
-    updateState(created.state);
-    task = created.task;
+  submittingPrompt = true;
+  setRunning(isRunning(task?.id));
+  try {
+    if (!task) {
+      const preferences = composerPreferences.get('');
+      const created = await window.mocodeWork.createTask('', undefined);
+      task = created.task;
+      if (preferences) {
+        composerPreferences.set(task.id, preferences);
+        composerPreferences.delete('');
+      }
+      updateState(created.state);
+      renderComposerPreferences();
+    }
+    if (!task.title.trim() && !task.sessionId) {
+      const next = await window.mocodeWork.renameTask(task.id, prompt ? summarizePrompt(prompt) : batch[0]?.name ?? t('composer.fileFallback'));
+      if (next) updateState(next);
+    }
+    // 只消费本次提交的快照。异步建任务或命名时新写的文字继续留在相应草稿里。
+    const submittedDraft = composerTaskId === submittedDraftId ? { text: promptInput.value, attachments } : drafts.get(submittedDraftId);
+    if (submittedDraft?.text === rawPrompt && submittedDraft.attachments.length === batch.length
+      && submittedDraft.attachments.every((attachment, i) => attachment === batch[i])) {
+      clearComposerFor(submittedDraftId);
+    }
+    window.mocodeWork.send({ type: 'user_message', id: task.id });
+    if (isRunning(task.id)) {
+      const stream = streamFor(task.id);
+      stream.items.push({ kind: 'user', text: prompt, attachments: batch });
+      if (viewingTaskId() === task.id) {
+        finalizeTurn(activeAssistant);
+        activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+        addMessage('user', prompt, batch);
+        startAssistantTurn();
+      }
+      window.mocodeWork.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
+      return;
+    }
+    startRun(task, prompt, batch);
+  } catch (cause) {
+    showToast('error', humanizeError(cause instanceof Error ? cause.message : String(cause)) ?? t('err.agentCommsFailed'));
+  } finally {
+    submittingPrompt = false;
+    setRunning(isRunning(viewingTaskId()));
   }
-  // 标题自动摘要：新建后还没命名的任务，用这一条指令就地命名（用户手动改过就不动）。
-  if (!task.title.trim() && !task.sessionId) {
-    const next = await window.mocodeWork.renameTask(task.id, prompt ? summarizePrompt(prompt) : batch[0]?.name ?? t('composer.fileFallback'));
-    if (next) updateState(next);
-  }
-  // 用户实际提交消息时立即置顶。
-  window.mocodeWork.send({ type: 'user_message', id: task.id });
-  // 刚建的任务 stream 里不会有 running；这里用 isRunning 而不是 selectedTask().status，
-  // 因为后者是主进程异步刷新的，落后于「刚点发送」的瞬间。
-  if (isRunning(task.id)) {
-    const stream = streamFor(task.id);
-    stream.items.push({ kind: 'user', text: prompt, attachments: batch });
-    finalizeTurn(activeAssistant);
-    activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-    addMessage('user', prompt, batch);
-    startAssistantTurn();
-    window.mocodeWork.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
-    clearComposerFor(task.id);
-    return;
-  }
-  // 先收输入区再 startRun：setRunning 按「框里还有没有内容」决定按钮是发送还是停止。
-  clearComposerFor(task.id);
-  startRun(task, prompt, batch);
 }
 
 function endTaskRun(taskId: string): void {
   clearRunWatchdog(taskId);
   const stream = streams.get(taskId);
   if (stream) stream.running = false;
-  if (viewingTaskId() === taskId) setRunning(false);
+  if (viewingTaskId() === taskId) {
+    setRunning(false);
+    slashPicker.refresh();
+  }
 
 }
 
@@ -4182,8 +4263,13 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     const viewing = viewingTaskId() === taskId;
     if (!stream.running) {
       // 不是这一轮的事（例如手动压缩失败）：只提示，别把会话状态改成「运行失败」。
+      stream.manualCompacting = false;
       showToast('error', message, 5000);
-      if (viewing && stream.status?.tone === 'busy') applyStatus(stream, viewing, statusFromTask(selectedTask()));
+      if (stream.status?.tone === 'busy') applyStatus(stream, viewing, statusFromTask(state?.tasks.find((task) => task.id === taskId)));
+      if (viewing) {
+        setRunning(false);
+        slashPicker.refresh();
+      }
       return;
     }
     stream.items.push({ kind: 'error', message });
@@ -4209,14 +4295,10 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
   const viewing = viewingTaskId() === taskId;
   switch (envelope.event) {
     case 'mode_changed': {
-      // host 确认模式已切（并已重写 history[0] 的系统提示）。这里只镜像状态：
-      // 模式的事实源在 host，界面不做乐观更新，避免「按钮翻过去了但 host 没认」。
-      applyPlanToggle(String(payload.mode ?? 'auto') === 'plan');
-      // ⚠ 不要在这里写状态行。mode_changed 只是一次模式回执，**没有启动任何 run**；
-      // 以前这里调 busyStatus(...) 会带上 since 时间戳并开 1 秒心跳，于是点一下「计划」
-      // 按钮就永远停在「思考中 · Ns」—— 而能收掉 busy 的只有 run_completed/failed/aborted，
-      // 没跑 run 就永远收不掉。模式变化的反馈由按钮高亮 + 下面的 toast 承担。
-      if (viewing) showToast('info', t(planMode ? 'status.planOn' : 'status.planOff'), 3200);
+      const requestedMode = composerPreferencesFor(taskId).mode;
+      if (viewing && payload.mode === requestedMode) {
+        showToast('info', t(requestedMode === 'plan' ? 'status.planOn' : 'status.planOff'), 3200);
+      }
       break;
     }
     case 'run_started':
@@ -4433,7 +4515,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       stream.items.push({ kind: 'notice', notice });
       const usage = parseContextUsage(payload.contextUsage);
       if (usage) stream.contextUsage = usage;
-      applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
+      if (payload.manual !== true) applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
       if (viewing) {
         addNotice(notice);
         if (usage) updateContextUsage(usage);
@@ -4443,12 +4525,16 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       break;
     }
     case 'compact_done': {
-      // 手动「压缩」按钮的回执：留痕由上面的 context_compacted 负责（同一次压缩两条事件，
-      // 前者是会话流里的常驻系统行，这里只管百分比与状态），不再额外弹 toast。
+      stream.manualCompacting = false;
       stream.contextUsage = parseContextUsage(payload.contextUsage);
       // 压缩不改变任务本身的终态,收尾回落到任务记录对应的状态。
-      applyStatus(stream, viewing, statusFromTask(selectedTask()));
-      if (viewing) updateContextUsage(stream.contextUsage);
+      applyStatus(stream, viewing, statusFromTask(state?.tasks.find((task) => task.id === taskId)));
+      if (viewing) {
+        setRunning(false);
+        slashPicker.refresh();
+        updateContextUsage(stream.contextUsage);
+        if (payload.changed === false) showToast('info', t('composer.compactUnchanged'), 2600);
+      }
       break;
     }
     case 'host_log':
@@ -4465,6 +4551,15 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       break;
     }
     case 'host_exit': {
+      if (stream.manualCompacting) {
+        stream.manualCompacting = false;
+        applyStatus(stream, viewing, IDLE_STATUS);
+        if (viewing) {
+          setRunning(false);
+          slashPicker.refresh();
+          showToast('error', t('status.hostExit', { code: String(payload.code ?? '?') }));
+        }
+      }
       if (!stream.running) break;
       const code = typeof payload.code === 'number' ? payload.code : null;
       const message = t('status.hostExit', { code: code ?? '?' });
@@ -4533,6 +4628,7 @@ function handleRuntimeReady(payload: Record<string, unknown>): void {
  * 切换查看的任务：桌面事件流用于重放正文和工具，模型历史用于兼容没有完整桌面记录的任务。
  */
 function switchToTask(taskId: string, history?: HistoryItem[], recovery?: RecoverySnapshot | null): void {
+  closeConvSearch();
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
@@ -4599,13 +4695,14 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   }
   syncPlanPanel(taskId);
   syncAttention();
-  renderStatus(stream?.status ?? statusFromTask(selectedTask()), { replay: true });
+  renderStatus(stream?.status ?? cached?.status ?? statusFromTask(selectedTask()), { replay: true });
   smartScrollToBottom(true);
   // 输入框跟着会话走：切过来只显示这个会话自己的草稿（文本 + 待发送附件），
   // 别把上一个会话敲了一半的话带过来（切回去时它也还在）。
   syncComposerTo(taskId);
   // 系统提示行（.thread-notice）也算会话内容：只有压缩记录时不该显示空态。
   emptyState.classList.toggle('hidden', conversation.querySelector('.message') != null || conversation.querySelector('.thread-notice') != null);
+  setRunning(isRunning(taskId));
   promptInput.focus();
 }
 
@@ -5158,7 +5255,6 @@ async function startNewTask(projectId?: string): Promise<void> {
   // 选中态一变，上一个任务的输入内容就被存进它自己的草稿、框里换成新任务的那一份。
   updateState(created.state);
   clearWorkspace();
-  updateContextUsage(null);
   promptInput.focus();
 }
 
@@ -5210,34 +5306,158 @@ $('#task-name-input')?.addEventListener('keydown', (event) => {
 $('#add-attachment').addEventListener('click', async () => {
   addAttachmentResults(await window.mocodeWork.pickAttachment());
 });
-$('#compact-button').addEventListener('click', () => {
-  const viewing = viewingTaskId();
-  if (!viewing) return;
-  window.mocodeWork.send({ type: 'compact', id: viewing });
-});
-/**
- * 计划模式开关（对齐终端的 /plan、/auto 与 Shift+Tab）。
- *
- * 为什么必须有：work-app 之前完全没有 plan 模式——host 硬编码 initialMode:'auto'，
- * 于是「只读探查 + 先给方案」这条路在桌面端不存在，模型一上手就改文件。
- *
- * 模式是 host 侧进程级状态，但**必须带 id 否则 host 报错**（要求 requestId 才能回 mode_changed）。
- * 切任务不改模式（与终端一致：模式属于当前会话上下文，不属于界面）。
- */
-$('#plan-toggle')?.addEventListener('click', () => {
-  const viewing = viewingTaskId();
-  if (!viewing) { showToast('info', t('status.planNeedsTask'), 2400); return; }
-  window.mocodeWork.send({ type: 'set_mode', id: viewing, mode: planMode ? 'auto' : 'plan' });
-});
-/** 计划模式开关的视觉与 aria（单一入口，避免两处各改一半）。 */
-function applyPlanToggle(next: boolean): void {
-  planMode = next;
-  const button = $('#plan-toggle');
-  if (!button) return;
-  button.classList.toggle('active', next);
-  button.setAttribute('aria-pressed', next ? 'true' : 'false');
-  button.title = t('composer.planToggleTitle');
+
+function composerPreferencesFor(taskId = viewingTaskId()): ComposerPreferences {
+  return composerPreferences.get(taskId ?? '') ?? defaultComposerPreferences;
 }
+
+function renderComposerPreferences(): void {
+  const { mode, autoApprove } = composerPreferencesFor();
+  composerPlan.classList.toggle('hidden', mode !== 'plan');
+  const label = t(autoApprove ? 'composer.permissionAuto' : 'composer.permissionDefault');
+  permissionLabel.textContent = label;
+  permissionButton.title = t(autoApprove ? 'composer.permissionAutoDetail' : 'composer.permissionDefaultDetail');
+  permissionButton.setAttribute('aria-label', t('composer.permissions') + ' · ' + label);
+  permissionButton.classList.toggle('is-auto', autoApprove);
+  for (const item of permissionItems) {
+    item.setAttribute('aria-checked', String((item.dataset.autoApprove === 'true') === autoApprove));
+  }
+}
+
+function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
+  composerPreferences.set(viewingTaskId() ?? '', { ...composerPreferencesFor(), ...update });
+  renderComposerPreferences();
+}
+
+function composerCommandUnavailable(name: ComposerCommand['name']): LocaleKey | undefined {
+  const task = selectedTask();
+  if (submittingPrompt || isCompacting(task?.id)) return 'composer.commandBusy';
+  if (name === 'compact') {
+    if (isRunning(task?.id)) return 'composer.commandBusy';
+    if (!task?.sessionId) return 'composer.compactNeedsSession';
+  }
+  return undefined;
+}
+
+function executeComposerCommand(command: ComposerCommand): void {
+  const reason = composerCommandUnavailable(command.name);
+  if (reason) { showToast('info', t(reason), 2600); return; }
+  slashPicker.hide();
+  promptInput.value = '';
+  resizePrompt();
+  promptInput.focus({ preventScroll: true });
+  if (command.name !== 'compact') {
+    updateComposerPreferences({ mode: command.name });
+    const taskId = viewingTaskId();
+    if (taskId && isRunning(taskId)) window.mocodeWork.send({ type: 'set_mode', id: taskId, mode: command.name });
+    else showToast('info', t(command.name === 'plan' ? 'status.planOn' : 'status.planOff'), 3200);
+    return;
+  }
+  const task = selectedTask()!;
+  const stream = streamFor(task.id);
+  stream.manualCompacting = true;
+  setRunning(false);
+  applyStatus(stream, true, busyStatus('compacting', 'status.compacting'));
+  window.mocodeWork.send({ type: 'compact', id: task.id, sessionId: task.sessionId, focus: command.focus });
+}
+
+/** 输入区弹层跟着卡片定位，空态上方空间不足时向下展开。 */
+function positionComposerPopover(panel: HTMLElement, anchor = composerCard, align: 'start' | 'end' = 'start'): void {
+  if (panel.classList.contains('hidden')) return;
+  const area = composerArea.getBoundingClientRect();
+  const workspace = composerArea.parentElement!.getBoundingClientRect();
+  const card = composerCard.getBoundingClientRect();
+  const trigger = anchor.getBoundingClientRect();
+  const gap = 8;
+  const above = card.top - workspace.top - gap * 2;
+  const empty = !emptyState.classList.contains('hidden');
+  const lowerEdge = empty ? area.bottom : card.bottom;
+  const below = workspace.bottom - lowerEdge - gap * 2;
+  const heightLimit = panel === permissionMenu ? 320 : 420;
+  panel.style.maxHeight = '';
+  const idealHeight = Math.min(heightLimit, panel.offsetHeight);
+  const opensUp = empty ? below < idealHeight && above >= below : above >= idealHeight || above >= below;
+  const x = align === 'end' ? trigger.right - panel.offsetWidth : trigger.left;
+  panel.style.left = Math.round(Math.max(area.left + gap, Math.min(x, area.right - panel.offsetWidth - gap)) - area.left) + 'px';
+  panel.style.maxHeight = Math.max(0, Math.min(heightLimit, opensUp ? above : below)) + 'px';
+  panel.style.bottom = opensUp ? area.bottom - card.top + gap + 'px' : '';
+  panel.style.top = opensUp ? '' : lowerEdge - area.top + gap + 'px';
+}
+
+function positionComposerPopovers(): void {
+  positionComposerPopover(slashPanel);
+  positionComposerPopover(permissionMenu, permissionButton);
+  positionComposerPopover(contextUsagePopover, contextUsageEl, 'end');
+}
+
+async function loadComposerCatalog(signal: AbortSignal): Promise<HostComposerCatalog> {
+  const taskId = viewingTaskId();
+  const projectId = selectedProject()?.id;
+  const envelope = await requestPanelCommand({ type: 'composer_catalog', taskId, projectId }, { signal });
+  const names = (value: unknown): string[] => Array.isArray(value)
+    ? [...new Set(value.filter((name): name is string => typeof name === 'string' && Boolean(name.trim())))].sort((a, b) => a.localeCompare(b))
+    : [];
+  return { skills: names(envelope.payload?.skills), mcpTools: names(envelope.payload?.mcpTools).filter((name) => name.startsWith('mcp__')) };
+}
+
+const slashPicker = bindSlashPicker({
+  input: promptInput,
+  picker: slashPanel,
+  loadCatalog: loadComposerCatalog,
+  unavailable: composerCommandUnavailable,
+  execute: executeComposerCommand,
+  onEdit: resizePrompt,
+  position: () => positionComposerPopover(slashPanel),
+});
+
+function hidePermissionMenu(): void {
+  permissionMenu.classList.add('hidden');
+  permissionButton.setAttribute('aria-expanded', 'false');
+}
+
+function showPermissionMenu(): void {
+  hideModelPicker();
+  hideWorkspacePicker();
+  hideContextUsageDetails();
+  permissionMenu.classList.remove('hidden');
+  permissionButton.setAttribute('aria-expanded', 'true');
+  positionComposerPopover(permissionMenu, permissionButton);
+  permissionItems.find((item) => item.getAttribute('aria-checked') === 'true')?.focus();
+}
+permissionButton.addEventListener('click', () => {
+  if (permissionMenu.classList.contains('hidden')) showPermissionMenu();
+  else hidePermissionMenu();
+});
+permissionButton.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  showPermissionMenu();
+});
+permissionMenu.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  const here = permissionItems.indexOf(document.activeElement as HTMLButtonElement);
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  permissionItems[(here + step + permissionItems.length) % permissionItems.length]?.focus();
+});
+permissionMenu.addEventListener('focusout', (event) => {
+  if (event.relatedTarget !== permissionButton && !permissionMenu.contains(event.relatedTarget as Node | null)) hidePermissionMenu();
+});
+for (const item of permissionItems) {
+  item.tabIndex = -1;
+  item.addEventListener('click', () => {
+    updateComposerPreferences({ autoApprove: item.dataset.autoApprove === 'true' });
+    hidePermissionMenu();
+    permissionButton.focus();
+  });
+}
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target as Node;
+  if (!permissionMenu.contains(target) && !permissionButton.contains(target)) hidePermissionMenu();
+  if (!contextUsagePopover.contains(target) && !contextUsageEl.contains(target)) hideContextUsageDetails();
+});
+renderComposerPreferences();
+
 /** 右上角工具箱：菜单只负责选工具，文件与源代码管理仍复用同一个右侧 inspector。 */
 const toolsMenu = $('#tools-menu');
 const toolsButton = $('#show-tools');
@@ -8093,6 +8313,9 @@ function positionModelPicker(): void {
 
 function showModelPicker(): void {
   hideModelHover();
+  slashPicker.hide();
+  hidePermissionMenu();
+  hideContextUsageDetails();
   const el = ensureModelPicker();
   el.classList.remove('hidden');
   positionModelPicker();
@@ -8162,19 +8385,29 @@ window.mocodeWork.onVoiceProgress((progress) => {
  *   - 空闲 → 点击 = 发送。
  * 以前两条路径都落到 submit()，导致「想接着说一句」直接掐掉正在跑的活。
  */
+sendButton.addEventListener('mousedown', (event) => {
+  if (!slashPanel.classList.contains('hidden')) event.preventDefault();
+});
 sendButton.addEventListener('click', () => {
+  if (slashPicker.executeSelected()) return;
   const viewing = viewingTaskId();
   if (isRunning(viewing) && !promptInput.value.trim() && !attachments.length) { window.mocodeWork.send({ type: 'cancel', id: viewing }); return; }
+  promptInput.focus({ preventScroll: true });
   void submit();
 });
 promptInput.addEventListener('input', resizePrompt);
-promptInput.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); } });
+promptInput.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229 || slashPicker.handleKeyDown(event)) return;
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
+});
 window.addEventListener('resize', () => {
   hideModelHover();
   if (modelPickerEl && !modelPickerEl.classList.contains('hidden')) positionModelPicker();
+  positionComposerPopovers();
   positionToolsMenu();
 });
 window.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const cmd = event.ctrlKey || event.metaKey;
   // ? 打开 cheatsheet(Shift + / 在大多数键盘上是 ?)
   // 注意判空:cheatsheetEl 首次按下时还是 null,写成 `cheatsheetEl?.classList.contains('hidden')`
@@ -8186,6 +8419,8 @@ window.addEventListener('keydown', (event) => {
     //   → 全部跳过 → 落到最后一行,连当时开着的 search-panel 也关不掉(实测踩过)。
     if (cheatsheetEl && !cheatsheetEl.classList.contains('hidden')) { hideCheatsheet(); return; }
     if (searchOverlay && !searchOverlay.classList.contains('hidden')) { closeConvSearch(); return; }
+    if (!permissionMenu.classList.contains('hidden')) { hidePermissionMenu(); permissionButton.focus(); return; }
+    if (!contextUsagePopover.classList.contains('hidden')) { hideContextUsageDetails(); contextUsageEl.focus(); return; }
     if (modelPickerEl && !modelPickerEl.classList.contains('hidden')) { hideModelPicker(); return; }
     const toolsMenu = $('#tools-menu');
     if (toolsMenu && !toolsMenu.classList.contains('hidden')) { toolsMenu.classList.add('hidden'); $('#show-tools').setAttribute('aria-expanded', 'false'); return; }

@@ -1136,7 +1136,7 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   if (event === 'status' || event === 'run_started' || event === 'run_aborted' || event === 'run_completed' || event === 'run_failed') {
     notifiedWaitingTasks.delete(task.id);
   }
-  if (event === 'status') task.status = 'running';
+  if (event === 'status' && !(payload.value === 'compacting' && payload.manual === true)) task.status = 'running';
   if (event === 'run_aborted') task.status = 'cancelled';
   if (event === 'run_failed') { task.status = 'failed'; task.lastError = String(payload.message ?? RUN_FAILED_MARKER); }
   if (event === 'run_completed') {
@@ -1205,9 +1205,12 @@ class LocalAgent {
   private pendingRestart = false;
   /** 本实例是否有一轮在跑（run 已发出、还没收到终态事件）。推迟的重启必须等它结束。 */
   private runActive = false;
+  private compacting = false;
+  private supportsComposerOptions = false;
+  private supportsComposerCatalog = false;
   private static MAX_CRASH_STREAK = 3;
 
-  constructor(taskId: string) {
+  constructor(taskId: string, private quietStartup = false) {
     this.taskId = taskId;
     this.client.onEvent((envelope) => this.receive(envelope));
     this.client.onDiagnostic((message) =>
@@ -1217,6 +1220,7 @@ class LocalAgent {
       // 进程都没了就不存在「还在跑的一轮」：不清这一位，被推迟的配置重启会永远等不到下一次
       // run 前那次换代（applyPendingRestart 依赖它）。
       this.runActive = false;
+      this.compacting = false;
       // host 一旦退出，未回执的面板请求已随进程终止，不能留在路由表里。
       for (const [id, pending] of pendingCommitMessages) {
         if (pending.agent === this) pendingCommitMessages.delete(id);
@@ -1253,6 +1257,8 @@ class LocalAgent {
   /** 启动 host。返回是否真的起来了 —— 调用方据此决定要不要报错，绝不允许「没起来还往下走」。 */
   async start(project: Project): Promise<boolean> {
     if (this.stopped) return false;
+    this.supportsComposerOptions = false;
+    this.supportsComposerCatalog = false;
     this.currentProject = project;
     const { loaded, missing } = loadMocodeConfig(project.root);
     // host_log 的 message 是**给人看**的（已按当前语言本地化），渲染层要据此决定弹不弹 toast。
@@ -1345,10 +1351,11 @@ class LocalAgent {
     // stop() 之后实例已报废:任何未送达的指令本来就不再需要送达(调用方正在拆这个任务),
     // 直接静默返回 —— 否则 client 换代会让在飞的 send 抛「was replaced」,炸出一条假故障 toast。
     if (this.stopped) return false;
+    if (value.type === 'commit_message') this.quietStartup = false;
     // 配置变更后的第一次开跑:先换代 host，让新模型/新开关对这一轮就生效。
     // 推迟到此刻而不是切模型当下，正是为了不打断上一个还在跑的轮次。
     // runActive 仍为真 = 本条 run 只是接进当前轮的消息队列，不能在这里换代（会杀掉那一轮）。
-    if ((value.type === 'run' || value.type === 'compact') && !this.runActive) this.applyPendingRestart();
+    if ((value.type === 'run' || value.type === 'compact' || value.type === 'composer_catalog') && !this.isBusy) this.applyPendingRestart();
     // 先等正在进行的 restart 收尾:client.stop() 只发了 kill,子进程尚未退出时
     // isRunning 仍为 true,若直接发会落到正在死掉的旧进程上(切换模型后最易踩)。
     if (this.restarting) await this.restarting;
@@ -1386,6 +1393,16 @@ class LocalAgent {
       this.fail(tMain('main.host.couldNotStart'));
       return false;
     }
+    if (value.type === 'composer_catalog' && !this.supportsComposerCatalog) return false;
+    // 旧 host 会忽略新增字段。只有明确支持时，才能在恢复后的会话执行计划或压缩。
+    if (!this.supportsComposerOptions && (
+      (value.type === 'run' && (value.mode === 'plan' || value.autoApprove))
+      || (value.type === 'compact' && value.sessionId)
+    )) {
+      this.fail(tMain('main.host.composerOptionsUnsupported'));
+      return false;
+    }
+    if (value.type === 'compact') this.compacting = true;
     try {
       await this.client.send(value);
       this.crashStreak = 0;
@@ -1483,10 +1500,15 @@ class LocalAgent {
 
   /** 本实例是否有一轮在跑（切模型等配置变更要据此推迟重启）。 */
   get isBusy(): boolean {
-    return this.runActive;
+    return this.runActive || this.compacting;
   }
 
   private receive(envelope: HostEnvelope): void {
+    if (envelope.event === 'runtime_ready') {
+      this.supportsComposerOptions = envelope.payload?.supportsComposerOptions === true;
+      this.supportsComposerCatalog = envelope.payload?.supportsComposerCatalog === true;
+    }
+    if (envelope.event === 'compact_done') this.compacting = false;
     if (envelope.requestId && (envelope.type === 'error' || envelope.event === 'commit_message_report')) {
       pendingCommitMessages.delete(envelope.requestId);
     }
@@ -1513,10 +1535,15 @@ class LocalAgent {
     if (envelope.type === 'error' && (envelope.requestId === undefined || envelope.requestId === this.taskId)) {
       // 这一轮压根没发出去 / host 报错：同样不再算「在跑」，否则切模型的推迟重启会永远等下去。
       this.runActive = false;
+      this.compacting = false;
     }
     if (this.taskId.startsWith('workspace:')) {
       // 辅助 host 只给面板回执，不存在可失败的任务或恢复日志。
-      if (envelope.type === 'error' && envelope.requestId?.startsWith('panel-')) this.errorSeq += 1;
+      if (envelope.type === 'error') {
+        this.errorSeq += 1;
+        if (!envelope.requestId) return;
+      }
+      if (this.quietStartup && !envelope.requestId) return;
       pushRenderer('work:agent-event', envelope);
       return;
     }
@@ -1749,7 +1776,7 @@ async function currentTaskWorkspace(task: TaskRecord): Promise<Record<string, un
  * 早先只靠 create-task 建实例，于是「重启后打开旧任务 → 直接发指令」会查不到实例，
  * 指令被静默丢掉 —— 界面就一直停在「正在启动 agent」。
  */
-function ensureAgent(task: TaskRecord): LocalAgent {
+function ensureAgent(task: TaskRecord, quietStartup = false): LocalAgent {
   const workspace = workspaceForTask(task);
   const existing = agents.get(task.id);
   // 被 stop() 报废的实例(回滚 / 删任务 / 退出)直接丢弃 —— stopped 是单向闸门,
@@ -1762,7 +1789,7 @@ function ensureAgent(task: TaskRecord): LocalAgent {
     if (!current.projectId && workspace) void current.start(workspace);
     return current;
   }
-  const agent = new LocalAgent(task.id);
+  const agent = new LocalAgent(task.id, quietStartup);
   agents.set(task.id, agent);
   if (workspace) void agent.start(workspace);
   return agent;
@@ -1772,11 +1799,11 @@ function ensureAgent(task: TaskRecord): LocalAgent {
  * 没有任务时，源代码管理仍可使用当前空间。辅助 host 以工作空间为键，
  * 只处理独立面板请求，没有用户任务记录，也不会创建或写入任何会话。
  */
-function ensureProjectAgent(project: Project): LocalAgent {
+function ensureProjectAgent(project: Project, quietStartup = false): LocalAgent {
   const key = `workspace:${project.id}`;
   const existing = agents.get(key);
   if (existing && !existing.isStopped) return existing;
-  return ensureAgent({ id: key, projectId: project.id, title: '', status: 'queued', createdAt: '', updatedAt: '', changedFiles: [] });
+  return ensureAgent({ id: key, projectId: project.id, title: '', status: 'queued', createdAt: '', updatedAt: '', changedFiles: [] }, quietStartup);
 }
 
 /** 取消仅命中已经登记的面板请求，绝不能把目标 id 当成任务 id 转发。 */
@@ -2808,6 +2835,15 @@ function installIpc(): void {
   ipcMain.handle('work:panel', async (_event, value: Record<string, unknown>) => {
     const id = typeof value.id === 'string' && value.id ? value.id : randomUUID();
     const type = typeof value.type === 'string' ? value.type : '';
+    if (type === 'composer_catalog') {
+      const taskId = typeof value.taskId === 'string' ? value.taskId : undefined;
+      const projectId = typeof value.projectId === 'string' ? value.projectId : state.selectedProjectId;
+      const task = taskById(taskId);
+      const project = taskId ? undefined : state.projects.find((item) => item.id === projectId);
+      const agent = task ? ensureAgent(task) : project ? ensureProjectAgent(project, true) : undefined;
+      const ok = await agent?.send({ type, id }) ?? false;
+      return { ok, id };
+    }
     const supported = ['sessions', 'changes', 'usage', 'context_usage', 'memory', 'settings', 'commit_message', 'cancel_commit_message'];
     if (!supported.includes(type)) return { ok: false, id, message: tMain('main.panel.unsupported') };
     if (type === 'cancel_commit_message') {

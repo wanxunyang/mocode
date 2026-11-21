@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -16,6 +17,8 @@ import {
 } from '../session/index.js';
 import { registerWorkspace, readWorkspaceRegistry } from '../workspace/registry.js';
 import { clearSkillActivation } from '../skills/activation.js';
+import { listSkills } from '../skills/index.js';
+import { composerReferenceRoute } from './composer-references.js';
 import { buildSystemMessage } from '../prompt/system-prompt.js';
 import {
   buildMemoryTailSnapshot,
@@ -27,7 +30,7 @@ import {
 } from '../memory/index.js';
 import { ToolPolicyController } from '../tools/policy.js';
 import { routeToolGroups } from '../tools/router.js';
-import type { ToolRouteGroupName } from '../config/profiles.js';
+import { getToolRouteGroupNames, type ToolRouteGroupName } from '../config/profiles.js';
 // 装配官方默认工具包:registry 不再顶层 import builtins(破模块循环),host 入口须显式装配。
 import '../tools/builtins/index.js';
 import type { InterventionRequest, InterventionResult } from '../ui/intervention.js';
@@ -83,7 +86,13 @@ interface ApprovalWaiter {
 
 let initialized: Promise<void> | null = null;
 let runtimeFacade: Runtime | null = null;
-let activeRun: { id: string; controller: AbortController; pending: Array<string | ContentPart[]> } | null = null;
+let activeRun: {
+  id: string;
+  controller: AbortController;
+  pending: Array<string | ContentPart[]>;
+  autoApprove: boolean;
+} | null = null;
+let manualCompacting = false;
 let closing = false;
 const hostClosedReason = new DOMException('Host input closed.', 'AbortError');
 const shutdownController = new AbortController();
@@ -127,6 +136,9 @@ async function initializeRuntime(): Promise<void> {
     await initializeAllMcp();
     if (closing) return;
     const createdRuntime = createRuntime({ sandboxRoot: process.cwd(), initialMode: 'auto' });
+    const checkPermission = createdRuntime.context.checkPermission;
+    createdRuntime.context.checkPermission = (tool, args, signal, options) =>
+      checkPermission(tool, args, signal, { ...options, autoApprove: activeRun?.autoApprove === true });
     runtimeFacade = createdRuntime;
     createdRuntime.context.toolRuntime.registerToolsExtension('mcp', getMcpTools());
     await createdRuntime.start();
@@ -180,6 +192,8 @@ async function initializeRuntime(): Promise<void> {
     emit('runtime_ready', {
       // 握手回执里必须带版本：客户端据此判断「我发的新命令它认不认」，而不是靠猜。
       protocolVersion: HOST_PROTOCOL_VERSION,
+      supportsComposerOptions: true,
+      supportsComposerCatalog: true,
       projectRoot: createdRuntime.context.sandboxRoot,
       provider: runtimeConfig.provider,
       promptCache: runtimeConfig.provider === 'anthropic' && runtimeConfig.anthropicPromptCache,
@@ -229,11 +243,16 @@ function setMode(command: Extract<HostCommand, { type: 'set_mode' }>): void {
       .catch(() => undefined);
     return;
   }
-  const previous = runtime().context.setAgentMode(command.mode);
+  const previous = applyAgentMode(command.mode);
+  emit('mode_changed', { mode: command.mode, previous }, command.id);
+}
+
+function applyAgentMode(mode: HostMode): HostMode {
+  const previous = runtime().context.setAgentMode(mode);
   if (sessionId) {
     history[0] = { role: 'system', content: currentSystemMessage() };
   }
-  emit('mode_changed', { mode: command.mode, previous }, command.id);
+  return previous;
 }
 
 function createSession(): void {
@@ -447,6 +466,7 @@ function inputForRun(command: Extract<HostCommand, { type: 'run' }>): string | C
 
 async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void> {
   if (closing) return;
+  if (manualCompacting) return error('正在压缩上下文，请稍后再发送。', command.id);
   if (activeRun) {
     if (activeRun.id !== command.id || activeRun.controller.signal.aborted)
       return error('The active run cannot accept this message.', command.id);
@@ -462,10 +482,11 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     if (closing) return;
     const resumed = prepareSession(command.sessionId);
     if (resumed === null) return error(`Session ${command.sessionId} could not be restored.`, command.id);
+    if (command.mode && command.mode !== runtime().context.getAgentMode()) applyAgentMode(command.mode);
     // 每个被接受的 stdio run 都是真实用户 turn；在路由与 Agent 执行前清除上一轮 skill deny。
     clearSkillActivation();
     const controller = new AbortController();
-    activeRun = { id: command.id, controller, pending: [] };
+    activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
     queryHistory.push(command.prompt);
     // 首个模型请求前也要有可恢复的用户轮。run-coordinator 的 cancellation checkpoint
     // 是内存快照、不会调用 onCheckpoint；这里追加 user 后再落盘，避免首轮崩溃只剩侧栏标题。
@@ -488,6 +509,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     // planMode 现读而不是硬编码：plan 模式下路由器要拿到 "PLAN" 语境（只挑探查类能力），
     // 工具面也要走 ToolPolicyController.snapshot(true) 的只读过滤（PLAN_DISABLED_TOOLS）。
     const planMode = isPlanMode();
+    const tools = runtime().context.toolRuntime.tools;
+    const toolNames = new Set(tools.map((tool) => tool.name));
+    const references = composerReferenceRoute(command.prompt, toolNames, planMode);
     const decision = await routeToolGroups({
       input: command.prompt,
       previousGroups,
@@ -495,14 +519,14 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       attachmentNames: command.attachments?.map((attachment) => attachment.name),
       signal: controller.signal,
       transport: runtime().context.modelTransport,
-      tools: runtime().context.toolRuntime.tools,
+      tools,
     });
     if (closing) throw hostClosedReason;
     toolPolicy = new ToolPolicyController({
-      groups: decision.groups,
-      reason: decision.reason,
+      groups: [...decision.groups, ...references.groups],
+      reason: [decision.reason, references.hint].filter(Boolean).join(' '),
       confidence: decision.confidence,
-      tools: runtime().context.toolRuntime.tools,
+      tools,
     });
     lastToolGroups = toolPolicy.groupNames;
     const initialToolRoute = {
@@ -530,7 +554,19 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       userInput,
       // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
       continueFromHistory: true,
-      drainUserMessages: () => activeRun?.pending.splice(0) ?? [],
+      drainUserMessages: () => {
+        const pending = activeRun?.pending.splice(0) ?? [];
+        for (const input of pending) {
+          const text =
+            typeof input === 'string'
+              ? input
+              : input.flatMap((part) => (part.type === 'text' && !part.attachment ? [part.text] : [])).join('\n');
+          const mentioned = composerReferenceRoute(text, toolNames, isPlanMode());
+          const missing = mentioned.groups.filter((group) => !toolPolicy?.groupNames.includes(group));
+          if (missing.length) toolPolicy?.expand(missing, mentioned.hint);
+        }
+        return pending;
+      },
       signal: controller.signal,
       hooks: hooksFor(command.id),
       contextState,
@@ -615,11 +651,15 @@ function contextUsageSnapshot() {
 async function compact(command: Extract<HostCommand, { type: 'compact' }>): Promise<void> {
   if (closing) return;
   if (activeRun) return error('有正在运行的任务，请先取消后再压缩。', command.id);
+  if (manualCompacting) return error('正在压缩上下文。', command.id);
+  manualCompacting = true;
   try {
     await initializeRuntime();
     if (closing) return;
-    if (!sessionId) createSession();
-    emit('status', { value: 'compacting' }, command.id);
+    if (prepareSession(command.sessionId) === null) {
+      return error(`Session ${command.sessionId} could not be restored.`, command.id);
+    }
+    emit('status', { value: 'compacting', manual: true }, command.id);
     emit('context_compacting', { manual: true, ...(command.focus ? { focus: command.focus } : {}) }, command.id);
     const activeRuntime = runtime();
     const log = await activeRuntime.compact(history, {
@@ -632,27 +672,30 @@ async function compact(command: Extract<HostCommand, { type: 'compact' }>): Prom
     // 旧实测锚点属于压缩前请求，不能跨摘要边界继续外推。
     contextState.promptAnchor = undefined;
     const usage = contextUsageSnapshot();
+    const changed = log.historyMutation !== 'none';
     // 与自动路径同一个事件形状：GUI 的会话流据此留一条「已压缩」系统行（切走再回来还在）。
     // compact_done 保留给旧客户端的 toast，两条事件在这里是有意的分工，不是重复。
-    emit(
-      'context_compacted',
-      {
-        manual: true,
-        summarized: log.compactDetail?.reason === 'summarize',
-        reason: log.compactDetail?.reason,
-        historyRebuilt: log.historyMutation === 'rebuild',
-        beforeTokens: log.compactDetail?.estimateBefore,
-        afterTokens: log.compactDetail?.estimateAfter,
-        usagePercent: usage.percent,
-        contextUsage: usage,
-        contextWindow: runtime().context.config.contextWindowTokens,
-      },
-      command.id,
-    );
+    if (changed)
+      emit(
+        'context_compacted',
+        {
+          manual: true,
+          summarized: log.compactDetail?.reason === 'summarize',
+          reason: log.compactDetail?.reason,
+          historyRebuilt: log.historyMutation === 'rebuild',
+          beforeTokens: log.compactDetail?.estimateBefore,
+          afterTokens: log.compactDetail?.estimateAfter,
+          usagePercent: usage.percent,
+          contextUsage: usage,
+          contextWindow: runtime().context.config.contextWindowTokens,
+        },
+        command.id,
+      );
     emit(
       'compact_done',
       {
         compacted: log.compactHistoryCalled,
+        changed,
         beforeTokens: log.compactDetail?.estimateBefore,
         afterTokens: log.compactDetail?.estimateAfter,
         usagePercent: usage.percent,
@@ -664,6 +707,8 @@ async function compact(command: Extract<HostCommand, { type: 'compact' }>): Prom
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     error(`压缩失败: ${message}`, command.id);
+  } finally {
+    manualCompacting = false;
   }
 }
 
@@ -1516,6 +1561,20 @@ async function handle(command: HostCommand): Promise<void> {
       return usageCommand(command);
     case 'context_usage':
       return contextUsageCommand(command);
+    case 'composer_catalog': {
+      await initializeRuntime();
+      if (closing) return;
+      const catalog: HostComposerCatalog = {
+        skills: listSkills().map((skill) => skill.name),
+        mcpTools: [
+          ...getToolRouteGroupNames(
+            'mcp',
+            runtime().context.toolRuntime.tools.map((tool) => tool.name),
+          ),
+        ],
+      };
+      return emit('composer_catalog', { ...catalog }, command.id);
+    }
     case 'memory':
       return memoryCommand(command);
     case 'settings':

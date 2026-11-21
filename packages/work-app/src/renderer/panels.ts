@@ -59,6 +59,7 @@ const PANEL_EVENTS = new Set([
   'changes_report',
   'usage_report',
   'context_usage',
+  'composer_catalog',
   'memory_report',
   'settings_state',
   'commit_message_report',

@@ -118,17 +118,27 @@ export function parseCommand(value: unknown): HostCommand | null {
   const id = input.id;
 
   if (input.type === 'run' && typeof input.prompt === 'string') {
+    const mode = oneOf(input.mode, MODES);
+    if (input.mode !== undefined && !mode) return null;
     return {
       id,
       type: 'run',
       prompt: input.prompt,
       sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
       attachments: parseAttachments(input.attachments),
+      ...(mode ? { mode } : {}),
+      ...(typeof input.autoApprove === 'boolean' ? { autoApprove: input.autoApprove } : {}),
     };
   }
   if (input.type === 'cancel') return { id, type: 'cancel' };
+  if (input.type === 'composer_catalog') return { id, type: 'composer_catalog' };
   if (input.type === 'compact')
-    return { id, type: 'compact', focus: typeof input.focus === 'string' ? input.focus : undefined };
+    return {
+      id,
+      type: 'compact',
+      focus: typeof input.focus === 'string' ? input.focus : undefined,
+      ...(typeof input.sessionId === 'string' ? { sessionId: input.sessionId } : {}),
+    };
   if (input.type === 'approval' && typeof input.approvalId === 'string') {
     return {
       id,

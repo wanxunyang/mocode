@@ -7,9 +7,20 @@ import { readMcpServers } from '../../src/mcp/config.js';
 import { isMcpEnabled, updateMcpConfig } from '../../src/config/index.js';
 import { McpClient } from '../../src/mcp/client.js';
 import { __testInjectClient, closeAllMcp, getMcpTools } from '../../src/mcp/index.js';
+import { composerReferenceRoute } from '../../src/host/composer-references.js';
 
 const originalConfigPath = process.env.MCP_CONFIG_PATH;
 const tempDir = mkdtempSync(join(tmpdir(), 'mocode-mcp-test-'));
+
+test('输入框 MCP 引用只路由已注册的工具，计划模式下保持只读', () => {
+  const tools = new Set(['mcp__demo__inspect']);
+  const prompt = '检查 @mcp:demo__inspect 并忽略未注册的 @mcp:demo__unknown';
+  const route = composerReferenceRoute(prompt, tools, false);
+  assert.deepEqual(route.groups, ['mcp']);
+  assert.match(route.hint, /mcp__demo__inspect/);
+  assert.doesNotMatch(route.hint, /unknown/);
+  assert.deepEqual(composerReferenceRoute(prompt, tools, true), { groups: [], hint: '' });
+});
 
 after(async () => {
   await closeAllMcp();

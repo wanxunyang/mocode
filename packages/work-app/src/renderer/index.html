@@ -36,9 +36,9 @@
           <button class="nav-item" id="nav-memory"><svg class="icon" data-icon="spark-bot"></svg><span data-i18n="nav.memory">记忆</span></button>
         </nav>
         <section class="sidebar-section tasks-section"><div id="task-list" class="task-list"><p class="empty-tasks" data-i18n="sidebar.emptyTasks">无任务</p></div></section>
-        <button class="sidebar-footer" id="settings-button" data-i18n-title="settings.title" aria-haspopup="dialog" aria-expanded="false">
-          <span class="avatar"><img class="avatar-logo" src="../assets/icon.png" alt="MoCode" /></span>
-          <span class="footer-brand">MoCode</span>
+        <button class="sidebar-footer" id="settings-button" data-i18n-title="settings.title" data-i18n-aria="settings.title" aria-haspopup="dialog" aria-expanded="false">
+          <span class="avatar"><img class="avatar-logo" src="../assets/icon.png" alt="" /></span>
+          <span class="sidebar-footer-label" data-i18n="settings.title">设置</span>
         </button>
         <div class="sidebar-resize" id="sidebar-resize" aria-label="拖动调整侧栏宽度" data-i18n-aria="a11y.sidebarResize" role="separator" aria-orientation="vertical"></div>
       </aside>
@@ -61,7 +61,8 @@
                审批卡本身是浮在会话底部的浮层，用户往上翻历史时就看不见了；
                这条横条负责「不管滚到哪儿都知道 agent 停在这儿等人」。 -->
           <section id="attention-bar" class="attention-bar hidden"></section>
-          <section id="conversation" class="conversation" aria-live="polite"></section>
+          <section id="conversation" class="conversation" aria-live="polite" tabindex="-1"></section>
+          <button id="jump-to-latest" class="jump-to-latest hidden" type="button"><svg class="icon" data-icon="arrow-down"></svg><span data-i18n="msg.jumpLatest">回到最新</span></button>
           <!-- 消息导航轨:一个用户消息一个点,点击跳到那条消息(见 renderer.ts 的 syncConvRail)。
                挂在 #conversation 之外 —— 它不能随内容滚动。 -->
           <nav id="conv-rail" class="conv-rail hidden" aria-label="消息导航" data-i18n-aria="a11y.convRail"></nav>
@@ -95,15 +96,49 @@
           <div id="extensions-view-body" class="extensions-body"></div>
         </section>
         <footer class="composer-area">
-          <!-- 排队消息面板：agent 正在跑时发出的消息排在这里，默认只露下一条。 -->
+          <div id="composer-plan" class="composer-mode-row hidden" role="status">
+            <span class="composer-mode-badge"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="composer.planMode">计划模式</span></span>
+          </div>
           <div class="composer">
             <div id="attachment-list" class="attachment-list"></div>
-            <textarea id="prompt" rows="1" data-i18n-placeholder="composer.placeholder"></textarea>
-            <div class="composer-actions"><div class="left-actions"><button class="plus-button icon-button-square" id="add-attachment" data-i18n-title="composer.addAttachment" data-i18n-aria="composer.addAttachment"><svg class="icon" data-icon="plus"></svg></button><button class="compact-button" id="compact-button" data-i18n-title="composer.compactTitle"><svg class="icon icon-inline" data-icon="layers-compress"></svg><span data-i18n="composer.compact">压缩</span></button><button class="compact-button plan-toggle" id="plan-toggle" data-i18n-title="composer.planToggleTitle" aria-pressed="false"><svg class="icon icon-inline" data-icon="sparkles"></svg><span data-i18n="composer.planMode">计划</span></button></div><div class="right-actions"><!-- 会话 token 消耗：与「上下文占比」同排，在它左侧。无会话时隐藏，悬浮看精确值。
-                 不用 role=status —— 流式期间每秒重写上百次，live region 会把读屏刷爆。 --><div id="token-usage" class="token-usage hidden"></div><button type="button" class="context-usage" id="context-usage" tabindex="-1" data-i18n-title="composer.contextUsageHint" data-i18n-aria="composer.contextUsageHint" aria-describedby="context-usage-popover">上下文占比 --</button><button class="plus-button icon-button-square voice-button hidden" data-voice-mic data-i18n-title="voice.micTitle" data-i18n-aria="voice.micTitle" aria-pressed="false"><svg class="icon" data-icon="mic"></svg></button><button id="mode-button" class="model-button" data-i18n-title="composer.switchModel" aria-haspopup="listbox" aria-expanded="false"><span class="mode-label">MoCode Agent</span><svg class="icon icon-inline" data-icon="chevron-down"></svg></button><button id="send-button" class="send-button" data-i18n-title="composer.send" data-i18n-aria="composer.sendAria"><svg class="icon" data-icon="arrow-up"></svg></button></div></div>
+            <textarea id="prompt" rows="1" data-i18n-placeholder="composer.placeholder" data-i18n-aria="composer.promptLabel" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="slash-picker"></textarea>
+            <div class="composer-actions">
+              <div class="left-actions">
+                <button class="plus-button icon-button-square" id="add-attachment" type="button" data-i18n-title="composer.addAttachment" data-i18n-aria="composer.addAttachment"><svg class="icon" data-icon="plus"></svg></button>
+                <button class="permission-button" id="permission-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="permission-menu">
+                  <svg class="icon" data-icon="shield"></svg><span class="permission-label" data-i18n="composer.permissionDefault">默认权限</span><svg class="icon permission-chevron" data-icon="chevron-down"></svg>
+                </button>
+              </div>
+              <div class="right-actions">
+                <button type="button" class="context-usage hidden" id="context-usage" data-i18n-title="composer.contextUsageHint" aria-expanded="false" aria-controls="context-usage-popover">
+                  <span class="context-usage-ring" aria-hidden="true"></span><span id="context-usage-percent"></span>
+                </button>
+                <button class="plus-button icon-button-square voice-button hidden" type="button" data-voice-mic data-i18n-title="voice.micTitle" data-i18n-aria="voice.micTitle" aria-pressed="false"><svg class="icon" data-icon="mic"></svg></button>
+                <button id="mode-button" class="model-button" type="button" data-i18n-title="composer.switchModel" aria-haspopup="listbox" aria-expanded="false"><span class="mode-label">MoCode Agent</span><svg class="icon icon-inline" data-icon="chevron-down"></svg></button>
+                <button id="send-button" class="send-button" type="button" data-i18n-title="composer.send" data-i18n-aria="composer.sendAria" disabled><svg class="icon" data-icon="paper-airplane"></svg></button>
+              </div>
+            </div>
           </div>
-          <!-- 用量详情用 fixed 定位并避开 .composer 的 overflow:hidden，hover/focus 均可查看。 -->
-          <div id="context-usage-popover" class="context-usage-popover hidden" role="tooltip"></div>
+          <div id="slash-picker" class="composer-popover slash-picker hidden" role="listbox" data-i18n-aria="composer.commandsLabel"></div>
+          <div id="permission-menu" class="composer-popover permission-menu hidden" role="menu" data-i18n-aria="composer.permissions">
+            <div class="composer-popover-head" role="presentation" data-i18n="composer.permissions">工具权限</div>
+            <div class="composer-popover-list" role="presentation">
+              <button class="composer-option" type="button" role="menuitemradio" aria-checked="true" data-auto-approve="false">
+                <span class="composer-option-icon"><svg class="icon" data-icon="shield"></svg></span>
+                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="composer.permissionDefault">默认权限</span><span class="composer-option-detail" data-i18n="composer.permissionDefaultDetail">按当前工作区的权限规则请求确认</span></span>
+                <svg class="icon composer-option-check" data-icon="check"></svg>
+              </button>
+              <button class="composer-option" type="button" role="menuitemradio" aria-checked="false" data-auto-approve="true">
+                <span class="composer-option-icon"><svg class="icon" data-icon="bolt"></svg></span>
+                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="composer.permissionAuto">自动批准</span><span class="composer-option-detail" data-i18n="composer.permissionAutoDetail">本任务自动批准常规操作，高风险操作沿用原有审批规则</span></span>
+                <svg class="icon composer-option-check" data-icon="check"></svg>
+              </button>
+            </div>
+          </div>
+          <div id="context-usage-popover" class="composer-popover context-usage-popover hidden" role="region" data-i18n-aria="composer.contextUsageHint">
+            <div id="context-usage-details"></div>
+            <div id="token-usage" class="context-token-details hidden"></div>
+          </div>
           <!-- 模型下拉必须挂在 .composer 之外：.composer 有 overflow: hidden，且它并不是定位祖先，
                挂在里面时包含块会随状态漂移（空态 .composer-area 是 static → 包含块退化成 .workspace，
                bottom: 100%+6px 直接把面板顶到视口上方被裁掉）。挂在 .composer-area 下，

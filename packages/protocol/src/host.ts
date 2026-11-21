@@ -57,10 +57,26 @@ export type HostMemoryAction =
 /** 设置的取值域：字符串/数字/布尔，null 只在 set 里表示「清除该键」。 */
 export type HostSettingValue = string | number | boolean | null;
 
+/** 当前工作区可引用的 Skill 和 MCP 工具名。 */
+export interface HostComposerCatalog {
+  skills: string[];
+  mcpTools: string[];
+}
+
 export type HostCommand =
-  | { id: string; type: 'run'; prompt: string; sessionId?: string; attachments?: HostAttachment[] }
+  | {
+      id: string;
+      type: 'run';
+      prompt: string;
+      sessionId?: string;
+      attachments?: HostAttachment[];
+      /** 会话恢复后、开始路由前应用，避免恢复历史把计划模式重置成 auto。 */
+      mode?: HostMode;
+      /** 本轮自动批准常规工具操作。 */
+      autoApprove?: boolean;
+    }
   | { id: string; type: 'cancel' }
-  | { id: string; type: 'compact'; focus?: string }
+  | { id: string; type: 'compact'; focus?: string; sessionId?: string }
   /**
    * 回答一次人工介入。`submitted` 是自由文本回答（ask_human 的 input 形态），
    * 与 `selected`（从给定选项里挑一个）区分开：两者回给模型的措辞不同。
@@ -119,6 +135,7 @@ export type HostCommand =
   | { id: string; type: 'usage'; scope: 'session' | 'global'; days?: number; sessionId?: string }
   /** 当前上下文占用快照；sessionId 指向未恢复的历史会话时按落盘 history 估算。 */
   | { id: string; type: 'context_usage'; sessionId?: string }
+  | { id: string; type: 'composer_catalog' }
   /** 记忆面板。写操作需带 confirm:true。 */
   | {
       id: string;
@@ -162,6 +179,8 @@ export interface HostEnvelope {
 /** `runtime_ready` 载荷里与协议版本相关的最小形状（客户端类型提示用）。 */
 export interface HostRuntimeReadyPayload {
   protocolVersion?: number;
+  supportsComposerOptions?: boolean;
+  supportsComposerCatalog?: boolean;
   projectRoot?: string;
   provider?: string;
   promptCache?: boolean;
