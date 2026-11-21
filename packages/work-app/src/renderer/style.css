@@ -2311,6 +2311,7 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .task-more:hover { background: var(--surface-hover); color: var(--text-default); }
 .task-more-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-more-chevron .icon { width: 11px; height: 11px; }
+.task-more[aria-expanded="true"] .task-more-chevron .icon { transform: rotate(90deg); }
 .task-more-list { display: flex; flex-direction: column; gap: 1px; }
 .task-more-list.hidden { display: none; }
 /* 首次展开时要去磁盘取全量会话（大空间几百条），取的过程把列表压暗，避免看着像卡住。 */

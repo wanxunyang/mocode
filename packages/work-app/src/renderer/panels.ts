@@ -18,7 +18,14 @@
  * 所以这里的 pending 表按 requestId 索引，与任务事件流完全隔离。
  */
 import type { LocaleKey } from '../i18n/index.js';
-import { GRAPH_HEIGHT, GRAPH_WIDTH, layoutGraph, memoryGraphSvg, neighborsOf } from './memory-graph.js';
+import {
+  GRAPH_HEIGHT,
+  GRAPH_WIDTH,
+  layoutGraph,
+  memoryGraphSvg,
+  neighborsOf,
+  normalizeGraphInput,
+} from './memory-graph.js';
 import { attachMemoryGraphView, type MemoryGraphView } from './memory-graph-view.js';
 
 export type PanelKind = 'usage' | 'memory';
@@ -981,7 +988,9 @@ async function openMemoryGraph(): Promise<void> {
     scope: str(edge.scope),
     confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
   }));
-  const graphInput = { nodes: graphNodes, edges: graphEdges };
+  // 归一化：两个 scope 的同 id 实体会各发一份，不去重的话渲染层会留下冻结的假孤点。
+  // 归一后的集合是 layout / svg / 物理仿真 / 详情统一的节点真相（三处必须看到同一批 id）。
+  const graphInput = normalizeGraphInput({ nodes: graphNodes, edges: graphEdges });
   // 布局只作为仿真的种子：第一帧就可读，随后交给物理把它抖开、理顺。
   const layout = layoutGraph(graphInput);
   modal.canvas.innerHTML = memoryGraphSvg(graphInput, layout, { ariaLabel: api.t('memory.graph') });

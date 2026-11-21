@@ -38,6 +38,53 @@ export interface MemoryGraphInput {
   edges: readonly MemoryGraphEdge[];
 }
 
+/** 节点信息量打分：用来在同一个 id 出现多份时决定留哪份（只用于挑代表，不删数据）。 */
+function nodeRichness(node: MemoryGraphNode): number {
+  let score = 0;
+  const type = (node.type ?? '').trim();
+  if (type && type !== 'unknown') score += 4;
+  if ((node.summary ?? '').trim()) score += 2;
+  // 名字等于 id 说明它只是 slug 的复述，信息量低于有真名的同一实体（实测 `person-primary`
+  // 在项目图里叫 slug、在全局图里叫「万」，该显示「万」）。
+  if (node.name.trim() && node.name.trim().toLowerCase() !== node.id.toLowerCase()) score += 1;
+  return score;
+}
+
+/**
+ * 归一化图输入：按 id 去重、丢掉端点不存在的边与自环。
+ *
+ * 为什么必须做（真 bug，不是洁癖）：全局图与项目图是两个文件，同一个实体可能在两边各存一份
+ * （实测 6 个：`hangzhou`、`mocode`、`person-primary`…）。host 合并后发出 305 个节点但只有
+ * 299 个唯一 id，而渲染层的 `nodeEls` 是 `Map<id, element>` —— 第二个 `<g>` 直接覆盖第一个，
+ * **第一个 `<g>` 再也收不到 transform 更新，永久冻结在种子位置**，看起来就是一颗不动的碎点。
+ * 6 个重复 id = 6 颗假孤点，完全凭空产生。
+ *
+ * 去重只删重复的**副本**，不隐藏任何真实节点；两份信息取更全的那份（见 nodeRichness）。
+ */
+export function normalizeGraphInput(input: MemoryGraphInput): MemoryGraphInput {
+  const byId = new Map<string, MemoryGraphNode>();
+  for (const node of input.nodes) {
+    const id = (node.id ?? '').trim();
+    if (!id) continue;
+    const current = byId.get(id);
+    if (!current || nodeRichness(node) > nodeRichness(current)) byId.set(id, { ...node, id });
+  }
+  const seenEdges = new Set<string>();
+  const edges: MemoryGraphEdge[] = [];
+  for (const edge of input.edges) {
+    const src = (edge.src ?? '').trim();
+    const dst = (edge.dst ?? '').trim();
+    if (!src || !dst || src === dst) continue;
+    if (!byId.has(src) || !byId.has(dst)) continue;
+    // 同一条边可能被两个 scope 各发一次：按 (src,relation,dst) 去重，保留先到的。
+    const key = `${src}\u0000${edge.relation}\u0000${dst}`;
+    if (seenEdges.has(key)) continue;
+    seenEdges.add(key);
+    edges.push(edge);
+  }
+  return { nodes: [...byId.values()], edges };
+}
+
 export interface MemoryGraphPoint {
   x: number;
   y: number;

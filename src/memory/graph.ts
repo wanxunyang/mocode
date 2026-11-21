@@ -225,6 +225,68 @@ export function loadScopeGraph(scope: MemoryScope): GraphFile {
 const norm = (s: string): string => s.trim().toLowerCase();
 
 /**
+ * 规范键：丢掉一切分隔符与大小写差异后的形态。
+ *
+ * 为什么需要（真数据里的重复）：同一个概念常被模型写成不同拼法 —— 实测
+ * `run-agent-core` vs `runagentcore`、`banner-lines` vs `bannerlines`、
+ * `run_agent_core` vs `runAgentCore`。精确名匹配把它们判成两个实体，
+ * 于是同一条事实分裂成两个孤点。规范键只做"分隔符无用"这一句断言：
+ * 比它更激进的归一（去复数、缩写展开）会误并不同实体，不做。
+ */
+export function canonicalKey(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_\-.]+/g, '');
+}
+
+/** token 集合（按分隔符与大小写驼峰切开），用于模糊相似度。 */
+function nameTokens(s: string): Set<string> {
+  const spaced = s
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ');
+  return new Set(spaced.split(/\s+/).filter(Boolean));
+}
+
+/** 字符级香农熵：短名/低信息名的模糊匹配不可信（同 Graphiti 的 entropy gate）。 */
+function nameEntropy(s: string): number {
+  const chars = [...s.replace(/\s+/g, '')];
+  if (chars.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (const c of chars) counts.set(c, (counts.get(c) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / chars.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+/**
+ * 模糊匹配门槛：token 集合的 Jaccard 相似度。
+ *
+ * 只对"信息量够"的名字生效（长度 ≥ 6 或 ≥ 2 个 token，且熵 ≥ 1.5）——否则
+ * `state`/`notes` 这类短通用名会互相误并。相似度不到 0.9 一律不复用：宁可
+ * 留两个点让人看见，也不能把两个不同实体合成一个（污染比碎片难修）。
+ */
+const FUZZY_JACCARD_THRESHOLD = 0.9;
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 && b.size === 0) return 1;
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter / (a.size + b.size - inter);
+}
+
+function fuzzyEligible(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  if (normalized.length < 6 && nameTokens(normalized).size < 2) return false;
+  return nameEntropy(normalized) >= 1.5;
+}
+
+/**
  * 跟随 `mergedInto` 重定向到活实体。
  *
  * 为什么必须做:mergeEntities 保留 source 并标 `mergedInto`(可追溯),但 source 的
@@ -246,11 +308,54 @@ function resolveTombstone(g: GraphFile, e: GraphEntity): GraphEntity {
   }
 }
 
-function findEntityIn(g: GraphFile, name: string): GraphEntity | undefined {
+/**
+ * 实体查找的三级阶梯：精确 → 规范键 → 模糊。
+ *
+ * 第 1 级（精确）保持原行为：id / name / alias 全等，覆盖绝大多数写入。
+ * 第 2 级（规范键）只修"拼法漂移"：`run_agent_core` ≡ `runAgentCore`、
+ *   `banner-lines` ≡ `bannerlines`。**只在唯一命中时复用**——两个不同实体撞到
+ *   同一个规范键（如 `万` 与 `person-primary` 的旧碎片）时返回 undefined，
+ *   留给 LLM 裁决，而不是随便挑一个合并。
+ * 第 3 级（模糊）用 token Jaccard ≥ 0.9，且要求名字有足够信息量（长度/熵门槛）。
+ *   同样只在唯一最佳命中时复用，否则不复用。
+ *
+ * 为什么不能更激进：误并把两个真实不同的实体合成一个，是比碎片更难修的错误——
+ * 碎片看得见，错误合并看不见。所以每一级都要求"唯一"。
+ */
+function findEntityIn(g: GraphFile, name: string, opts: { fuzzy?: boolean } = {}): GraphEntity | undefined {
   const q = norm(name);
   if (!q) return undefined;
-  const hit = g.entities.find((e) => e.id === q || norm(e.name) === q || e.aliases.some((a) => norm(a) === q));
-  return hit ? resolveTombstone(g, hit) : undefined;
+
+  const exact = g.entities.find((e) => e.id === q || norm(e.name) === q || e.aliases.some((a) => norm(a) === q));
+  if (exact) return resolveTombstone(g, exact);
+
+  const key = canonicalKey(name);
+  if (!key) return undefined;
+  const canonicalHits = g.entities.filter(
+    (e) => canonicalKey(e.id) === key || canonicalKey(e.name) === key || e.aliases.some((a) => canonicalKey(a) === key),
+  );
+  if (canonicalHits.length === 1) return resolveTombstone(g, canonicalHits[0]!);
+  if (canonicalHits.length > 1) return undefined; // 歧义：交给上层/LLM，不猜
+
+  // 跨 scope 复用(upsertEntity)只要精确/规范键两级：模糊相似跨文件误并的代价更大。
+  if (opts.fuzzy === false) return undefined;
+  if (!fuzzyEligible(name)) return undefined;
+  const tokens = nameTokens(q);
+  let best: GraphEntity | undefined;
+  let bestScore = 0;
+  let tie = false;
+  for (const e of g.entities) {
+    const score = jaccard(tokens, nameTokens(e.name));
+    if (score > bestScore) {
+      best = e;
+      bestScore = score;
+      tie = false;
+    } else if (score === bestScore && score > 0) {
+      tie = true;
+    }
+  }
+  if (!best || tie || bestScore < FUZZY_JACCARD_THRESHOLD) return undefined;
+  return resolveTombstone(g, best);
 }
 
 /** 全局找实体(两 scope,project 优先——项目事实比全局更具体)。 */
@@ -264,6 +369,8 @@ export interface UpsertEntityResult {
   id: string;
   created: boolean;
   rejected?: string;
+  /** 命中另一个 scope 里已有的同一实体,直接复用它的 id(未在本地建副本)。 */
+  reusedScope?: MemoryScope;
 }
 
 /**
@@ -272,7 +379,14 @@ export interface UpsertEntityResult {
  */
 export function upsertEntity(
   name: string,
-  opts: { summary?: string; alias?: string; scope?: MemoryScope; type?: string } = {},
+  opts: {
+    summary?: string;
+    alias?: string;
+    scope?: MemoryScope;
+    type?: string;
+    /** 显式要求在本 scope 建副本(迁移/测试用);默认跨 scope 复用同一实体的 id。 */
+    allowCrossScopeDuplicate?: boolean;
+  } = {},
 ): UpsertEntityResult {
   const blocked = memoryWriteBlockReason();
   if (blocked) return { id: '', created: false, rejected: `write-${blocked}` };
@@ -327,6 +441,17 @@ export function upsertEntity(
     updatedAt: now,
     scope,
   };
+  // 跨 scope 复用:实体 id 由名字 slug 得来、与 scope 无关,所以同一个概念在两张图里
+  // 会得到**同一个 id 却各存一份记录**(实测 6 个:`hangzhou`/`mocode`/`person-primary`…)。
+  // 两份同 id 记录合并后会让渲染层按 id 建 Map 时互相覆盖(见 memory-graph.ts 的
+  // normalizeGraphInput),而且同一个实体在两张图里各自长别名。
+  // 这里只做一件事:另一 scope 已有同一概念时,不再建本地副本,直接复用那个 id。
+  // 边本身就能跨 scope 指向它(host 快照按合并后的节点集过滤),语义没有变化。
+  if (!opts.allowCrossScopeDuplicate) {
+    const otherScope: MemoryScope = scope === 'project' ? 'global' : 'project';
+    const twin = findEntityIn(loadScopeGraph(otherScope), trimmed, { fuzzy: false });
+    if (twin) return { id: twin.id, created: false, reusedScope: otherScope };
+  }
   // slug 碰撞兜底(两个不同名字 slug 相同)
   while (g.entities.some((e) => e.id === ent.id)) ent.id += 'x';
   g.entities.push(ent);
@@ -356,6 +481,14 @@ export type AddTripleResult =
       duplicate?: boolean;
       /** 请求的是 global,但被确定性守卫改判到 project(见 isRepoSourcePath)。 */
       scopeEscalated?: boolean;
+      /**
+       * 两端是否都是本次新建的实体。
+       *
+       * 这是**碎片化指标**而不是错误:两端都新建的边不会接进任何既有主干,孤立在图上。
+       * 实测旧数据里 72% 的边属于这一类,正是图谱碎成一堆点的直接原因。保留这类边
+       * (它记的事实可能是真的),但把比例暴露出来,免得只靠肉眼从图上发现。
+       */
+      orphan?: boolean;
     }
   | { ok: false; reason: string };
 
@@ -408,6 +541,8 @@ export function addTriple(input: TripleInput): AddTripleResult {
   if (s.rejected) return { ok: false, reason: `src entity: ${s.rejected}` };
   const d = upsertEntity(dst, { scope });
   if (d.rejected) return { ok: false, reason: `dst entity: ${d.rejected}` };
+  // 碎片化信号：两端都是本次新建 → 这条边接不进任何既有主干。
+  const orphan = s.created && d.created;
 
   const g = loadScopeGraph(scope);
   const fact = (input.fact ?? '').trim();
@@ -462,7 +597,13 @@ export function addTriple(input: TripleInput): AddTripleResult {
   }
   g.edges.push(edge);
   writeGraphForScope(scope, g);
-  return { ok: true, edgeId: edge.id, superseded, ...(scopeEscalated ? { scopeEscalated } : {}) };
+  return {
+    ok: true,
+    edgeId: edge.id,
+    superseded,
+    ...(scopeEscalated ? { scopeEscalated } : {}),
+    ...(orphan ? { orphan } : {}),
+  };
 }
 
 // ── 信念修正:撤销 / 晋升 / 遗留迁移(M2/M3)────────────────────────────────
@@ -997,6 +1138,33 @@ export interface GraphStats {
   crossScopeRelationUse: { projectUsesProfileRel: number; globalUsesProjectRel: number };
   /** 已分型实体数 / 总实体数(R0.5.4 回填后应上升)。 */
   typedEntities: number;
+  /**
+   * 碎片化指标(见 design-notes:实体消解与主干)。
+   *
+   * `components` / `largestComponent` / `isolatedEntities` / `orphanEdges` 一起回答
+   * 「这张图是连成一片，还是碎成一堆点」。为什么要把它们做成数字：孤立节点在渲染层
+   * 是**刻意保留**的信号（"这条记忆还没连起来"），所以碎片化不能在展示层隐藏，
+   * 只能在写入侧减少并在这里被看见。
+   *
+   * 口径：只看 active 边（invalidAt 的边不承载"现在成立"的结构）；实体含墓碑，但墓碑
+   * 不计入连通块大小（它们已经从图上消失）。
+   */
+  structure: GraphStructureStats;
+  /** 跨 scope 同 id 实体对数（同一个概念在两图各存一份；正常应为 0）。 */
+  duplicateIds: number;
+}
+
+export interface GraphStructureStats {
+  /** 连通块数量（含孤立点）。 */
+  components: number;
+  /** 最大连通块的实体数。 */
+  largestComponent: number;
+  /** 最大连通块占全部实体的比例（0-1）。 */
+  largestComponentRatio: number;
+  /** 没有任何 active 边的实体数。 */
+  isolatedEntities: number;
+  /** 两端都只被这一条 active 边连着的"纯孤岛边"数。 */
+  orphanEdges: number;
 }
 
 export function graphStats(): GraphStats {
@@ -1042,6 +1210,82 @@ export function graphStats(): GraphStats {
       ).length,
     },
     typedEntities: g.entities.filter((e) => entityType(e) !== UNKNOWN_TYPE).length,
+    structure: computeStructure(g, active),
+    duplicateIds: countDuplicateIds(g),
+  };
+}
+
+/** 同一个 id 在两 scope 各存一份的个数（去重后消失的节点数）。 */
+function countDuplicateIds(g: GraphFile): number {
+  const seen = new Set<string>();
+  let extra = 0;
+  for (const e of g.entities) {
+    if (seen.has(e.id)) extra++;
+    else seen.add(e.id);
+  }
+  return extra;
+}
+
+/**
+ * 连通块 / 孤立点 / 纯孤岛边统计。
+ *
+ * 为什么用 union-find 而不是 BFS：图规模上限 MAX_GRAPH_ENTITIES，两种都够快；union-find
+ * 少一层队列与访问标记，且天然给出"块大小"分布。只看 active 边。
+ */
+function computeStructure(g: GraphFile, active: GraphEdge[]): GraphStructureStats {
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    let cur = x;
+    while (parent.get(cur) !== undefined && parent.get(cur) !== cur) cur = parent.get(cur)!;
+    // 路径压缩
+    let node = x;
+    while (parent.get(node) !== undefined && parent.get(node) !== node) {
+      const next = parent.get(node)!;
+      parent.set(node, cur);
+      node = next;
+    }
+    return cur;
+  };
+  const union = (a: string, b: string): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+
+  const degree = new Map<string, number>();
+  for (const e of active) {
+    degree.set(e.src, (degree.get(e.src) ?? 0) + 1);
+    degree.set(e.dst, (degree.get(e.dst) ?? 0) + 1);
+  }
+  const live: string[] = [];
+  const seen = new Set<string>();
+  for (const e of g.entities) {
+    if ((e as GraphEntity & { mergedInto?: string }).mergedInto) continue;
+    if (seen.has(e.id)) continue;
+    seen.add(e.id);
+    live.push(e.id);
+    parent.set(e.id, e.id);
+  }
+  for (const e of active) {
+    if (!seen.has(e.src) || !seen.has(e.dst)) continue;
+    union(e.src, e.dst);
+  }
+  const sizes = new Map<string, number>();
+  for (const id of live) {
+    const root = find(id);
+    sizes.set(root, (sizes.get(root) ?? 0) + 1);
+  }
+  let largest = 0;
+  for (const size of sizes.values()) largest = Math.max(largest, size);
+  const isolated = live.filter((id) => (degree.get(id) ?? 0) === 0).length;
+  // 纯孤岛边：两端度数都恰好为 1 —— 这条边孤立地连着两个只属于它的点。
+  const orphanEdges = active.filter((e) => (degree.get(e.src) ?? 0) === 1 && (degree.get(e.dst) ?? 0) === 1).length;
+  return {
+    components: sizes.size,
+    largestComponent: largest,
+    largestComponentRatio: live.length === 0 ? 0 : largest / live.length,
+    isolatedEntities: isolated,
+    orphanEdges,
   };
 }
 
@@ -1117,6 +1361,87 @@ export function ensurePrimaryPerson(displayName?: string): GraphEntity {
     writeGraphForScope(scope, g);
   }
   return p;
+}
+
+// ── 项目根实体(主干锚定)─────────────────────────────────────────────────
+//
+// 图谱碎成孤岛的直接原因是:每条事实的两个端点都是反射现场新起的名字。挂一个稳定的
+// 项目根实体,让"这个模块/工具属于本项目"这类事实有地方可挂,主干才接得起来:
+//
+//   person-primary --owns--> <项目根> --part_of--> person-primary
+//   <模块实体>     --part_of--> <项目根>
+//
+// 为什么不把所有事实直接挂 person-primary:`tools/list.ts 依赖 zod` 与"用户是谁"无关,
+// 挂到人的属性上会把画像轨污染成杂物间。真正的脊是"人 → 项目 → 模块"三层。
+//
+// 只用固定 id,不走 slug:名字来自目录名(可改),id 必须稳定,否则改名就断链。
+
+/** 项目根实体的固定 id。 */
+export const PROJECT_ROOT_ID = 'project-root';
+/** 项目根实体的轻量类型标记。 */
+export const PROJECT_TYPE = 'Project';
+
+export interface ProjectRootReport {
+  /** 项目根实体 id。 */
+  id: string;
+  /** 本次是否新建了实体。 */
+  created: boolean;
+  /** 本次是否新建了指向 person-primary 的 part_of 边。 */
+  linked: boolean;
+}
+
+/**
+ * 确保本项目的根实体存在,并把它接到规范用户实体下。
+ *
+ * 幂等:实体按固定 id 查,边按 (src,relation,dst) 查。任一步失败都静默降级(返回当前
+ * 已知状态),因为它只是给反思提供一个可锚定的支点,不该让整轮反思失败。
+ */
+export function ensureProjectRoot(): ProjectRootReport {
+  if (memoryWriteBlockReason()) return { id: PROJECT_ROOT_ID, created: false, linked: false };
+  const scope: MemoryScope = 'project';
+  const g = loadScopeGraph(scope);
+  let root = g.entities.find((e) => e.id === PROJECT_ROOT_ID);
+  let created = false;
+  if (!root) {
+    const now = nowIso();
+    const dirName = path.basename(process.cwd()) || 'project';
+    root = {
+      id: PROJECT_ROOT_ID,
+      name: dirName,
+      aliases: [],
+      summary: '本项目在图谱中的根实体:项目内的模块/工具/配置都通过 part_of 挂到它上面',
+      type: PROJECT_TYPE,
+      createdAt: now,
+      updatedAt: now,
+      scope,
+    };
+    g.entities.push(root);
+    writeGraphForScope(scope, g);
+    created = true;
+  }
+  // 与规范用户实体连起来:项目 --part_of--> person-primary(人的资产之一)。
+  // 只在 global 里已有 person-primary 时建这条边,否则会造出一个悬空端点。
+  let linked = false;
+  const hasPerson = loadScopeGraph('global').entities.some((e) => e.id === PRIMARY_PERSON_ID);
+  if (hasPerson) {
+    const proj = loadScopeGraph(scope);
+    const already = proj.edges.some(
+      (e) => !e.invalidAt && e.src === PROJECT_ROOT_ID && e.relation === 'part_of' && e.dst === PRIMARY_PERSON_ID,
+    );
+    if (!already) {
+      const r = addTriple({
+        src: PROJECT_ROOT_ID,
+        relation: 'part_of',
+        dst: PRIMARY_PERSON_ID,
+        fact: '本项目是规范用户实体名下的工作项目',
+        scope,
+        prov: 'tool_observed',
+        confidence: 0.9,
+      });
+      linked = r.ok && !r.duplicate;
+    }
+  }
+  return { id: PROJECT_ROOT_ID, created, linked };
 }
 
 export interface MergeReport {

@@ -30,10 +30,11 @@ import { adoptionStats, type AdoptionStats } from './adoption.js';
 import { loadPendingCandidates } from './pending.js';
 import { consolidationSkipStats } from './consolidate-skips.js';
 import { listInternalizedProfile, listProfileCandidates } from './persona.js';
+import { graphStats, type GraphStructureStats } from './graph.js';
 import { MAX_ACTIVE } from '../tools/constants.js';
 
 /** 快照结构版本。字段增删时自增,让读旧文件的人能立刻发现口径变了。 */
-export const MEMORY_HEALTH_SCHEMA_VERSION = 5;
+export const MEMORY_HEALTH_SCHEMA_VERSION = 6;
 
 export interface MemoryHealth {
   schemaVersion: number;
@@ -134,6 +135,13 @@ export interface MemoryHealth {
     mutedHits: number;
     lastReason: string | null;
   };
+  /**
+   * 知识图谱的结构健康(实体消解与主干锚定的度量)。
+   *
+   * 为什么放进健康快照：孤立点在图上是**刻意保留**的信号,所以"碎片化"既不能在渲染层
+   * 隐藏,也不能只靠肉眼从图上发现。这里给出数字,配合 `memory_graph stats` 一起看。
+   */
+  graph?: GraphStructureStats & { entities: number; edgesActive: number; duplicateIds: number };
   /** 人可读的观测提示(按严重性排序,最多 6 条)。空数组 = 没有值得说的异常。 */
   warnings: string[];
 }
@@ -142,6 +150,24 @@ function rate(num: number, den: number): number {
   if (den <= 0) return 0;
   // 保留三位小数:这个文件会被 diff 比较,浮点评比点好看。
   return Math.round((num / den) * 1000) / 1000;
+}
+
+/**
+ * 图谱结构块。读失败(文件损坏/权限)只让这一块缺失,不能让整份健康快照失败——
+ * 健康报告本身是可观测性产物,它挂掉就等于又回到"看不见"。
+ */
+function readGraphStructure(): MemoryHealth['graph'] {
+  try {
+    const s = graphStats();
+    return {
+      entities: s.entities,
+      edgesActive: s.edgesActive,
+      duplicateIds: s.duplicateIds,
+      ...s.structure,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** 汇总一份快照。纯读,不写盘、不改任何条目。 */
@@ -267,6 +293,7 @@ export function buildMemoryHealth(): MemoryHealth {
       mutedHits: consolidationSkips.mutedHits,
       lastReason: consolidationSkips.lastReason,
     },
+    graph: readGraphStructure(),
     warnings: [],
   };
 
@@ -458,6 +485,16 @@ export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): strin
       (h.adoption.stranded ? ` · 已结束会话滞留 ${h.adoption.stranded}(只能等 90 天归档)` : '') +
       ` · 已抑制 ${h.adoption.suppressed}`,
   );
+  // 图谱结构：孤立点在图上是刻意保留的信号，所以碎片化只能在写入侧减少、在这里被看见。
+  // 旧快照没有这一块（schemaVersion < 6），缺了就不渲染，不给一半数字。
+  if (h.graph) {
+    lines.push(
+      `图谱:实体 ${h.graph.entities} · active 边 ${h.graph.edgesActive} · 连通块 ${h.graph.components}` +
+        ` · 最大块 ${h.graph.largestComponent}(${pct(h.graph.largestComponentRatio)})` +
+        ` · 孤立点 ${h.graph.isolatedEntities} · 纯孤岛边 ${h.graph.orphanEdges}` +
+        (h.graph.duplicateIds ? ` · 跨 scope 同 id 副本 ${h.graph.duplicateIds}` : ''),
+    );
+  }
   for (const w of h.warnings) lines.push(`⚠ ${w}`);
   return lines;
 }

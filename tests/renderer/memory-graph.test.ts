@@ -19,6 +19,7 @@ import {
   layoutGraph,
   memoryGraphSvg,
   neighborsOf,
+  normalizeGraphInput,
   type MemoryGraphInput,
 } from '../../packages/work-app/src/renderer/memory-graph.js';
 
@@ -131,6 +132,58 @@ test('neighborsOf 同时给出出边与入边，按关系名稳定排序', () =>
     ['in:maintains', 'out:part-of', 'out:writes'],
   );
   assert.equal(neighborsOf(input, 'nobody').length, 0);
+});
+
+test('normalizeGraphInput 按 id 去重：重复 id 只留一份，且布局只有一个坐标', () => {
+  // 真 bug 回归：全局图与项目图各存一份同 id 实体，合并后 305 节点 / 299 唯一 id，
+  // 渲染层 Map<id, element> 被第二个 `<g>` 覆盖，第一个永远收不到 transform（假孤点）。
+  const dup: MemoryGraphInput = {
+    nodes: [
+      { id: 'person-primary', name: 'person-primary', scope: 'project' },
+      { id: 'person-primary', name: '万', type: 'Person', scope: 'global', summary: '规范用户实体' },
+      { id: 'hangzhou', name: 'hangzhou', scope: 'project' },
+      { id: 'hangzhou', name: 'hangzhou', scope: 'global' },
+    ],
+    edges: [
+      { id: 'e1', src: 'person-primary', dst: 'hangzhou', relation: 'lives_in' },
+      // 同一个 scope 目录各发一次的同一条边，只留一条。
+      { id: 'e2', src: 'person-primary', dst: 'hangzhou', relation: 'lives_in' },
+    ],
+  };
+  const normalized = normalizeGraphInput(dup);
+  assert.equal(normalized.nodes.length, 2, '重复 id 只应留一份');
+  assert.equal(normalized.edges.length, 1, '同 (src,relation,dst) 的边只留一条');
+  // 留信息更全的那份：全局份有 type 与真名。
+  const person = normalized.nodes.find((node) => node.id === 'person-primary');
+  assert.equal(person?.name, '万');
+
+  const layout = layoutGraph(normalized);
+  assert.equal(layout.size, 2, '布局每个 id 只有一个坐标');
+  assert.equal((memoryGraphSvg(normalized, layout).match(/data-node-id="person-primary"/g) ?? []).length, 1);
+});
+
+test('normalizeGraphInput 丢掉悬空边与自环', () => {
+  const dirty: MemoryGraphInput = {
+    nodes: [
+      { id: 'a', name: 'a' },
+      { id: 'b', name: 'b' },
+      { id: '', name: '空 id' },
+    ],
+    edges: [
+      { id: '1', src: 'a', dst: 'ghost', relation: 'r' },
+      { id: '2', src: 'a', dst: 'a', relation: 'self' },
+      { id: '3', src: 'a', dst: 'b', relation: 'keep' },
+    ],
+  };
+  const normalized = normalizeGraphInput(dirty);
+  assert.deepEqual(
+    normalized.nodes.map((node) => node.id),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    normalized.edges.map((edge) => edge.id),
+    ['3'],
+  );
 });
 
 test('escapeSvg 覆盖五个危险字符', () => {

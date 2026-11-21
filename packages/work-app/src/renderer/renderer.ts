@@ -1557,7 +1557,7 @@ function renderTasks(): void {
    * 但**不**走 loadMoreSessions —— 这里的数据全在 state.tasks 里，不需要回磁盘取。
    */
   const recentMoreHtml = (rest: number): string => rest
-    ? `<button class="task-more ${recentTasksOpen ? 'open' : ''}" data-more-recent="1"><span class="task-more-label">${t('sidebar.moreItems', { n: rest })}</span><span class="task-more-chevron">${icon(recentTasksOpen ? 'chevron-up' : 'chevron-down')}</span></button><div class="task-more-list ${recentTasksOpen ? '' : 'hidden'}">${recent.overflow.map((task) => taskItemHtml(task, 'recent')).join('')}</div>`
+    ? `<button class="task-more" data-more-recent="1" aria-expanded="${recentTasksOpen}"><span class="task-more-label">${t('sidebar.moreItems', { n: rest })}</span><span class="task-more-chevron" aria-hidden="true">${icon('chevron-right')}</span></button><div class="task-more-list ${recentTasksOpen ? '' : 'hidden'}">${recent.overflow.map((task) => taskItemHtml(task, 'recent')).join('')}</div>`
     : '';
 
   const tasksCollapsed = collapsedSections.has('tasks');
@@ -1603,7 +1603,7 @@ function renderTasks(): void {
     // 展开态由模块级 openMoreProjects 决定，侧栏重建后列表仍保持展开。
     const isOpen = openMoreProjects.has(project.id);
     const moreHtml = view.total > 0
-      ? `<button class="task-more ${isOpen ? 'open' : ''}" data-more-tasks="${projectId}" data-more-count="${view.total}"><span class="task-more-label">${t('sidebar.moreItems', { n: view.total })}</span><span class="task-more-chevron">${icon(isOpen ? 'chevron-up' : 'chevron-down')}</span></button><div class="task-more-list ${isOpen ? '' : 'hidden'}">${split.overflow.map(rowHtml).join('')}</div>`
+      ? `<button class="task-more" data-more-tasks="${projectId}" data-more-count="${view.total}" aria-expanded="${isOpen}"><span class="task-more-label">${t('sidebar.moreItems', { n: view.total })}</span><span class="task-more-chevron" aria-hidden="true">${icon('chevron-right')}</span></button><div class="task-more-list ${isOpen ? '' : 'hidden'}">${split.overflow.map(rowHtml).join('')}</div>`
       : '';
     return listHtml + moreHtml;
   })()}</div>
@@ -1756,9 +1756,7 @@ function renderTasks(): void {
       if (!box) return;
       recentTasksOpen = !recentTasksOpen;
       box.classList.toggle('hidden', !recentTasksOpen);
-      button.classList.toggle('open', recentTasksOpen);
-      const chevron = button.querySelector<HTMLElement>('.task-more-chevron');
-      if (chevron) chevron.innerHTML = icon(recentTasksOpen ? 'chevron-up' : 'chevron-down');
+      button.setAttribute('aria-expanded', String(recentTasksOpen));
     });
   });
 
@@ -1772,9 +1770,7 @@ function renderTasks(): void {
       if (!box) return;
       const opening = box.classList.contains('hidden');
       box.classList.toggle('hidden', !opening);
-      button.classList.toggle('open', opening);
-      const chevron = button.querySelector<HTMLElement>('.task-more-chevron');
-      if (chevron) chevron.innerHTML = icon(opening ? 'chevron-up' : 'chevron-down');
+      button.setAttribute('aria-expanded', String(opening));
       if (!opening) {
         openMoreProjects.delete(projectId);
         return;

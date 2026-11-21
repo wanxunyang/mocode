@@ -30,9 +30,11 @@ import {
 import {
   addTriple,
   ensurePrimaryPerson,
+  ensureProjectRoot,
   invalidateProfileEdges,
   voteEdge,
   loadScopeGraph,
+  loadAllGraph,
   PRIMARY_PERSON_ID,
 } from './graph.js';
 import { isInternalizedEdge } from './persona.js';
@@ -69,6 +71,13 @@ export interface ReflectResult {
   gcGced: number;
   /** 全局用户画像三元组(挂 person-primary)落条数。 */
   profiles?: number;
+  /**
+   * 本轮落库的三元组里"两端都是新建实体"的条数(碎片化指标)。
+   *
+   * 为什么显式计数:这类边保留是对的(它记的事实可能真),但它们不会接进任何既有主干,
+   * 图就是碎成一堆点。72% 的旧边属于这一类 → 只靠肉眼从图上发现太晚,这里给出数字。
+   */
+  orphanTriples?: number;
   /** 词表外关系条数(软策略仍写入,仅观测)。 */
   relViolations?: number;
   /**
@@ -234,6 +243,62 @@ function buildProfileEvidenceSnapshot(): ProfileEvidenceSnapshot {
 
 const TYPES = 'decision | fact | pitfall | reference | feedback';
 
+/**
+ * 既有图谱实体词表(注入反思 prompt)。
+ *
+ * 为什么必须注入:实测项目图 233 实体 / 157 边里,72% 的边**两端都是该边新建的实体** ——
+ * 模型每轮反思都在不知道库里已有什么的情况下自由起名,于是每条事实都长成一个新孤岛
+ * (Graphiti 的解法正是把候选实体摆到模型眼前,让它选 `duplicate_candidate_id` 或 -1)。
+ *
+ * 选哪些:度数最高的(主干枢纽,值得复用的名字)+ 名字在本轮转录里出现过的(模型很可能
+ * 正要提到它)。封顶 max 条,按 (度数, 名字) 排序保证同样输入得到同样词表。
+ */
+export function buildEntityVocabSection(transcript: string, max: number = 40): string {
+  const project = loadScopeGraph('project');
+  const degree = new Map<string, number>();
+  for (const e of project.edges) {
+    if (e.invalidAt) continue;
+    degree.set(e.src, (degree.get(e.src) ?? 0) + 1);
+    degree.set(e.dst, (degree.get(e.dst) ?? 0) + 1);
+  }
+  // 候选实体 = project 文件里的实体 + **项目边引用到的跨 scope 实体**。
+  // 后者不能漏:跨 scope 复用(upsertEntity)会把项目边指向只存在于 global 的实体,
+  // 只看 project 文件的话,恰恰是那些主干枢纽从词表里消失。
+  const byId = new Map(
+    loadAllGraph()
+      .entities.filter((e) => !(e as GraphEntityWithTombstone).mergedInto)
+      .map((e) => [e.id, e] as const),
+  );
+  const candidates = new Map<string, { id: string; name: string; aliases: string[] }>();
+  for (const e of project.entities) {
+    if ((e as GraphEntityWithTombstone).mergedInto) continue;
+    candidates.set(e.id, e);
+  }
+  for (const id of degree.keys()) {
+    if (candidates.has(id)) continue;
+    const ent = byId.get(id);
+    if (ent) candidates.set(id, ent);
+  }
+  const haystack = transcript.toLowerCase();
+  const mentioned = (e: { name: string; aliases: string[] }): boolean => {
+    const forms = [e.name, ...e.aliases].map((x) => x.trim().toLowerCase()).filter((x) => x.length >= 3);
+    return forms.some((x) => haystack.includes(x));
+  };
+  const picked = [...candidates.values()]
+    .sort((a, b) => {
+      const byMention = Number(mentioned(b)) - Number(mentioned(a));
+      if (byMention !== 0) return byMention;
+      const byDegree = (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0);
+      if (byDegree !== 0) return byDegree;
+      return a.name.localeCompare(b.name);
+    })
+    .slice(0, max);
+  if (picked.length === 0) return '(graph is still empty — this session is the first write)';
+  return picked.map((e) => `- ${e.name} (degree ${degree.get(e.id) ?? 0})`).join('\n');
+}
+
+type GraphEntityWithTombstone = { mergedInto?: string };
+
 /** 后台反思整体超时:卡住的请求不能拖过退出 drain,也不该长期占用在飞槽位。 */
 const REFLECT_TIMEOUT_MS = 60_000;
 /**
@@ -255,6 +320,8 @@ Rules:
 ⑤ If an existing memory contradicts new facts or is outdated, update the old entry (modify summary/body) rather than creating a duplicate; if a NEW entry fully replaces an old one whose title/scope differs, put the old id in that save's "supersedes" field (the old entry is marked superseded, not deleted);
 ⑥ forgets are for memories clearly stale / superseded by a new entry (archive, not hard-delete);
 ⑦ triples are PROJECT knowledge-graph facts about THIS CODEBASE distilled from this session: concise entity names (lowercase snake_case or proper nouns) plus a one-line fact. Prioritize the high-reuse structural relations in this order — dependency/ownership (depends_on, uses, used_by, calls, part_of), location (implemented_in, reads, writes, configured_by, runs_on, listens_on), verification (tests, documented_in), rationale/risk (decided_by, conflicts_with); full list: ${relationCheatSheet('project')}. Favor facts that would help a future session navigate or avoid re-deriving (which module implements X, what depends on Y, what conflicts with Z). A relation outside this list is allowed only when none fits (it gets flagged for review). Only emit triples that are stable, non-obvious and reusable in this repo (2-6 at most).
+⑦a ENTITY NAMING — a graph entity must be a concrete, identifiable thing (a module, tool, file, config key, service, person, place, external system). It must still be recognisable when read alone, months later. NEVER emit as src/dst: bare generic nouns (instructions, state, questions, notes, readme, code, config, tests, data, output, result, tool, file, prompt, context, session, message, item, stuff, thing, work, behavior), abstract concepts/qualities (clarity, simplicity, balance, growth, robustness, quality), pronouns or deictics (it, this, that, they, we, you, here, now), whole sentences/clauses, dates/times/durations, numeric values, or a generic word already implied by the relation (do NOT emit "mocode --uses--> tools"; emit the actual tool). If the session only produced vague discussion with no concrete entity, emit NO triple at all — an empty array is the correct answer.
+⑦b ANCHORING — every triple SHOULD touch at least one entity from the "Existing graph entities" list below, reusing that name VERBATIM (exact string, same spelling/case). Only invent a new entity name when nothing in that list denotes the same thing. A triple whose BOTH ends are brand-new names is the main cause of the graph fragmenting into disconnected islands, so it is only justified for a genuinely new subsystem introduced in this session — and even then at least one end should be an existing entity or a src/... path. If a needed entity is absent from the list but clearly the same concept, reuse the listed name instead of inventing a variant (no "run_agent_core" vs "runAgentCore", no "banner-lines" vs "bannerlines"). When in doubt, prefer a relation whose subject is the project root entity or an existing module.
 ⑧ profile is for facts about THE USER (the human), which must apply across ALL projects — identity, role, expertise, language/communication style, stable preferences, current goals, constraints. They are attached to the single canonical person entity. Each item: dst is a short atomic value/entity, fact is one neutral Chinese sentence stating it. Prefer these relations: ${relationCheatSheet('global')}. A relation outside this list is allowed only when none fits. NEVER put repo paths, commands, file names, ports, secrets or one-task details in profile — those belong in triples. Only emit profile when the user explicitly revealed something durable about themselves (0-3 items); when unsure, omit. Profile items from your own inference are stored as LOW confidence and will NOT be internalized until the user confirms them — do not inflate them.
 ⑨ corrections is the HIGHEST signal channel: use it ONLY when the user explicitly corrects a prior belief about THEMSELVES. Concrete triggers: 「不对」「不是这样」「别这样」「我已经不在 X 了」「我现在在 Y」「我更喜欢…」「以后都…」「我说的是…」 followed by a fact about the user. Each correction invalidates the previous value for that relation and installs the new one as user-confirmed. "relation" is the profile relation being corrected, "dst"/"fact" are the NEW value (same shape as profile), "old" is the old value being withdrawn (short hint, may be empty). Do NOT use this channel for: (a) repo/code corrections — those use updates/forgets; (b) task-scoped instructions («这次用 X»«先别急着改») — not durable traits; (c) your own inference that a belief is probably outdated but the user never said so — that is what evidence/updates are for. Missing a correction is expensive (the wrong belief keeps riding in every system prompt), so when a sentence is genuinely ambiguous about the user, prefer emitting corrections over staying silent — but never invent a correction the user did not make.
 ⑩ evidence is the ONLY channel that adjusts confidence of an EXISTING profile belief from observed behavior — it never creates facts. You are given "Profile beliefs under review" containing only votable edge ids with their current counts. Rules: vote only on ids from that list, at most one vote per id, and only when THIS session genuinely bears on the belief — "confirm" when the user acts/chooses/agrees consistently with it, "contradict" when they act against it or state something incompatible; mere non-mention is NEITHER (omit). NEVER vote on beliefs you are newly creating in profile/corrections this same turn. Be conservative: a few independent confirms (with zero contradicts) auto-internalize a candidate; repeated contradicts demote an internalized belief back to candidate, and every such move is surfaced to the user. When unsure, cast no vote.
@@ -267,11 +334,12 @@ const REFLECT_USER = (
   transcript: string,
   sample: string,
   profileEdges: string,
+  entityVocab: string,
   pending = '',
   adoptions = '',
   cues = '',
 ) =>
-  `## Recent session\n${transcript}\n\n## Existing memories\n${sample}\n\n## Profile beliefs under review (evidence votes may only target these ids)\n${profileEdges}\n${cues}${pending}${adoptions}\n\nProduce JSON:`;
+  `## Recent session\n${transcript}\n\n## Existing memories\n${sample}\n\n## Existing graph entities (reuse these names verbatim in triples; see rule ⑦b)\n${entityVocab}\n\n## Profile beliefs under review (evidence votes may only target these ids)\n${profileEdges}\n${cues}${pending}${adoptions}\n\nProduce JSON:`;
 
 /**
  * R1.1 纠正线索的确定性扫描词。
@@ -435,6 +503,14 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
   // 那一刻的归属必须是「发起反思的那个会话」。ASL provider 在 async 上下文里
   // 已经固定,这里只是把它读出来固化成一个常量。
   const reflectSessionId = getCurrentSessionId();
+  // 主干锚定:确保项目根实体存在并挂在规范用户实体下,再把本轮的图谱写入接上去。
+  // 必须在 buildEntityVocabSection 之前跑——词表要把 project-root 一起给模型看,
+  // 否则模型照样看不见"可以往哪里挂"。失败不影响反思(它只是支点,不是前置条件)。
+  try {
+    ensureProjectRoot();
+  } catch {
+    // 静默:落盘失败/闸门关闭时反思照常进行,只是这一轮没有项目根可锚。
+  }
   const sample = buildMemorySample();
   // R14:本轮开始前已存在的条目 id 集合。derivedFrom 只接受其中真实存在的 id——
   // 模型偶尔会编 id,而编出来的 id 在 computeStaleness 里恒判 missing,
@@ -459,6 +535,7 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
       transcript,
       sample,
       evidenceSnap.text,
+      buildEntityVocabSection(transcript),
       formatPendingForReflect(pending),
       adoptionInstruction,
       correctionCueSection(extractCorrectionCues(transcript)),
@@ -636,6 +713,7 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
   let triples = 0;
   let relViolations = 0;
   let scopeEscalated = 0;
+  let orphanTriples = 0;
   if (Array.isArray(plan.triples)) {
     for (const t of plan.triples.slice(0, 10)) {
       if (!t?.src || !t?.relation || !t?.dst) continue;
@@ -659,6 +737,7 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
         confidence: tUntrusted ? 0.3 : 0.4,
       });
       if (r.ok && !r.duplicate) triples++;
+      if (r.ok && !r.duplicate && r.orphan) orphanTriples++;
     }
   }
   // 全局用户画像:挂到规范 person-primary、写 global 图(与项目 triples 分流)。
@@ -772,6 +851,7 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
   result.forgets = forgets;
   if (refused > 0) result.refused = refused;
   result.triples = triples;
+  if (orphanTriples) result.orphanTriples = orphanTriples;
   result.profiles = profiles;
   result.relViolations = relViolations;
   if (scopeEscalated) result.scopeEscalated = scopeEscalated;
@@ -842,6 +922,9 @@ export function formatReflectResult(r: ReflectResult): string {
   if (r.promotions) parts.push(`印证转正${r.promotions}`);
   if (r.demotions) parts.push(`反证降级${r.demotions}`);
   if (r.relViolations) parts.push(`违${r.relViolations}`);
+  // 孤岛边（两端都是本轮新建的实体）必须被看见：它不会接进任何既有主干，图就是碎点。
+  // 只在真出现时才输出，避免常态多一个恒为 0 的字段。
+  if (r.orphanTriples) parts.push(`孤岛${r.orphanTriples}`);
   // R13:压缩候选的消费量必须出现在反思摘要里。不报这一项时，「候选队列空」与
   // 「压缩这条通道压根没产出」在日志里长得一模一样——实测就是这样把一条正常运转的
   // 通道误判成没通电的。只在真消费过时才输出，避免常态多一个恒为 0 的噪声字段。

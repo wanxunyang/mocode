@@ -86,6 +86,7 @@ export const memoryGraphTool: Tool = {
         `溯源分布: ${prov || '(无)'}`,
         `跨 scope 关系使用(观察用,非错误): project 用画像关系 ${s.crossScopeRelationUse.projectUsesProfileRel} 条 | global 用项目关系 ${s.crossScopeRelationUse.globalUsesProjectRel} 条`,
         `global 图指向本仓库源码路径的边: ${s.globalRepoPathEdges}(守卫生效后应为 0)`,
+        `结构: 连通块 ${s.structure.components} · 最大块 ${s.structure.largestComponent}(${pct(s.structure.largestComponent, s.entities)}) · 孤立点 ${s.structure.isolatedEntities} · 纯孤岛边 ${s.structure.orphanEdges} · 跨 scope 同 id 副本 ${s.duplicateIds}`,
         formatRecallStats(),
       ].join('\n');
     }

@@ -1270,16 +1270,34 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
         }
         return current;
       };
-      const nodes = graph.entities
-        .filter((entity) => !entity.mergedInto)
-        .map((entity) => ({
-          id: entity.id,
-          name: entity.name,
-          type: entity.type ?? 'unknown',
-          scope: entity.scope,
-          summary: entity.summary,
-          updatedAt: entity.updatedAt,
-        }));
+      /**
+       * 同一个 id 可能在两个 scope 的文件里各有一份(实体 id 由名字 slug 得来,不看 scope)。
+       * 实测 `hangzhou`/`mocode`/`person-primary` 等 6 个 id 两图都有:合并后 305 个节点只对应
+       * 299 个唯一 id,渲染层按 id 建 Map → 第二个 `<g>` 覆盖第一个、第一个永远收不到 transform,
+       * 表现为永久冻结的假孤点。这里只保留信息更全的一份,不让重复 id 流到协议里。
+       */
+      const richness = (entity: (typeof graph.entities)[number]): number => {
+        let score = 0;
+        const type = (entity.type ?? '').trim();
+        if (type && type !== 'unknown') score += 4;
+        if ((entity.summary ?? '').trim()) score += 2;
+        if (entity.name.trim() && entity.name.trim().toLowerCase() !== entity.id.toLowerCase()) score += 1;
+        return score;
+      };
+      const byId = new Map<string, (typeof graph.entities)[number]>();
+      for (const entity of graph.entities) {
+        if (entity.mergedInto) continue;
+        const current = byId.get(entity.id);
+        if (!current || richness(entity) > richness(current)) byId.set(entity.id, entity);
+      }
+      const nodes = [...byId.values()].map((entity) => ({
+        id: entity.id,
+        name: entity.name,
+        type: entity.type ?? 'unknown',
+        scope: entity.scope,
+        summary: entity.summary,
+        updatedAt: entity.updatedAt,
+      }));
       const nodeIds = new Set(nodes.map((node) => node.id));
       const edges = graph.edges
         .filter((edge) => !edge.invalidAt)
