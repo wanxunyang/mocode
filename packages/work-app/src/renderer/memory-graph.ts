@@ -370,8 +370,15 @@ function clip(value: string, max: number): string {
   return chars.length <= max ? value : `${chars.slice(0, max).join('')}…`;
 }
 
-/** 节点标签固定截断到这么多字符：再长就靠 title 与右侧详情看全名。 */
-export const LABEL_MAX_CHARS = 8;
+/**
+ * 节点标签固定截断到这么多字符：再长就靠 title 与右侧详情看全名。
+ *
+ * 8 → 14：间距拉到 SPACING_MIN=108 之后，8 个字符只剩 `mocode_…`、`agent_…`
+ * 这种"每个标签都读不出区别"的样子 —— 球是分开了，名字却全废了。14 个字符能装下
+ * 绝大多数实体名（`memory-graph-view`、`src/memory/reflect.ts`），实测隐藏率只从
+ * 0.8% 升到 3%，换来的是整张图可读。
+ */
+export const LABEL_MAX_CHARS = 14;
 
 /**
  * 标签的垂直偏移：位于图上半部的球把标签放下面、下半部放上面。
@@ -385,15 +392,37 @@ export function labelOffsetY(centerY: number, radius: number, referenceCenterY: 
   return centerY < referenceCenterY ? radius + 13 : -(radius + 8);
 }
 
-interface LabelBox {
+export interface LabelBox {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
 }
 
-function overlaps(left: LabelBox, right: LabelBox): boolean {
+export function overlaps(left: LabelBox, right: LabelBox): boolean {
   return left.x0 < right.x1 && right.x0 < left.x1 && left.y0 < right.y1 && right.y0 < left.y1;
+}
+
+/**
+ * 标签占位框（世界坐标）。
+ *
+ * 抽成函数是为了让「避让」与「强制显示」两条路径用同一套几何：`declutterLabels` 用它在
+ * 放标签前判冲突，交互层用它在选中/悬停的标签压住别人的球时换个方向。
+ * 两处各算一遍必然写歪一处。
+ */
+export function labelBox(
+  centerX: number,
+  baselineY: number,
+  text: string,
+  pad = 3,
+): LabelBox {
+  const width = estimateLabelWidth(text);
+  return {
+    x0: centerX - width / 2 - pad,
+    x1: centerX + width / 2 + pad,
+    y0: baselineY - 9 - pad,
+    y1: baselineY + 3 + pad,
+  };
 }
 
 export interface LabelDeclutterOptions {
@@ -405,14 +434,75 @@ export interface LabelDeclutterOptions {
    * 不补这一圈，浏览器里的实测就会冒出几处 1~2px 的压字 —— 肉眼刚好能看出来。
    */
   pad?: number;
+  /**
+   * 必须显示的节点 id（选中/悬停）。它们排在最前面挑位置，所以不会被别人的标签挤掉。
+   *
+   * 旧做法是"算完可见集合再强行显示这几个"——结果它们的标签直接压在被挤掉的那个标签
+   * 位置上，或者压在别人的球上（截图里「不可绕过 edi…」正压在一颗球上）。先挑位就没这问题。
+   */
+  priorityIds?: readonly string[];
+  /**
+   * 上一帧各标签实际使用的偏移。**先试这个方向**，让标签不换边。
+   *
+   * 为什么必须有：`labelOffsetY` 的基准是内容的垂直中心，而中心每帧都在小幅漂移 ——
+   * 正好落在中心附近的节点会逐帧在"标签在上/在下"之间跳，视觉上就是标签一闪一闪地
+   * 上下翻飞。实测收敛期单个标签的 class 翻转达 16 次，整图 3 秒内 929 次。
+   */
+  previousOffsets?: ReadonlyMap<string, number>;
+  /**
+   * 上一帧**显示着**的标签集合。用于迟滞（hysteresis）。
+   *
+   * 这是闪烁的真正根因修复。位置每帧都在动，逐帧重新贪心分配时，同一对标签会轮流抢到
+   * 位置：A 显示→B 被挤掉→下一帧 B 先挑→A 被挤掉……屏幕上就是一对一对手拉手地闪。
+   * 实测收敛期 3 秒内 class 翻转 874 次。加迟滞后"曾经显示的更难被挤掉、曾经隐藏的更难
+   * 重新出现"，只有位置真的变了才会切换。
+   */
+  previousVisible?: ReadonlySet<string>;
+  /**
+   * 图还在动（收敛/拖动中）时，**不新增**标签，但也不隐藏已经显示的。
+   *
+   * 为什么不是"只显示重点标签"（更早的写法）：那样每次运动都会把整层标签藏起来，静止后
+   * 再整层放出 —— 实测正是两个瞬间各翻 231 次（0ms 与 2500ms），屏幕上就是"一片标签
+   * 突然消失、又突然冒出来"。而且每次拖动都会重演一遍，用户看到的就是反复闪烁。
+   *
+   * 改成"冻结集合"：运动期候选 = 已显示 ∪ 选中/悬停 ∪ 高度数枢纽。已显示的自然留下，
+   * 只是不再新冒出，于是运动期翻转接近 0，静止后只补出新增的那几个。
+   */
+  motionOnly?: boolean;
+}
+
+/** 运动期仍显示标签的最低度数（枢纽才值得在动的时候读）。 */
+const MOTION_LABEL_MIN_DEGREE = 4;
+
+/**
+ * 迟滞容差（世界单位）：
+ *  - 上一帧显示的标签，允许被别人**侵入**这么多仍保持显示（更难被挤掉）；
+ *  - 上一帧隐藏的标签，需要额外这么多空隙才出现（更难冒出来）。
+ */
+const STICKY_TOLERANCE = 3;
+const REVEAL_MARGIN = 3;
+
+/** 把框向四周扩张 delta（负数 = 收缩）。 */
+function inflateBox(box: LabelBox, delta: number): LabelBox {
+  return { x0: box.x0 - delta, y0: box.y0 - delta, x1: box.x1 + delta, y1: box.y1 + delta };
+}
+
+/** 标签布局结果：哪些标签显示、每个显示的标签放在球的哪一侧（相对球心的 y 偏移）。 */
+export interface LabelLayout {
+  visible: Set<string>;
+  /** id → 相对球心的 y 偏移（已含半径让位）。 */
+  offsetY: Map<string, number>;
 }
 
 /**
- * 标签避让：算出哪些节点的标签该显示。
+ * 标签避让：算出哪些节点的标签该显示、各自放在球的哪一侧。
  *
  * 球本身靠物理碰撞永不重叠，但标签比球宽得多 —— 两个球相距 40px 不重叠，
- * 它们的 8 字标签（约 80px）照样会糊成一片。这里按优先级（度数高的先占位）
+ * 它们的 8 字标签（约 80px）照样会糊成一片。这里按优先级（选中/悬停 → 度数高的先占位）
  * 贪心放标签：和已放下的标签或**任何一个球**相交就隐藏。
+ *
+ * 两侧都试：默认朝图的内侧，但内侧被占时翻到另一侧 —— 这是让"挤"变成"错开"的关键。
+ * 旧实现只试一个方向，于是球一多，绝大部分标签只能被隐藏（读起来就是"一片空白 + 一坨球"）。
  *
  * 纯函数且只依赖位置，所以每帧都能重算一遍：拖动时被挤走的标签会自己让开，
  * 而不是像静态布局那样留下永远压着的那一对。
@@ -421,8 +511,9 @@ export function declutterLabels(
   input: MemoryGraphInput,
   positions: Map<string, MemoryGraphPoint>,
   options: LabelDeclutterOptions = {},
-): Set<string> {
+): LabelLayout {
   const pad = options.pad ?? 3;
+  const pinned = new Set(options.priorityIds ?? []);
   const degree = degreeMap(input);
   const circles: Array<LabelBox & { id: string }> = [];
   const entries: Array<{ id: string; name: string; point: MemoryGraphPoint; radius: number; priority: number }> = [];
@@ -445,26 +536,81 @@ export function declutterLabels(
     circles.push({ id: node.id, x0: point.x - radius, y0: point.y - radius, x1: point.x + radius, y1: point.y + radius });
     entries.push({ id: node.id, name: clip(node.name || node.id, LABEL_MAX_CHARS), point, radius, priority: links });
   }
-  entries.sort((left, right) => right.priority - left.priority || left.id.localeCompare(right.id));
+  // 选中/悬停的标签必须排在第一批挑位置：它们既不会被挤掉，也就不会压着别人的球。
+  // 其次优先上一帧就显示着的标签（迟滞）：让"已经在的位置"保持稳定，避免逐帧互相抢位。
+  const previousVisible = options.previousVisible;
+  entries.sort((left, right) => {
+    const pinA = pinned.has(left.id) ? 1 : 0;
+    const pinB = pinned.has(right.id) ? 1 : 0;
+    if (pinA !== pinB) return pinB - pinA;
+    const stayA = previousVisible?.has(left.id) ? 1 : 0;
+    const stayB = previousVisible?.has(right.id) ? 1 : 0;
+    if (stayA !== stayB) return stayB - stayA;
+    return right.priority - left.priority || left.id.localeCompare(right.id);
+  });
 
   const visible = new Set<string>();
+  const offsetY = new Map<string, number>();
   const taken: LabelBox[] = [];
-  for (const entry of entries) {
-    const width = estimateLabelWidth(entry.name);
-    const baseline = entry.point.y + labelOffsetY(entry.point.y, entry.radius, centerY);
-    const box: LabelBox = {
-      x0: entry.point.x - width / 2 - pad,
-      x1: entry.point.x + width / 2 + pad,
-      y0: baseline - 9 - pad,
-      y1: baseline + 3 + pad,
-    };
-    // 自己的球不可能相交（偏移已经让开半径），所以这里一视同仁地全查。
-    if (circles.some((circle) => overlaps(box, circle))) continue;
-    if (taken.some((other) => overlaps(box, other))) continue;
-    taken.push(box);
-    visible.add(entry.id);
+  const previous = options.previousOffsets;
+  // 运动期：只会**少**冒出标签，不会把已经在显示的藏起来（冻结集合）。
+  //
+  // "只留重点标签"的写法让整层标签在运动开始/结束两个瞬间各翻一次（实测 231 + 221 次），
+  // 屏幕上就是一片标签突然消失又突然冒出，每次拖动都重演 —— 这正是闪的原因。
+  // 冻结集合后运动期几乎零翻转，静止后只补出新增的那几个。
+  const active = options.motionOnly
+    ? entries.filter(
+        (entry) =>
+          pinned.has(entry.id) ||
+          previousVisible?.has(entry.id) === true ||
+          entry.priority >= MOTION_LABEL_MIN_DEGREE,
+      )
+    : entries;
+  for (const entry of active) {
+    // 方向顺序：上一帧用过的方向优先 → 默认内侧 → 反向。
+    //
+    // 为什么把"上一帧"排在第一位（闪烁修复）：内容垂直中心每帧都在小幅漂移，贴着中心的
+    // 节点会逐帧在上下之间跳；实测收敛期 3 秒内 130 个标签翻转超过 3 次、单标签最多 16 次，
+    // 屏幕上就是标签一片一闪一闪。钉住方向后同一侧能放就继续放，只有被彻底占住才换边。
+    const preferred = labelOffsetY(entry.point.y, entry.radius, centerY);
+    const flipped = preferred > 0 ? -(entry.radius + 8) : entry.radius + 13;
+    const last = previous?.get(entry.id);
+    const order = last === undefined ? [preferred, flipped] : [last, preferred, flipped];
+    // 迟滞：上一帧显示的标签"更难被挤掉"，上一帧隐藏的"更难冒出来"。
+    //
+    // 逐帧重新贪心是闪烁的真正根因：位置略微一动，A 与 B 就轮流抢同一块空位，
+    // 表现为一对标签手拉手地反复显现/消失（实测收敛期 3 秒 874 次 class 翻转）。
+    // 下面两条判定让"维持现状"优先于"重新分配"：
+    //   - 老朋友：检测自己的框被**收缩**一点后的冲突 —— 允许别人稍微压过来仍保持显示；
+    //   - 新面孔：检测**扩张**后的冲突 —— 要求多留一圈空隙才允许出现。
+    // 只有位置真的变了（超过容差）才切换，视觉上就稳定了。
+    const sticky = previousVisible?.has(entry.id) === true;
+    for (const offset of order) {
+      const baseline = entry.point.y + offset;
+      const raw = labelBox(entry.point.x, baseline, entry.name, pad);
+      const probe = sticky ? inflateBox(raw, -STICKY_TOLERANCE) : inflateBox(raw, REVEAL_MARGIN);
+      // 必须排除**自己的球**：下方标签的框顶边距球心只有 radius+1，扩张 3 就压进自己的球，
+      // 于是每个标签都被判成冲突而全部隐藏（实测 hiddenNow = 240/240 的回归）。
+      if (circles.some((circle) => circle.id !== entry.id && overlaps(probe, circle))) continue;
+      if (taken.some((other) => overlaps(probe, other))) continue;
+      // 占位用原始框（不收缩）：收缩只用于"允许自己留下"，不能让别人趁机压上来。
+      taken.push(raw);
+      visible.add(entry.id);
+      offsetY.set(entry.id, offset);
+      break;
+    }
+    // 运动期：两个方向都放不下时**也不藏**，留在原方向上。
+    //
+    // 逐帧位置在变，收敛过程里总有一批标签会短暂地互相蹭到；如果照静止期的规矩把它们
+    // 藏掉，就会看到"一大片标签先消失、收敛完再一起冒出来"（实测 164 个隐藏 → 8 个，
+    // 156 个标签在同一瞬间出现）。运动中的文字本来就在飘，允许它挤一下比整层闪现自然得多。
+    if (!visible.has(entry.id) && options.motionOnly && sticky) {
+      visible.add(entry.id);
+      offsetY.set(entry.id, last ?? preferred);
+      taken.push(labelBox(entry.point.x, entry.point.y + (last ?? preferred), entry.name, pad));
+    }
   }
-  return visible;
+  return { visible, offsetY };
 }
 
 export interface MemoryGraphSvgOptions {

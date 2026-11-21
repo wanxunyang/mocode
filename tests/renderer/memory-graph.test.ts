@@ -15,6 +15,7 @@ import {
   GRAPH_WIDTH,
   MAX_NODES,
   degreeMap,
+  declutterLabels,
   escapeSvg,
   layoutGraph,
   memoryGraphSvg,
@@ -193,4 +194,62 @@ test('escapeSvg 覆盖五个危险字符', () => {
 test('画布常量与默认 viewBox 一致（改一处忘另一处会红）', () => {
   const svg = memoryGraphSvg(input, layoutGraph(input));
   assert.ok(svg.includes(`viewBox="0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}"`));
+});
+
+/**
+ * 标签显隐的三条规矩（都是"一闪一闪"的回归护栏）。
+ *
+ * 闪的真正根因不是位置抖动，而是**整层标签一起切换**：收敛期把可见集合压成"重点标签"，
+ * 静止后再一次性放出来，屏幕上就是一片字突然消失又突然冒出来。这里锁住的是新的约定：
+ * 运动期只做减法（不新增），但绝不把已经在显示的那层藏掉。
+ */
+// 三个球挤在同一点、名字也长：上下两侧只够放两个标签，第三个在任何模式下都无位可放。
+// 这正是"收敛期一片标签被挤掉"的最小复现 —— 物理上重叠的球会被分离力推开，
+// 但一瞬间的拥挤足以让整层标签被判成冲突。
+const overlapInput: MemoryGraphInput = {
+  nodes: ['a', 'b', 'c'].map((id) => ({
+    id,
+    name: `${id}${id}${id}${id}${id}${id}${id}${id}${id}${id}${id}${id}`,
+    type: 'fact',
+    scope: 'project' as const,
+  })),
+  edges: [],
+};
+const overlapPositions = new Map(['a', 'b', 'c'].map((id) => [id, { x: 0, y: 0 }] as const));
+
+test('运动期不藏掉已经在显示的标签（即使此刻无位可放）', () => {
+  const frozen = declutterLabels(overlapInput, overlapPositions, {
+    motionOnly: true,
+    previousVisible: new Set(['a', 'b', 'c']),
+  });
+  assert.deepEqual([...frozen.visible].sort(), ['a', 'b', 'c'], '冻结集合：已显示的标签全部留在原处');
+
+  const settled = declutterLabels(overlapInput, overlapPositions, {
+    motionOnly: false,
+    previousVisible: new Set(['a', 'b', 'c']),
+  });
+  assert.ok(settled.visible.size < 3, '静止期照旧按冲突隐藏，不能三个都压上去');
+});
+
+test('运动期不新增标签：不在冻结集合里的低度数节点不冒出', () => {
+  const frozen = declutterLabels(overlapInput, overlapPositions, {
+    motionOnly: true,
+    previousVisible: new Set(['a']),
+  });
+  assert.deepEqual([...frozen.visible], ['a'], '只保留上一帧就有的那个');
+
+  // 度数够高的枢纽例外：运动中也值得读它的名字。
+  const hub: MemoryGraphInput = {
+    nodes: [
+      { id: 'hub', name: 'hub', type: 'fact', scope: 'project' },
+      ...Array.from({ length: 5 }, (_, index) => ({ id: `p${index}`, name: `p${index}`, scope: 'project' as const })),
+    ],
+    edges: Array.from({ length: 5 }, (_, index) => ({ id: `e${index}`, src: 'hub', dst: `p${index}`, relation: 'r' })),
+  };
+  const positions = new Map([
+    ['hub', { x: 0, y: 0 }],
+    ...Array.from({ length: 5 }, (_, index) => [`p${index}`, { x: index * 200, y: 0 }] as const),
+  ]);
+  const withHub = declutterLabels(hub, positions, { motionOnly: true, previousVisible: new Set<string>() });
+  assert.ok(withHub.visible.has('hub'), '度数 5 的枢纽在运动期仍应显示');
 });

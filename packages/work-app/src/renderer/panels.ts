@@ -1073,7 +1073,8 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
       const shown = typeFilter === 'all' ? entries : entries.filter((entry) => (str(entry.type) || 'unknown') === typeFilter);
       body =
-        `<div class="settings-block">${memoryStats(counts)}<div class="memory-overview-actions"><button class="btn-ghost" data-open-graph>${api.t('memory.openGraph')}</button><span class="memory-entry-count">${api.escapeHtml(api.t('memory.entryCount', { n: entries.length }))}</span></div></div>` +
+        // 「打开图谱」只在顶部搜索行留一个：概览里再放一个是重复入口，纯噪音。
+        `<div class="settings-block">${memoryStats(counts)}<div class="memory-overview-actions"><span class="memory-entry-count">${api.escapeHtml(api.t('memory.entryCount', { n: entries.length }))}</span></div></div>` +
         `<div class="settings-block">${entries.length ? memoryTypeFilters(entries, typeFilter) : ''}<div class="memory-grid">${
           shown.length ? shown.map(memoryCard).join('') : emptyBlock(api.t('memory.none'))
         }</div></div>`;

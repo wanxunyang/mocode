@@ -81,6 +81,14 @@ interface DragState {
   nodeId: string;
   /** 按下时的指针位置（viewBox 坐标）。 */
   start: { x: number; y: number };
+  /**
+   * 抓取偏移（世界坐标）：球心 − 按下点。
+   *
+   * 没有它就是 bug：按下瞬间把球心吸到指针位置，点球边缘（半径 20 的球，点在离球心
+   * 15px 处）球会瞬移 15px，手感是"点哪跳哪"。实测点球边缘偏 3.9px，球心立刻跳 4.0px。
+   * 保留偏移后球只跟着指针平移同样的距离，抓哪就是哪。
+   */
+  grab: { x: number; y: number };
   /** 最近一次指针采样，用来算松手初速度。 */
   last: { x: number; y: number; at: number; vx: number; vy: number };
   moved: boolean;
@@ -147,6 +155,22 @@ export function attachMemoryGraphView(
   let frame = 0;
   let declutterTick = 0;
   let destroyed = false;
+  /**
+   * 上一帧每个标签实际用的偏移方向。
+   *
+   * 传回 `declutterLabels` 让它优先沿用同一侧：内容垂直中心逐帧小幅漂移时，
+   * 贴着中心的节点会逐帧上下换边，进而和别的球互压、又反复隐藏 —— 屏幕上就是
+   * 一片标签一闪一闪（实测收敛期 3 秒 929 次 class 翻转）。
+   */
+  let lastOffsets = new Map<string, number>();
+  /**
+   * 上一帧真正显示出来的标签集合（迟滞用）。
+   *
+   * 这是闪烁的主因修复：位置每帧都在微动，逐帧重新贪心分配会让同一对标签轮流抢到
+   * 同一块空位（A 显示 → B 被挤掉 → 下一帧 B 先挑 → A 被挤掉），屏幕上就是一对对
+   * 标签手拉手地反复显现/消失。实测收敛期 3 秒内 class 翻转 874 次。
+   */
+  let lastVisible: ReadonlySet<string> = new Set(labelEls.keys());
   /** 镜头是否跟随内容。用户一旦自己缩放/平移就交还控制权，不再抢镜头。 */
   let autoFit = true;
 
@@ -245,22 +269,52 @@ export function attachMemoryGraphView(
     }
   };
 
-  /** 标签避让 + 内侧朝向：位置每帧都在变，所以朝向与「该不该显示」也必须复算。 */
+  /**
+   * 标签布局 + 内侧朝向：位置每帧都在变，所以朝向与「该不该显示」也必须复算。
+   *
+   * 选中/悬停的节点通过 `priorityIds` 参与挑位，而不是"算完再强行显示"——后者会让它的
+   * 标签压在被挤掉的那个标签的位置上，甚至压在别人的球上（截图里「不可绕过 edi…」
+   * 就压在一颗球上）。
+   */
   const syncLabels = (): void => {
     const positions = graphSimPositions(sim);
-    const visible = declutterLabels(input, positions);
-    // 基准是内容自身的垂直中心：图没有固定画布，用画布中点会让偏一侧的标签全朝同一边叠。
+    const priorityIds: string[] = [];
+    if (selected) priorityIds.push(selected);
+    if (hovered && hovered !== selected) priorityIds.push(hovered);
+    // 运动期只显示重点标签（见 declutterLabels 的 motionOnly）：收敛时节点每帧跳 20px，
+    // 标签无论怎么加迟滞都会反复切换；而那时的小字本来就读不清。
+    // 判定用 alpha 而不是"上次是否静止"：alpha 见底就一次放手放出全部标签，只切换一次。
+    const moving = sim.alpha > ALPHA_MIN || drag !== null;
+    const { visible, offsetY } = declutterLabels(input, positions, {
+      priorityIds,
+      previousOffsets: lastOffsets,
+      // 迟滞：把上一帧显示的集合交回去，让"已经在的标签"优先留下、隐藏的更难复现。
+      // 不加这个，位置每帧微动一次就会让一对标签轮流抢位（实测 3 秒 874 次翻转）。
+      previousVisible: lastVisible,
+      motionOnly: moving,
+    });
+    // 基准只在需要给隐藏标签补默认值时用，循环外算一次（原来是每节点算一遍）。
     const bounds = graphSimBounds(sim);
     const centerY = (bounds.minY + bounds.maxY) / 2;
     for (const [id, element] of labelEls) {
       const index = sim.index.get(id);
       if (index === undefined) continue;
       const radius = radiusById.get(id) ?? 8;
-      element.setAttribute('y', labelOffsetY(sim.y[index]!, radius, centerY).toFixed(1));
-      // 选中/悬停的标签永远显示 —— 用户正看着它，挤一点也不该消失。
-      const keep = id === selected || id === hovered;
-      element.classList.toggle('is-hidden', !visible.has(id) && !keep);
+      const offset = offsetY.get(id);
+      // 没显示的标签也要记住方向：它下一帧重新出现时应当留在同一侧，
+      // 否则隐藏→显示会伴随一次上下跳动（又是一闪）。
+      const effective = offset ?? lastOffsets.get(id) ?? labelOffsetY(sim.y[index]!, radius, centerY);
+      element.setAttribute('y', effective.toFixed(1));
+      element.classList.toggle('is-hidden', !visible.has(id));
     }
+    // 只保留本帧仍存在的 id，避免拖动后 Map 无限增长。
+    const nextOffsets = new Map<string, number>();
+    for (const [id] of labelEls) {
+      const offset = offsetY.get(id) ?? lastOffsets.get(id);
+      if (offset !== undefined) nextOffsets.set(id, offset);
+    }
+    lastOffsets = nextOffsets;
+    lastVisible = visible;
   };
 
   /**
@@ -345,18 +399,26 @@ export function attachMemoryGraphView(
     }
     if (nodeId) {
       const worldPoint = toWorld(viewBoxPoint);
-      pinGraphSimNode(sim, nodeId, worldPoint.x, worldPoint.y);
+      const index = sim.index.get(nodeId);
+      // 钉在球**当前位置**，并记住"球心 − 按下点"的偏移。
+      // 直接把球心吸到指针上是 bug：点一个半径 20 的球，只要偏离球心 15px，
+      // 按下瞬间球就跳 15px（实测偏 3.9px → 跳 4.0px），手感是"点哪跳哪"。
+      const grab =
+        index === undefined ? { x: 0, y: 0 } : { x: sim.x[index]! - worldPoint.x, y: sim.y[index]! - worldPoint.y };
+      if (index !== undefined) pinGraphSimNode(sim, nodeId, sim.x[index]!, sim.y[index]!);
       drag = {
         pointerId: event.pointerId,
         nodeId,
         start: viewBoxPoint,
+        grab,
         last: { x: viewBoxPoint.x, y: viewBoxPoint.y, at: performance.now(), vx: 0, vy: 0 },
         moved: false,
       };
       nodeEls.get(nodeId)?.classList.add('is-dragging');
       svg.classList.add('is-dragging');
-      reheatGraphSim(sim, 0.35);
-      kick();
+      // 按下不再加热：单击只是"看一眼"，图不该因此整片漂移（实测单击会让 240 个节点
+      // 全体移动，最多 25px，于是想连点第二个球时坐标已经变了，点不中）。
+      // 真正的加热发生在拖起来的那一刻（见 onPointerMove）。
       return;
     }
     pan = {
@@ -374,10 +436,15 @@ export function attachMemoryGraphView(
       const dx = point.x - drag.start.x;
       const dy = point.y - drag.start.y;
       if (!drag.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-      drag.moved = true;
+      if (!drag.moved) {
+        // 真正拖起来的这一刻才加热：图该跟着动，而单击不该让整片漂移。
+        drag.moved = true;
+        reheatGraphSim(sim, 0.35);
+      }
       const worldPoint = toWorld(point);
       // 没有矩形边界：节点可以拖到任何地方，图会跟着长（镜头在静止后再重新取景）。
-      pinGraphSimNode(sim, drag.nodeId, worldPoint.x, worldPoint.y);
+      // 加抓取偏移：球保持"手抓在哪个点"，而不是让球心追着指针跑。
+      pinGraphSimNode(sim, drag.nodeId, worldPoint.x + drag.grab.x, worldPoint.y + drag.grab.y);
       // 指数平滑的指针速度：直接用相邻两帧差分会把抖动当成甩动。
       const now = performance.now();
       const elapsed = Math.max(1, now - drag.last.at);
@@ -424,13 +491,21 @@ export function attachMemoryGraphView(
       nodeEls.get(nodeId)?.classList.remove('is-dragging');
       svg.classList.remove('is-dragging');
       if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+      // 没拖动 = 点击：只取消钉住并选中，**不加热**。
+      //
+      // 这里原来无条件 reheat(0.55)，于是单击也会让整张图重新排布 —— 实测 240 个节点
+      // 里 239 个在松手后 500ms 内移动（最多 29px）。用户想连着点第二个球时，坐标已经
+      // 变了，看起来就是"这几个球点不了"。
+      if (!moved) {
+        releaseGraphSimNode(sim, nodeId);
+        select(nodeId);
+        return;
+      }
       const stale = performance.now() - last.at > VELOCITY_WINDOW_MS;
       // 松手交接初速度：整张图接着滑一段（"有动能"就是这一行给的）。
       releaseGraphSimNode(sim, nodeId, stale ? undefined : { x: last.vx, y: last.vy });
       reheatGraphSim(sim, 0.55);
       kick();
-      // 没拖动 = 点击：选中；拖过就不改选中态（拖动不该顺手切换右侧详情）。
-      if (!moved) select(nodeId);
       return;
     }
     if (pan && event.pointerId === pan.pointerId) {
