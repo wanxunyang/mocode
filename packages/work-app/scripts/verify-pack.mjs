@@ -34,8 +34,10 @@ function platformLayout() {
 }
 
 const layout = platformLayout();
+// --dir 一律解析成绝对路径：相对路径会让后面的 createRequire 与 spawn 以**当前工作目录**为基准，
+// 报出一堆「裸导入无法解析」「可执行文件 ENOENT」的假失败（实测踩过）。
 const candidates = explicitDir
-  ? [explicitDir]
+  ? [path.resolve(explicitDir)]
   : (Array.isArray(layout.unpacked) ? layout.unpacked : [layout.unpacked]).map((name) => path.join(appRoot, 'release', name));
 const unpackedDir = candidates.find((dir) => existsSync(dir));
 if (!unpackedDir) {

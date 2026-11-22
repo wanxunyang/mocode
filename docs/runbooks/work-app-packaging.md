@@ -142,6 +142,7 @@ Remove-Item Env:\ELECTRON_RUN_AS_NODE
   原生模块的解包交给默认的 `smartUnpack` 即可：它按「路径含 `node_modules` + 文件是 `.node`/`.dll`/`.exe` 或二进制无扩展名」判定，node-pty 与 sherpa-onnx 都能命中。解包结果由 `scripts/verify-pack.mjs` 第 3 项验收 —— **用产物验收代替配置声明**，以后新增原生依赖也不必再改 build 字段。
 - **`-c.npmRebuild=false` 必须带**：workspaces 下 builder 会给 appDir 跑 `npm install --production`，作用域是根项目，会把 hoisted 的 devDependencies 删掉（之后报「找不到 tsc」）。脚本里已固化。
 - **打包产物删不掉**（`EBUSY` / `WinError 32` / 回收站失败）：本机有 safe-delete 钩子把删除路由到回收站且 fail-closed，加上 Windows 安全软件对新文件的短暂句柄，会让单次 `rmtree` 失败。带退避重试可解；必要时 `CODEBUDDY_SAFE_DELETE_ENABLED=0` 关掉钩子。文件本身没被锁（`r+` 能打开）——别去杀进程。
-- **release 目录残留会打断重跑**：第二次打包时 app-builder 清空 `win-unpacked` 会撞上残留锁。换 `-c.directories.output=<新目录>` 或先清干净。
+- **release 目录残留会打断重跑**：第二次打包时 app-builder 清空 `win-unpacked` 会撞上残留锁，只抛一段 Go 栈 + `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`，看不出该做什么。现在 `pack:*` 的第一步固定是 `node scripts/clean-pack.mjs <平台>`：它先删 `release/<平台>-unpacked`，删不动就把**具体是哪个文件被占**列出来并给出三条处置建议（关掉从 release 启动的 MoCode Work / 重启终端或机器 / 确认没有别的打包在跑），以非零码退出，不会走到 electron-builder 才莫名其妙地失败。用 `-c.directories.output` 换了输出目录时，要给这个脚本设同样的 `MOCODE_PACK_OUTPUT`，否则清的是老目录。
+  这类占用通常是**孤儿句柄**：进程已退出但引用计数没释放，删除、重命名都报 sharing violation，而 Restart Manager（`RmGetList`）查不到持有者 —— 别去找进程杀，重启后自然释放。
 - **`signAndEditExecutable: false`** 只在无法补齐 winCodeSign 缓存时作为临时退路；关掉后 exe 图标不会换（仍是默认 Electron 图标）。正常应保持开启。
 - **临时目录删不掉（EPERM）**：冒烟拉起宿主后立刻删 `<tmp>/mocode-pack-smoke-*` 会撞锁。`verify-pack.mjs` 已等子进程真正退出再删，删不掉只打 note 不算失败。
