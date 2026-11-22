@@ -6,6 +6,57 @@ import type { McpServerSpec } from './types.js';
 const clients = new Map<string, McpClient>();
 let startupWarnings: string[] = [];
 
+/**
+ * 维护 / 内省类远程工具名的后缀。这些工具与「本轮编码任务」无关,却和别的工具一样
+ * 每轮把 JSON schema 发进请求(固定开销),模型几乎永远不会主动调用。
+ *
+ * 只在 server **没有**配置 includeTools 时生效——显式白名单是用户的明确意图,
+ * 不能被这里静默改写。想保留某个被裁掉的工具,写 includeTools 或 excludeTools 明确的补集。
+ * 与 tokless 的 bounded MCP proxy 同策略(Context Mode 9→4、ProjectMem 17→5)。
+ */
+const MAINTENANCE_TOOL_SUFFIXES: readonly string[] = [
+  'stat',
+  'stats',
+  'doctor',
+  'info',
+  'version',
+  'health',
+  'ping',
+  'upgrade',
+  'purge',
+  'login',
+  'logout',
+  'resume',
+];
+
+/** `MOCODE_MCP_TOOL_FILTER=false` 关闭默认裁剪(逐 server 的 includeTools/excludeTools 仍生效)。 */
+function defaultToolFilterEnabled(): boolean {
+  return process.env.MOCODE_MCP_TOOL_FILTER !== 'false';
+}
+
+function isMaintenanceTool(remoteName: string): boolean {
+  const lower = remoteName.toLowerCase();
+  return MAINTENANCE_TOOL_SUFFIXES.some(
+    (suffix) => lower === suffix || lower.endsWith(`_${suffix}`) || lower.endsWith(`-${suffix}`),
+  );
+}
+
+/** getMcpTools 最近一次计算的工具面统计(供启动 banner 展示被裁掉的 schema)。 */
+export interface McpToolSurfaceStats {
+  /** 已注册给模型的工具数(实际进 schema 的部分)。 */
+  registered: number;
+  /** 因维护/内省类判断而被裁掉的工具数。 */
+  trimmed: number;
+  /** 被裁掉的完整工具名(`mcp__server__tool`),便于用户判断是否需要写白名单。 */
+  trimmedNames: string[];
+}
+
+let toolSurfaceStats: McpToolSurfaceStats = { registered: 0, trimmed: 0, trimmedNames: [] };
+
+export function getMcpToolSurfaceStats(): McpToolSurfaceStats {
+  return { ...toolSurfaceStats, trimmedNames: [...toolSurfaceStats.trimmedNames] };
+}
+
 export interface McpInitializeReport {
   connected: string[];
   warnings: string[];
@@ -35,6 +86,7 @@ export async function initializeAllMcp(): Promise<McpInitializeReport> {
 export function getMcpTools(): Tool[] {
   const usedNames = new Set<string>();
   const tools: Tool[] = [];
+  const trimmedNames: string[] = [];
   for (const client of clients.values()) {
     const serverPart = sanitizeName(client.name);
     for (const remote of client.cachedTools) {
@@ -42,6 +94,11 @@ export function getMcpTools(): Tool[] {
       const localName = `mcp__${serverPart}__${sanitizeName(remote.name)}`;
       if (usedNames.has(localName)) {
         startupWarnings.push(`MCP ${client.name} 的工具 ${remote.name} 名称冲突，已忽略`);
+        continue;
+      }
+      // 默认裁剪只在无显式白名单时生效:显式 includeTools 就是用户已经做过取舍。
+      if (defaultToolFilterEnabled() && !client.spec.includeTools && isMaintenanceTool(remote.name)) {
+        trimmedNames.push(localName);
         continue;
       }
       usedNames.add(localName);
@@ -70,6 +127,7 @@ export function getMcpTools(): Tool[] {
       });
     }
   }
+  toolSurfaceStats = { registered: tools.length, trimmed: trimmedNames.length, trimmedNames };
   return tools;
 }
 

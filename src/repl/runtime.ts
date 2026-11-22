@@ -20,7 +20,7 @@ import { registerToolsExtension } from '../tools/registry.js';
 import { startPrewarm, defaultWorkerUrl } from '../startup/prewarm.js';
 // 装配官方默认工具包:registry 不再顶层 import builtins(破模块循环),REPL 入口须显式装配。
 import '../tools/builtins/index.js';
-import { initializeAllMcp, getMcpTools, closeAllMcp } from '../mcp/index.js';
+import { initializeAllMcp, getMcpTools, getMcpToolSurfaceStats, closeAllMcp } from '../mcp/index.js';
 import { refreshChatTools, classifyChatError, type ChatMessage, type ChatUsage } from '../llm/index.js';
 import { renderChip, type ImageAttachment } from '../attachments/image.js';
 import { readClipboardAsAttachment } from '../attachments/clipboard.js';
@@ -509,8 +509,10 @@ export async function startRepl(
   // 落在内容区尾部,与启动期其它提示行为一致。
   void mcpReady.then((mcpReport) => {
     if (mcpReport.connected.length > 0) {
+      const surface = getMcpToolSurfaceStats();
+      const trimmedNote = surface.trimmed > 0 ? `,已裁 ${surface.trimmed} 个维护类工具` : '';
       layout.contentWrite(
-        `${ui.dim}  ↳ 已连接 MCP: ${mcpReport.connected.join(', ')} (${getMcpTools().length} 个工具;外部工具每次均需授权)${ui.reset}\n`,
+        `${ui.dim}  ↳ 已连接 MCP: ${mcpReport.connected.join(', ')} (${surface.registered} 个工具${trimmedNote};外部工具每次均需授权)${ui.reset}\n`,
       );
     }
     for (const warning of mcpReport.warnings) {

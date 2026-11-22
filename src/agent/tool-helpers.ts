@@ -6,7 +6,8 @@
  * 权限拒绝结果构造、mutation diff 旧内容预读、tool 结果回灌 history。
  *
  * 依赖说明:readDiffContext 用 jailResolve 直接 import(沙箱域,留待工具系统抽包统一处理);
- * pushToolResult 依赖 context/relevance/lifecycle/scheduler 的 metadata 登记,不改写历史正文。
+ * pushToolResult 依赖 context/relevance/lifecycle/scheduler 的 metadata 登记;它只在 push 时
+ * 对可重取工具结果做一次结构化压缩(原文可归档回捞),不对既有历史正文做任何改写。
  */
 
 import { readFileSync } from 'node:fs';
@@ -15,10 +16,10 @@ import type { ToolDiffContext, ToolDiffHunk } from './stages/contracts.js';
 import { defaultToolRuntime, type ToolOutcome, type ToolRuntime } from '../tools/registry.js';
 import { jailResolve } from '../sandbox/index.js';
 import { contextState, type ContextState } from '../session/compact.js';
-import { capToolResultForHistory } from '../session/compact.js';
 import { getActiveSessionStore } from '../session/store.js';
 import { getCurrentSessionId } from '../session/state.js';
 import { recordArtifact, knownEditTargets } from '../context/index.js';
+import { optimizeForPush } from '../context/push-optimize.js';
 import { createRelevancePruner } from '../context/relevance.js';
 import { isToolResultSuccess } from '../context/utils.js';
 import type { LifecycleEngine } from '../context/lifecycle.js';
@@ -205,9 +206,11 @@ export function readDiffContext(
 }
 
 /** 回灌 tool 结果到 history。
- *  正常路径只做单条 hard cap;原始 output 同时供 TUI 展示,因此用户与模型
- *  看到同一事实。Artifact/Relevance/Lifecycle 仅登记 metadata/provenance,
- *  不在这里改写旧正文;所有自动清理与压缩统一由 80% pressure scheduler 决定。 */
+ *  进 history 前有两道处理:①单条 hard cap;②可重取工具结果的结构化压缩(见 optimizeForPush)。
+ *  原始 output 已先交给 TUI(hooks.onToolResult),而压缩/截断掉的原文一律归档并留指针,
+ *  所以用户随时能取回逐字内容,不存在「模型看到的事实 vs 用户看到的事实」无从对齐的情况。
+ *  Artifact/Relevance/Lifecycle 仅登记 metadata/provenance,不改写既有历史正文;
+ *  对旧正文的自动清理与压缩仍统一由 80% pressure scheduler 决定。 */
 export function pushToolResult(
   history: ChatMessage[],
   tc: ToolCallRef,
@@ -219,15 +222,17 @@ export function pushToolResult(
   succeededOverride?: boolean,
 ): void {
   const succeeded = succeededOverride ?? isToolResultSuccess(output);
-  const capped = capToolResultForHistory(tc.name, output);
-  // push-time 截断兜底:完整结果另存 compacted/result-<id>.txt,并在进 history 的
-  // 截断内容尾部留一行全文指针。仅持久化会话落盘——子 agent 的
-  // 结果随其临时 history 消亡,不污染主会话。best-effort:存不上就只保留截断内容。
-  let content = capped;
-  if (capped.length < output.length && runtimeContextState.archiveHistory) {
+  // 压缩必须吃原始 output:若先 cap 再压缩,encoder 看到的已是 head+tail 残余,
+  // 结构化识别必然失败(实测增量收益 0)。optimizeForPush 内部自带 cap 兜底,
+  // 无论压缩是否采纳,返回值都不会超过该工具的 history 上限。
+  let content = optimizeForPush(tc.name, output, tc.arguments);
+  // 截断或压缩让 history 内容短于原始输出时:完整结果另存 compacted/result-<id>.txt,并在
+  // 内容尾部留一行全文指针。仅持久化会话落盘——子 agent 的
+  // 结果随其临时 history 消亡,不污染主会话。best-effort:存不上就只保留处理后的内容。
+  if (content.length < output.length && runtimeContextState.archiveHistory) {
     try {
       const rel = getActiveSessionStore().archiveToolResult(getCurrentSessionId() ?? '', tc.id, output);
-      if (rel) content = `${capped.replace(/\s+$/, '')}\n…[完整结果已归档,需要原文时 grep/read_file:${rel}]`;
+      if (rel) content = `${content.replace(/\s+$/, '')}\n…[完整结果已归档,需要原文时 grep/read_file:${rel}]`;
     } catch {
       // 归档失败不影响工具回灌。
     }

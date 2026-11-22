@@ -128,9 +128,17 @@ export interface Config {
   /** 明确的单文件字面量替换可按工具证据直接收尾，默认关闭。 */
   shortPathCompletion: boolean;
   /** Typed context encoding for old logs/searches during real pressure only.
-   * Normal tool results remain raw (apart from the hard per-result safety cap).
-   * Default true; set MOCODE_CONTEXT_OPTIMIZE=false to disable this stage. */
+   * Default true; set MOCODE_CONTEXT_OPTIMIZE=false to disable pressure-stage encoding. */
   contextOptimize: boolean;
+  /** push-time 结构化压缩:可重取工具(run_command/grep/glob/web_search/web_fetch)的结果在进
+   *  history 前先过 context encoder,仅采纳显著更短(≥15%)的结果;原始 output 仍完整进 TUI,
+   *  被压掉的原文归档到 compacted/result-<id>.txt 并留 grep/read_file 指针。
+   *  默认 true;MOCODE_CONTEXT_PUSH_OPTIMIZE=false 关闭(回到只做单条 hard cap)。 */
+  contextPushOptimize: boolean;
+  /** 输出侧写作纪律段(禁 filler / 禁过程叙述 / 保精度)是否注入每个请求的尾部 ephemeral。
+   *  收益是「模型少写」,本地无法直接量化,只能靠真实会话的前后 output token 对比;
+   *  因此默认开但可一键关闭:MOCODE_OUTPUT_DISCIPLINE=false。 */
+  outputDiscipline: boolean;
   /** Exact supersession pruning during real pressure only. Normal history is never
    * rewritten outside pressure. Default true; set MOCODE_CONTEXT_RELPRUNE=false to disable it. */
   contextRelprune: boolean;
@@ -747,6 +755,8 @@ export const config: Config = {
   readDedup: process.env.MOCODE_READ_DEDUP !== 'false',
   shortPathCompletion: process.env.MOCODE_SHORT_PATH_COMPLETION === 'true',
   contextOptimize: process.env.MOCODE_CONTEXT_OPTIMIZE !== 'false',
+  contextPushOptimize: process.env.MOCODE_CONTEXT_PUSH_OPTIMIZE !== 'false',
+  outputDiscipline: process.env.MOCODE_OUTPUT_DISCIPLINE !== 'false',
   contextRelprune: process.env.MOCODE_CONTEXT_RELPRUNE !== 'false',
   contextLifecycle: process.env.MOCODE_LIFECYCLE !== 'false',
   contextBudget: process.env.MOCODE_BUDGET_SCHEDULER !== 'false',

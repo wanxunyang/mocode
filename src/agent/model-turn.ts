@@ -6,7 +6,8 @@ import {
   type ChatMessage,
   type ChatResult,
 } from '../llm/index.js';
-import { imageTurnAgingEnabled, visionBatch, visionKeep } from '../config/index.js';
+import { config, imageTurnAgingEnabled, visionBatch, visionKeep } from '../config/index.js';
+import { buildOutputDisciplineSection } from './output-discipline.js';
 import { estimateRequestBytes, learnRequestByteLimit, requestByteLimit } from '../context/request-limit.js';
 import { createImageDescriber, relieveRequestBytes } from './request-governor.js';
 import { countOversizedImages } from '../context/vision-window.js';
@@ -325,6 +326,10 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
           'confirm-again read or re-run. Look up only a fact that is genuinely missing. Code changes keep ' +
           'the normal edit-and-check loop.'
         : '',
+      // 输出侧纪律。与 Silent work 分工:后者管「要不要说」,本段管「说的多胖」。
+      // 必须常驻(不做 step 条件):要约束的正是 step 0 的开场句与最终报告,恰是 Silent work 的盲区。
+      // 文本在 agent/output-discipline.ts 单点维护(可单测),避免与其它段各自漂移。
+      !opts.suppressOpeningAnalysis && config.outputDiscipline ? buildOutputDisciplineSection() : '',
       remainingSteps <= 3
         ? `## Step budget warning\nOnly ${remainingSteps} step(s) remain before the hard step limit (${maxSteps}). ` +
           'Stop opening new lines of exploration NOW. Wind down: finish the current tool call if any, then use the remaining step(s) to produce your final summary — what you found, key files/evidence, and what remains undone. A terse partial report is far better than being cut off mid-work.'
