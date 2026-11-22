@@ -410,30 +410,31 @@ export function unstageFiles(root: string, paths?: string[]): Promise<GitMutatio
 }
 
 /**
- * 撤回：把已跟踪文件在暂存区和工作区的改动一起还原到 HEAD。
+ * 撤回修改：只把文件**工作区**的改动还原到暂存区版本（`git restore --worktree`）。
  *
- * 口径只覆盖 **Git 已跟踪** 的文件 —— 未跟踪的新文件（code `'?'`）不在 Git 管辖内，
- * 删掉它们是越权，面板也不给它们撤回按钮。暂存区里的 `A`（已 add 的新文件）算已跟踪：
- * 它已进 index，restore 会把它从 index 和工作区一并撤回。
+ * 与 unstage（取消暂存）是两件不同的事，别混：
+ *   · unstage  → index 退回 HEAD，文件本身不动，内容从「暂存区」回到「更改区」；
+ *   · discard  → 工作区退回 index，index 不动，改动用「更改区」里消失。
+ * 所以这个函数**不碰暂存区**：`--worktree` 且不带 `--staged`，已暂存的内容原样保留。
  *
- * 空仓库（无 HEAD）没有可还原的基准：明确拒绝，绝不退化成「删掉工作区文件」。
- * 冲突态与 stage 一致地拒绝：restore 会清掉冲突标记，那不是用户确认过的解决。
+ * 目标集合只取 `status.changes`（更改区）且 code !== '?' 的项 —— 未跟踪的新文件
+ * 没有可还原的版本，删掉它是越权，面板也不给它们撤回按钮。
+ *
+ * 冲突态拒绝：git restore 对 unmerged 路径会直接报错（`is unmerged`），
+ * 与其把原始报错丢给用户，不如和 stage 一样给一个可理解的错误码。
+ * 没有前导的 NO_HEAD 拦截：工作区还原以 index 为基准，空仓库也能正常工作。
  */
 export function discardFiles(root: string, paths?: string[]): Promise<GitMutationResult> {
   return mutate(root, async () => {
     const status = await gitStatus(root);
-    if (!status.hasHead) throw new Error('NO_HEAD');
     if (status.conflicted) throw new Error('UNRESOLVED_CONFLICTS');
-    const candidates = [...status.staged, ...status.changes].filter((file) => file.code !== '?');
+    const candidates = status.changes.filter((file) => file.code !== '?');
     const targets = paths ?? candidates.map((file) => file.path);
     assertSafePaths(status, targets, candidates);
     if (!targets.length) return { ok: true, code: 0, stdout: '', stderr: '' };
-    // rename 的旧路径也要还原，否则旧名字回不来、新名字只剩一个空壳。
-    const expanded = [...targets];
-    for (const file of [...status.staged, ...status.changes]) {
-      if (targets.includes(file.path) && file.previousPath && !expanded.includes(file.previousPath)) expanded.push(file.previousPath);
-    }
-    return runGit(status.root, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...expanded]);
+    // 不展开 previousPath：那是给「暂存区里的 rename」用的，而这里 index 不动。
+    // 反过来传旧路径会让 git 报 pathspec 不匹配（旧路径此时可能已不在 index 里）。
+    return runGit(status.root, ['restore', '--worktree', '--', ...targets]);
   });
 }
 

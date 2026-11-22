@@ -19,6 +19,7 @@ import { bannerLines } from '../../ui/render.js';
 import { t } from '../../i18n/index.js';
 import { getAgentMode } from '../../agent/mode.js';
 import { getWorkspaceRoot, resolveWorkspaceTarget, switchWorkspaceRoot } from '../../workspace/index.js';
+import { syncSystemMessage } from '../../prompt/system-prompt.js';
 import { unhandled, next, type CommandHandler } from './types.js';
 
 /** 解析失败原因 → 提示文案的 i18n 键。 */
@@ -73,7 +74,7 @@ export const workspaceCommands: CommandHandler[] = [
 
     // ③ 重置 REPL 状态(与 /clear 对齐)——新工作区 = 新会话。
     ctx.history.length = 1;
-    ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+    syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
     ctx.state.currentSessionId = ctx.runtime.session.clear();
     ctx.state.turnCount = 0;
     ctx.state.lastTurnUsage = undefined;

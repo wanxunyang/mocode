@@ -19,7 +19,7 @@ import { registerWorkspace, readWorkspaceRegistry } from '../workspace/registry.
 import { clearSkillActivation } from '../skills/activation.js';
 import { listSkills } from '../skills/index.js';
 import { composerReferenceRoute } from './composer-references.js';
-import { buildSystemMessage } from '../prompt/system-prompt.js';
+import { buildSystemMessage, syncSystemMessage } from '../prompt/system-prompt.js';
 import {
   buildMemoryTailSnapshot,
   buildTurnRecallSection,
@@ -250,7 +250,7 @@ function setMode(command: Extract<HostCommand, { type: 'set_mode' }>): void {
 function applyAgentMode(mode: HostMode): HostMode {
   const previous = runtime().context.setAgentMode(mode);
   if (sessionId) {
-    history[0] = { role: 'system', content: currentSystemMessage() };
+    syncSystemMessage(history, currentSystemMessage());
   }
   return previous;
 }
@@ -277,7 +277,7 @@ function restoreSession(id: string): boolean {
   sessionId = loaded.id;
   activeRuntime.context.setAgentMode('auto');
   history = [...loaded.history];
-  if (history[0]?.role === 'system') history[0] = { role: 'system', content: currentSystemMessage() };
+  if (history[0]?.role === 'system') syncSystemMessage(history, currentSystemMessage());
   else history.unshift({ role: 'system', content: currentSystemMessage() });
   queryHistory = [...(loaded.queryHistory ?? [])];
   lastToolGroups = [...(loaded.lastToolGroups ?? [])];
@@ -1379,7 +1379,7 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
       const result = promoteEdge(id);
       if (!result.ok) return error(`确认失败：${result.reason}`, command.id);
       // 画像进了 About you，下一轮系统提示必须重算，否则要等下一次 /resume 才生效。
-      if (sessionId) history[0] = { role: 'system', content: currentSystemMessage() };
+      if (sessionId) syncSystemMessage(history, currentSystemMessage());
       emit('memory_report', { action: 'confirm', entryId: id, ok: true }, command.id);
       return;
     }
@@ -1388,7 +1388,7 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
       if (!id) return error('缺少要撤销的边 id。', command.id);
       const result = invalidateEdge(id, 'profile-dropped');
       if (!result.ok) return error(`撤销失败：${result.reason}`, command.id);
-      if (sessionId) history[0] = { role: 'system', content: currentSystemMessage() };
+      if (sessionId) syncSystemMessage(history, currentSystemMessage());
       emit('memory_report', { action: 'drop', entryId: id, ok: true }, command.id);
       return;
     }
@@ -1516,7 +1516,7 @@ async function settingsCommand(command: Extract<HostCommand, { type: 'settings' 
     if (Object.keys(persist).length > 0) writeConfigKeys(persist);
     // 记忆总开关变了，history[0] 的 Memory Index / plan 段都要重算（否则下一轮还是旧画面）。
     if (sessionId && changed.includes('memory')) {
-      history[0] = { role: 'system', content: currentSystemMessage() };
+      syncSystemMessage(history, currentSystemMessage());
     }
     emit(
       'settings_state',

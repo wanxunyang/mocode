@@ -165,7 +165,6 @@ function errorText(raw: string | undefined): string {
     PATH_NOT_CHANGED: 'scm.pathChanged',
     INVALID_PATH: 'scm.pathChanged',
     INVALID_PATHS: 'scm.pathChanged',
-    NO_HEAD: 'scm.noHead',
   };
   return known[raw] ? t(known[raw]) : raw;
 }
@@ -231,9 +230,10 @@ function fileRows(repoRoot: string, files: GitFileView[], staged: boolean): stri
     const action = staged ? 'unstage' : 'stage';
     const title = t(staged ? 'scm.unstageFile' : 'scm.stageFile');
     const conflict = file.conflict ? ` title="${t('scm.conflictHint')}"` : '';
-    // 未跟踪文件（code '?'）不在 Git 管辖内：没有可还原的版本，也不该由这个面板删掉它。
+    // 撤回只属于「更改」组：暂存区的动作是取消暂存（移回更改区），不是丢弃内容。
+    // 未跟踪文件（code '?'）没有可还原的版本：不给按钮，服务层也会过滤掉。
     const discardTitle = t('scm.discardFile');
-    const discard = file.code === '?' ? '' : `<button class="scm-file-action scm-discard" data-scm-action="discard" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${discardTitle}" aria-label="${discardTitle}">${icon('rollback')}</button>`;
+    const discard = staged || file.code === '?' ? '' : `<button class="scm-file-action scm-discard" data-scm-action="discard" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${discardTitle}" aria-label="${discardTitle}">${icon('rollback')}</button>`;
     // 文件名按钮带 data-path（供渲染层的路径右键菜单命中）+ 行级 data-path-base：
     // git status 里的路径是相对**仓库根**的，不是相对空间根，两者在嵌套仓库 / 子模块里不同。
     return `<div class="scm-file-row" data-path-base="${repo}"><button class="scm-file-name" data-path="${escapeHtml(file.path)}" data-path-base="${repo}" data-path-kind="file" data-scm-diff="${escapeHtml(file.path)}" data-scm-repo="${repo}" data-staged="${staged}" title="${escapeHtml(fileLabel(file))}"><span class="scm-file-path">${escapeHtml(fileLabel(file))}</span><span class="scm-file-code"${conflict}>${escapeHtml(file.code)}</span></button><button class="scm-file-action" data-scm-action="${action}" data-scm-repo="${repo}" data-path="${escapeHtml(file.path)}" title="${title}" aria-label="${title}">${icon(staged ? 'minus' : 'plus')}</button>${discard}</div>`;
@@ -251,8 +251,14 @@ function groupMarkup(repoRoot: string, files: GitFileView[], staged: boolean): s
   const collapsed = isGroupCollapsed(repoRoot, group);
   const repo = escapeHtml(repoRoot);
   const disabled = files.length ? '' : ' disabled';
+  // 「全部撤回」只给更改组，且排在「全部」左边：它比单文件撤回更大一档，
+  // 又必须和「全部暂存」并排才看得出两者是同一个层级的操作。
+  // 置灰判据不能只看 files.length：更改区里可能全是未跟踪文件（`?`），
+  // 那些没有可还原的版本，批量按钮对它们无事可做。
+  const discardable = files.some((file) => file.code !== '?');
+  const discardAll = staged ? '' : `<button data-scm-action="discard-all" data-scm-repo="${repo}"${discardable ? '' : ' disabled'} title="${t('scm.discardAll')}">${icon('rollback')}<span>${t('scm.discardAllShort')}</span></button>`;
   return `<section class="scm-group${collapsed ? ' is-collapsed' : ''}">
-      <header><button class="scm-group-toggle" data-scm-toggle="${group}" data-scm-repo="${repo}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${t('scm.toggleGroup')}">${icon(collapsed ? 'chevron-right' : 'chevron-down')}<span class="scm-group-title">${t(staged ? 'scm.staged' : 'scm.changes')}</span><span class="scm-group-count">${files.length}</span></button><button data-scm-action="${staged ? 'unstage-all' : 'stage-all'}" data-scm-repo="${repo}"${disabled} title="${t(staged ? 'scm.unstageAll' : 'scm.stageAll')}">${icon(staged ? 'minus' : 'plus')}<span>${t('scm.all')}</span></button></header>
+      <header><button class="scm-group-toggle" data-scm-toggle="${group}" data-scm-repo="${repo}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${t('scm.toggleGroup')}">${icon(collapsed ? 'chevron-right' : 'chevron-down')}<span class="scm-group-title">${t(staged ? 'scm.staged' : 'scm.changes')}</span><span class="scm-group-count">${files.length}</span></button>${discardAll}<button data-scm-action="${staged ? 'unstage-all' : 'stage-all'}" data-scm-repo="${repo}"${disabled} title="${t(staged ? 'scm.unstageAll' : 'scm.stageAll')}">${icon(staged ? 'minus' : 'plus')}<span>${t('scm.all')}</span></button></header>
       <div class="scm-files">${fileRows(repoRoot, files, staged)}</div>
     </section>`;
 }
@@ -280,23 +286,6 @@ function upstreamMarkup(status: GitStatusView): string {
   return `<span class="scm-upstream" title="${escapeHtml(status.upstream)}">${escapeHtml(status.upstream)}${counts ? ` ${escapeHtml(counts)}` : ''}</span>`;
 }
 
-/** 有可撤回的已跟踪改动吗？未跟踪新文件不算 —— 它们不在 Git 管辖内。 */
-function hasTrackedChanges(status: GitStatusView): boolean {
-  return [...status.staged, ...status.changes].some((file) => file.code !== '?');
-}
-
-/**
- * 「全部撤回」放在仓库头而不是分组头：它同时清暂存区和工作区，
- * 挂在「更改」或「暂存的更改」任一组下面都会误导成只管那一组。
- */
-function discardAllMarkup(status: GitStatusView, repo: string): string {
-  const { t, icon } = need();
-  const title = t('scm.discardAll');
-  const disabled = hasTrackedChanges(status) ? '' : ' disabled';
-  // 带文字而不是纯图标：它是个不可恢复的删除性操作，藏在图标里没人找得到。
-  return `<button data-scm-action="discard-all" data-scm-repo="${repo}" class="scm-discard-all"${disabled} title="${title}" aria-label="${title}">${icon('rollback')}<span>${t('scm.discardAllShort')}</span></button>`;
-}
-
 /**
  * 一个仓库一块：仓库名 + 分支/上游标识 + 自己的暂存区/更改 + 自己的提交框与 AI 生成。
  * 多仓库时各块互不影响：提交只动这个仓库的 index，AI 生成也只读这个仓库的暂存 diff。
@@ -321,7 +310,6 @@ function repoMarkup(repo: GitRepoView): string {
       ${kindLabel}
       <span class="scm-repo-branch${status.detached ? ' detached' : ''}">${escapeHtml(branchLabel(status))}</span>
       ${upstreamMarkup(status)}
-      ${discardAllMarkup(status, root)}
       <button data-scm-action="refresh" data-scm-repo="${root}" class="scm-icon-button" title="${t('scm.refresh')}" aria-label="${t('scm.refresh')}">${icon('regen')}</button>
     </header>
     ${status.conflicted ? `<p class="scm-warning">${t('scm.conflicts')}</p>` : ''}
@@ -373,8 +361,8 @@ async function showFileDiff(container: HTMLElement, repoRoot: string, path: stri
 /**
  * 暂存 / 取消暂存 / 撤回共用一条写路径：同一时刻只允许一个在跑，完成后整块重读状态。
  *
- * 撤回是不可恢复的（文件被还原到 HEAD），所以先弹确认；用户取消时连 busy 都不置，
- * 面板保持原样。撤回只作用于已跟踪文件 —— 未跟踪新文件既不渲染撤回按钮，
+ * 撤回是不可恢复的（工作区改动被丢掉），所以先弹确认；用户取消时连 busy 都不置，
+ * 面板保持原样。撤回只作用于更改区的已跟踪文件 —— 未跟踪新文件既不渲染撤回按钮，
  * 服务层也会把 `?` 过滤掉，两处各自成立，不靠单一闸门。
  */
 async function mutate(container: HTMLElement, repoRoot: string, action: MutationAction, paths?: string[]): Promise<void> {
@@ -401,8 +389,7 @@ async function mutate(container: HTMLElement, repoRoot: string, action: Mutation
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     if (!result.ok) { api.toast('error', errorText(result.message), 6000); return; }
     if (action === 'discard') api.toast('success', api.t('scm.discarded'), 3000);
-    else if (action === 'discard-all') api.toast('success', api.t('scm.discardedAll'), 4000);
-  } catch (cause) {
+    else if (action === 'discard-all') api.toast('success', api.t('scm.discardedAll'), 4000);  } catch (cause) {
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
     await refreshSourceControl(container);

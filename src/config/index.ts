@@ -150,10 +150,15 @@ export interface Config {
    *  默认 true;设 MOCODE_BUDGET_SCHEDULER=false 全局回退。 */
   contextBudget: boolean;
   /** 低压触发比例:占用达到该值(但未到 80%)即运行零 LLM 成本的
-   *  masking/tool-clearing;80% 才动 LLM 摘要。默认 0.6;MOCODE_LOW_PRESSURE_RATIO 覆盖。 */
+   *  masking/tool-clearing;80% 才动 LLM 摘要。
+   *  **默认 0.8 = 与高压线重合 = 低压带默认关闭**。实测理由:冷区改写一条墓碑会让其后
+   *  全部前缀缓存失效,一次 bust 的代价远超省下的 token(24k 窗口 20 步实测:60% 每步清理
+   *  的加权成本是只在 80% 清理的 2.41×)。仍可用 MOCODE_LOW_PRESSURE_RATIO=<0.8 显式打开,
+   *  那是「拿缓存命中换上下文占用」的交易,由使用者自己选。 */
   lowPressureRatio: number;
   /** Tool-result clearing 开关:冷区可重取工具(read_file/grep/glob/web_*)结果
-   *  在低压阶段替换为 tombstone。默认 true;MOCODE_TOOL_CLEARING=false 关闭。 */
+   *  在低压阶段替换为 tombstone。默认 true;MOCODE_TOOL_CLEARING=false 关闭。
+   *  注意:低压带默认已关闭 → 本开关默认**不会生效**,只有显式调低 lowPressureRatio 后才起作用。 */
   toolClearing: boolean;
   /**
    * 后台反思 pass 总开关(默认开)。反思是记忆自动写入与信念修正的唯一自动通道,
@@ -433,8 +438,8 @@ export function reinjectSessionStateIntoSystem(history: { role: string; content?
 }
 
 /**
- * 构造"会话状态提醒"正文(活跃 `## Plan:` 段 + 活跃笔记段 + GUI 动作台账),供 agent/core
- * 每步拼进 requestHistory **末尾**的 ephemeral system 消息。
+ * 构造"会话状态提醒"正文(notepad 索引 + 活跃 `## Plan:` 段 + 活跃笔记段 + GUI 动作台账),
+ * 供 agent/core 每步拼进 requestHistory **末尾**的 ephemeral system 消息。
  *
  * 为什么在尾部而不是 history[0](prompt 缓存):plan_update / note_append 是设计上鼓励
  * 高频调用的工具,一旦它们改写系统提示,支持自动前缀缓存的后端(OpenAI / DeepSeek /
@@ -444,19 +449,29 @@ export function reinjectSessionStateIntoSystem(history: { role: string; content?
  * 台账段同样在尾部 → 抖动免费(anthropic provider 明确"动态 session reminder 不参与缓存
  * 断点"),所以它可以每步都重写一遍,不需要像图片窗口那样成批淘汰。
  *
- * 纯读函数:不改 history,也不写文件。三者皆空时返回 ''(零开销)。
+ * notepad 索引也在这里(原先在 buildBasePrompt 里 → 进 system[0] 前缀最头部):
+ * 除了缓存理由,更重要的是**陈旧**——system[0] 在会话内是冻结快照,新建的 `## Plan:` 标题
+ * 要等下一次显式重建(切模式/换模型/开关工具组)才看得见。放尾部则每步重算、永远最新。
+ *
+ * 纯读函数:不改 history,也不写文件。四者皆空时返回 ''(零开销)。
  */
 export function buildSessionStateReminder(sessionId = getCurrentSessionId()): string {
   const plan = extractActivePlanSection(sessionId);
   const notes = extractActiveNotesSections(undefined, sessionId);
+  // 索引与正文互补:extractActiveNotesSections 刻意跳过 `## Plan:` 与 `## Done:`,
+  // 而索引列出全部标题(前 15 个),是 Done 归档唯一常驻可见面。
+  const notepadIndex = buildNotepadSection(sessionId).replace(/^\n+/, '');
   const guiActions = buildGuiActionsSection(sessionId);
-  if (!plan && !notes && !guiActions) return '';
-  const sources = [notes || plan ? 'notes.md' : '', guiActions ? 'gui-actions.log' : ''].filter(Boolean).join(' + ');
+  if (!plan && !notes && !notepadIndex && !guiActions) return '';
+  const sources = [notes || plan || notepadIndex ? 'notes.md' : '', guiActions ? 'gui-actions.log' : '']
+    .filter(Boolean)
+    .join(' + ');
   const parts = [
     `## Session state (current, from ${sources})`,
     'Mirrors live session state, refreshed every step; authoritative — ignore older copies earlier in this conversation.',
     ...(plan ? [plan] : []),
     ...(notes ? [notes] : []),
+    ...(notepadIndex ? [notepadIndex] : []),
     ...(guiActions ? [guiActions] : []),
   ];
   return parts.join('\n\n');
@@ -582,7 +597,9 @@ ${buildPlanResearchRules()}`;
 /** 兼容旧名字:repl 的 buildSystemMessage 仍引 PLAN_MODE_SUFFIX(变量)。运行时按需现拼。 */
 export function buildBasePrompt(sessionId = getCurrentSessionId()): string {
   const agentsImportSection = buildAgentsImportSection();
-  const notepadSection = buildNotepadSection(sessionId);
+  // notepad 索引**不在这里**拼:它随会话高频变化(每完成一个子任务、每次改名 ## Done:),
+  // 而 system[0] 是缓存前缀的最头部。现在由 buildSessionStateReminder() 每步注入尾部,
+  // 顺带修掉「索引冻结、新建的 ## Plan: 标题要等某次重建才看得见」这个陈旧问题。
 
   // 静态主体:稳定段落集中在前,让支持 prompt caching 的后端能命中前缀缓存(#12)。
   // 约束:staticBody 的前缀段(尤其 ## Identity 第一行)必须是纯静态文本,
@@ -648,9 +665,9 @@ ${buildVoiceSection()}
 - **Terminal-first formatting**: at most one level of \`##\` headings or a few bold lead-ins, lists no deeper than two levels, tables only when a column comparison is what makes them readable, no emoji. Reply in the user's language; keep code, paths, and commands verbatim.
 - Definition of done (multi-feature code/behavior changes only): never declare a multi-feature implementation finished just because the code exists. Where the change is actually observable to a check, verify it — one relevant check run, or the affected entry point exercised — not a chain of them. For a focused edit, follow the risk-based check in Engineering principles. Mark plan steps \`[x]\` once the step's work is complete, not only after a command ran. If the user supplied an acceptance list, every item on it must pass. Unverified items belong in the reply as pending, not folded into "done". This rule does not apply to questions, explanations, or read-only analysis.`;
 
-  // 动态段(置于末尾):AGENTS.md 项目记忆 + notepad 索引/说明。工具簇特定指导由
-  // ToolPolicyController.reminder() 按当前 turn 的 route 注入，避免旧全局 profile 与真实 schema 分裂。
-  // 按需注入(#13):有内容的索引才拼对应标题,避免空标题噪声。
+  // 动态段(置于末尾):AGENTS.md 项目记忆 + 会话指针。工具簇特定指导由
+  // ToolPolicyController.reminder() 按当前 turn 的 route 注入,避免旧全局 profile 与真实 schema 分裂。
+  // 按需注入(#13):有内容的段才拼对应标题,避免空标题噪声。
   const dynamicParts: string[] = [];
 
   // 会话级私有尾段(子 agent 切片会丢弃)。只放一句指针:plan/note 的完整规则由
@@ -672,7 +689,7 @@ ${buildVoiceSection()}
   const todaySection = buildTodaySection();
   if (todaySection) dynamicParts.unshift(todaySection);
 
-  const ctxContent = `${agentsImportSection}${notepadSection}`.trimEnd();
+  const ctxContent = agentsImportSection.trimEnd();
   if (ctxContent) {
     dynamicParts.push(`## Project context\n${ctxContent}`);
   }
@@ -760,7 +777,7 @@ export const config: Config = {
   contextRelprune: process.env.MOCODE_CONTEXT_RELPRUNE !== 'false',
   contextLifecycle: process.env.MOCODE_LIFECYCLE !== 'false',
   contextBudget: process.env.MOCODE_BUDGET_SCHEDULER !== 'false',
-  lowPressureRatio: Math.min(0.95, Math.max(0.1, Number(process.env.MOCODE_LOW_PRESSURE_RATIO) || 0.6)),
+  lowPressureRatio: Math.min(0.95, Math.max(0.1, Number(process.env.MOCODE_LOW_PRESSURE_RATIO) || 0.8)),
   toolClearing: process.env.MOCODE_TOOL_CLEARING !== 'false',
   autoReflect: process.env.AUTO_REFLECT !== 'false',
   memoryEnabled: process.env.MEMORY_ENABLED === 'true',

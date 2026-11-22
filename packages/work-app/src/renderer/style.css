@@ -1532,11 +1532,9 @@ body.inspector-resizing * { cursor: ew-resize !important; }
    平时仍保持低对比，避免每行都跳红。 */
 .scm-discard { color: var(--color-subtle); }
 .scm-discard:hover:not(:disabled) { background: color-mix(in oklab, var(--color-fail) 10%, transparent); color: var(--color-fail); }
-/* 仓库头的「全部撤回」：与刷新按钮同高，带文字说明它比单文件撤回更大一档。 */
-.scm-discard-all { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; height: 24px; padding: 0 var(--space-2xs); border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-2xs); }
-.scm-discard-all:hover:not(:disabled) { background: color-mix(in oklab, var(--color-fail) 10%, transparent); color: var(--color-fail); }
-.scm-discard-all:disabled { cursor: default; opacity: .45; }
-.scm-discard-all .icon { width: 12px; height: 12px; }
+/* 「更改」组头里的「全部撤回」：与旁边的「全部」同形，只在 hover 时转为失败色 —— 
+   它是组内唯一的破坏性批量操作，不能和「全部暂存」看起来一样。 */
+.scm-group > header > button[data-scm-action="discard-all"]:hover:not(:disabled) { background: color-mix(in oklab, var(--color-fail) 10%, transparent); color: var(--color-fail); }
 .scm-commit { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: var(--rule-soft); }
 .scm-commit-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); }
 .scm-commit-head > label { color: var(--text-muted); font-size: var(--text-xs); font-weight: 500; }

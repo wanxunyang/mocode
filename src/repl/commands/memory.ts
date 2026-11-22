@@ -54,11 +54,12 @@ import {
   type MemoryEntry,
 } from '../../memory/index.js';
 import { evaluateAnchors, evaluateAnchor, anchorLabel } from '../../memory/anchor.js';
+import { syncSystemMessage } from '../../prompt/system-prompt.js';
 import { unhandled, next, type CommandHandler } from './types.js';
 
 /** /profile 改动画像后,让 About you 段(history[0])立刻反映,不用等重启。 */
 function refreshSystemPrompt(ctx: Parameters<CommandHandler>[0]): void {
-  ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+  syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
   ctx.refreshStatusBase(ctx.history);
 }
 

@@ -85,11 +85,32 @@ test('buildSessionStateReminder: 只有笔记段(无 plan)时也注入', () => {
   }
 });
 
-test('buildSessionStateReminder: 已结算 plan(## Done:)不注入', () => {
+test('buildSessionStateReminder: 已结算 plan 不注入正文,但仍出现在索引里', () => {
   setup();
   try {
     writeNotes('## Done: finished work\n### Steps\n- [x] 1. all set\n');
-    assert.equal(buildSessionStateReminder(), '');
+    const out = buildSessionStateReminder();
+    // 正文提取刻意跳过 ## Done:(归档不常驻),但索引列出全部标题 ——
+    // 索引搬到这里之后,Done 归档是唯一常驻可见面,必须看得见。
+    assert.doesNotMatch(out, /all set/, 'Done 段正文不应注入');
+    assert.match(out, /Session Notepad index/);
+    assert.match(out, /Done: finished work/);
+  } finally {
+    teardown();
+  }
+});
+
+test('buildSessionStateReminder: notepad 索引随标题变化即时反映(不再冻结)', () => {
+  setup();
+  try {
+    writeNotes('## Plan: first\n### Steps\n- [ ] 1. a\n');
+    assert.match(buildSessionStateReminder(), /Plan: first/);
+
+    // 新建标题:旧实现在 system[0] 里,要等某次显式重建才看得见。
+    writeNotes('## Plan: first\n### Steps\n- [ ] 1. a\n\n## Findings\n- **[x]** y\n');
+    const out = buildSessionStateReminder();
+    assert.match(out, /Plan: first/);
+    assert.match(out, /Findings/);
   } finally {
     teardown();
   }

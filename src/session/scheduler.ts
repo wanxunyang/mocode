@@ -159,7 +159,11 @@ export function createBudgetScheduler(
         }
         pressure.after = evaluate(history, step, activeTools, ephemeralTokens).total;
       } else if (pressure.lowTriggered) {
-        // 60-80% 低压:只做零 LLM 成本的确定性清理(masking/clearing),不摘要、不重建。
+        // 60-80% 低压带:**默认已关闭**(config.lowPressureRatio 默认 0.8,与高压线重合 →
+        // 本分支永不进入)。保留它是为了留一个显式 opt-in 逃生口:有人愿意用缓存命中换
+        // 上下文占用时,可把 MOCODE_LOW_PRESSURE_RATIO 调到 <0.8。
+        // 关闭的理由见 config.lowPressureRatio 注释:冷区改写墓碑会让其后全部前缀缓存失效。
+        // 本分支只做零 LLM 成本的确定性清理(masking/clearing),不摘要、不重建;
         // 可重取结果在此阶段丢弃;热区(最近 4 user turn)不动。各步幂等,占用停留在
         // 低压带时重复执行也很便宜。
         if (runtime.config.contextRelprune) {

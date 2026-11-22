@@ -15,6 +15,7 @@
  */
 import { buildBasePrompt, getPlanModeSuffix, isMemoryEnabled } from '../config/index.js';
 import { effectiveSystemPrompt } from '../skills/index.js';
+import type { ChatMessage } from '../llm/index.js';
 import {
   buildAboutYouSection,
   buildEpisodeSection,
@@ -47,4 +48,24 @@ export function buildSystemMessage(options: SystemPromptOptions = {}): string {
     buildEpisodeSection(memoryOn) +
     buildProjectGraphHint(memoryOn)
   );
+}
+
+/**
+ * 只在内容真的变了才替换 history[0] 的 system 消息。
+ *
+ * 存在的理由(实测):system 是 prompt cache 前缀的**最头部**,它一变,后端从第 0 个
+ * token 起全部失效 —— 一次重建的代价是「整段历史按全价重发」。而绝大多数调用点
+ * (切一个本来就没开的 tool-group、重复设成同一模式的 memory 开关、resume 到同一
+ * 配置)重建出来的内容与原来逐字节相同,却照样付一次全量成本。
+ *
+ * 用 /model、/plan、/memory_switch 这些**确实改变提示词**的操作仍会正常重建;
+ * 本函数只跳过「算出来一样」的情况,不改变任何可见行为。
+ *
+ * @returns 是否真的发生了替换。
+ */
+export function syncSystemMessage(history: ChatMessage[], next: string): boolean {
+  const head = history[0];
+  if (head?.role === 'system' && head.content === next) return false;
+  history[0] = { role: 'system', content: next };
+  return true;
 }

@@ -1,7 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stdin } from 'node:process';
 import { config, isModelConfigured, isMemoryEnabled, pinSessionModel, pinSessionEffort } from '../config/index.js';
-import { buildSystemMessage as buildSystemPrompt } from '../prompt/system-prompt.js';
+import { buildSystemMessage as buildSystemPrompt, syncSystemMessage } from '../prompt/system-prompt.js';
 import { t } from '../i18n/index.js';
 import { listPresets, migrateCurrentToPreset } from '../config/presets.js';
 import { runAgent } from '../agent/index.js';
@@ -427,7 +427,7 @@ export async function startRepl(
   /** 上一真实用户 turn 的最终工具簇；仅作为下一次 LLM 路由失败/续接时的回退。 */
   let lastToolGroups: ToolRouteGroupName[] = [...(initialLastToolGroups ?? [])];
   if (initialHistory && initialHistory.length && history[0]?.role === 'system') {
-    history[0] = { role: 'system', content: buildSystemMessage(false) };
+    syncSystemMessage(history, buildSystemMessage(false));
   }
   // 反思 cadence 计数:每 reflectEveryN 轮 fire-and-forget 一次后台反思 pass。
   let turnCount = 0;
@@ -575,7 +575,7 @@ export async function startRepl(
    * 随后 prompt.ts 自调 redraw() 经 paintInput 把 chip 画出来(光标留输入框,不调 drawStatusBar)。
    */
   const applyMode = (planMode: boolean): void => {
-    history[0] = { role: 'system', content: buildSystemMessage(planMode) };
+    syncSystemMessage(history, buildSystemMessage(planMode));
   };
   const cycleMode = (): void => {
     const prev = getAgentMode();
@@ -976,7 +976,7 @@ export async function startRepl(
     // Bind before rebuilding the prompt, or it can retain the previous session's notes path.
     currentSessionId = loaded.id;
     if (loaded.history[0]?.role === 'system') {
-      loaded.history[0] = { role: 'system', content: buildSystemMessage(false) };
+      syncSystemMessage(loaded.history, buildSystemMessage(false));
     }
     history.length = 0;
     history.push(...loaded.history);

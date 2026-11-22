@@ -144,11 +144,24 @@ test('撤回按钮：只给已跟踪文件，未跟踪新文件不渲染；确�
     await scm.refreshSourceControl(container as unknown as HTMLElement);
 
     const html = container.innerHTML;
-    // 两个已跟踪文件各一个撤回按钮；未跟踪那行一个都没有（删它不是这个面板的事）。
-    assert.equal((html.match(/data-scm-action="discard"/g) ?? []).length, 2);
-    assert.ok(html.includes('data-scm-action="discard-all"'), '仓库头要有「全部撤回」');
+    // 只有「更改」组的已跟踪文件有撤回按钮：暂存区那份的动作是取消暂存，未跟踪的新文件没有可还原的版本。
+    assert.equal((html.match(/data-scm-action="discard"/g) ?? []).length, 1);
+    const stagedRow = html.slice(html.indexOf('a.ts'));
+    assert.equal(
+      stagedRow.slice(0, stagedRow.indexOf('</div>')).includes('data-scm-action="discard"'),
+      false,
+      '暂存区行不该有撤回',
+    );
     const untrackedRow = html.slice(html.indexOf('new-file.ts'));
     assert.equal(untrackedRow.slice(0, untrackedRow.indexOf('</div>')).includes('data-scm-action="discard"'), false);
+    // 「全部撤回」只在「更改」组头，且排在「全部」左边（判据：整份 HTML 里只有一个，
+    // 位置在暂存组的「全部取消」之后、更改组的「全部暂存」之前）。
+    assert.equal((html.match(/data-scm-action="discard-all"/g) ?? []).length, 1, '只在更改组头出现一次');
+    assert.ok(html.indexOf('data-scm-action="unstage-all"') < html.indexOf('data-scm-action="discard-all"'));
+    assert.ok(
+      html.indexOf('data-scm-action="discard-all"') < html.indexOf('data-scm-action="stage-all"'),
+      '排在「全部」左边',
+    );
 
     // 用户点「取消」：一次 git 都不动。
     container.click('[data-scm-action]', 'discard-all');

@@ -29,6 +29,7 @@ import { updateConfigKey, CONFIG_PATH } from '../../config/file.js';
 import { getAgentMode } from '../../agent/mode.js';
 import { refreshChatTools } from '../../llm/index.js';
 import { captureMemoryBaseline } from '../../memory/index.js';
+import { syncSystemMessage } from '../../prompt/system-prompt.js';
 import { registerToolsExtension } from '../../tools/registry.js';
 import { initializeAllMcp, getMcpTools, closeAllMcp } from '../../mcp/index.js';
 import { unhandled, next, type CommandHandler } from './types.js';
@@ -57,7 +58,7 @@ export const toolGroupCommands: CommandHandler[] = [
       updateSubAgentConfig(enabled);
       updateConfigKey('MOCODE_SUBAGENT_ENABLED', enabled ? 'true' : 'false');
       refreshChatTools();
-      ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+      syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
       layout.rewriteBanner(bannerLines(ctx.banner()));
     }
     layout.contentWrite(
@@ -98,7 +99,7 @@ export const toolGroupCommands: CommandHandler[] = [
       updateFrontendToolsConfig(enabled);
       updateConfigKey('MOCODE_FRONTEND_TOOLS_ENABLED', enabled ? 'true' : 'false');
       refreshChatTools();
-      ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+      syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
       layout.rewriteBanner(bannerLines(ctx.banner()));
     }
     layout.contentWrite(
@@ -191,7 +192,7 @@ export const toolGroupCommands: CommandHandler[] = [
       updateComputerUseConfig(enabled);
       updateConfigKey('MOCODE_COMPUTER_USE_ENABLED', enabled ? 'true' : 'false');
       refreshChatTools();
-      ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+      syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
       layout.rewriteBanner(bannerLines(ctx.banner()));
     }
     if (!enabled) {
@@ -255,7 +256,7 @@ export const toolGroupCommands: CommandHandler[] = [
       registerToolsExtension('mcp', []);
     }
     refreshChatTools();
-    ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+    syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
     layout.rewriteBanner(bannerLines(ctx.banner()));
     layout.contentWrite(
       `${enabled ? ui.green : ui.yellow}${t(enabled ? 'mcp.changedOn' : 'mcp.changedOff')}${ui.reset}\n`,
@@ -330,7 +331,7 @@ export const toolGroupCommands: CommandHandler[] = [
       // 此刻库里的全部存量条目都会被当成「本会话新学到的」一次性集中播报(最多 3 条),
       // 而它们其实早就在 Memory Index 里了。关闭时也拍一次:重新开启后基线才是新的。
       captureMemoryBaseline();
-      ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+      syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
       layout.contentWrite(
         `${nextEnabled ? ui.green : ui.yellow}${t(nextEnabled ? 'memory.changedOn' : 'memory.changedOff')}${ui.reset}\n`,
       );

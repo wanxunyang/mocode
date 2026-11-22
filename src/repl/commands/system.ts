@@ -17,6 +17,7 @@ import { buildSlashCommands, slashHelpLines, HELP_GROUPS } from '../commands.js'
 import { startRunningListener, stopRunningListener } from '../running-input.js';
 import { checkVersion, fetchLatestVersion, getCurrentVersion, runUpgradeForeground } from '../../commands/upgrade.js';
 import { unhandled, next, exit, forward, type CommandHandler } from './types.js';
+import { syncSystemMessage } from '../../prompt/system-prompt.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -114,7 +115,7 @@ export const systemCommands: CommandHandler[] = [
     }
     updateLanguageConfig(nextLang);
     updateConfigKey('MOCODE_LANGUAGE', nextLang);
-    ctx.history[0] = { role: 'system', content: ctx.buildSystemMessage(getAgentMode() === 'plan') };
+    syncSystemMessage(ctx.history, ctx.buildSystemMessage(getAgentMode() === 'plan'));
     ctx.refreshStatusBase(ctx.history);
     // 横幅是内容缓冲顶部的固定区域；语言切换后等长原地替换，不移动后续对话。
     layout.rewriteBanner(bannerLines(ctx.banner()));
