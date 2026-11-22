@@ -1664,8 +1664,7 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
       return String(last.content ?? '');
     };
 
-    // ① step 0:只有开场分析。两段互斥后不再需要白名单交叉引用,也不再有
-    // 「不要宣布你要做什么」与「说说你打算怎么入手」的字面冲突。
+    // ① step 0:只有开场分析。两段互斥后不再需要白名单交叉引用。
     const first = ephemeralOf(0);
     assert.match(first, /## Opening analysis/, 'step 0 必须带开场分析');
     assert.ok(!first.includes('## Silent work'), '互斥:step 0 不应同时出现正文纪律');
@@ -1688,17 +1687,21 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
       /If the task already warrants a new plan and `plan_update` is available, make it your first tool call/,
     );
 
-    // ② 继续调用工具时保持静默，只有等用户输入才能继续时才提问。
+    // ② 继续调用工具时保持静默:正文只在闭集四例外里出现,并点名禁止进度汇报句式。
     const second = ephemeralOf(1);
-    const silentWork = second.match(/## Silent work\n([^\n]+)/)?.[1];
-    assert.ok(silentWork, 'step≥1 必须带正文纪律');
-    assert.match(silentWork, /emit only tool calls/);
-    assert.match(silentWork, /need user input to proceed.*ask_human/);
-    assert.match(silentWork, /text-only reply and wait/);
-    assert.match(silentWork, /material findings for the final report/);
-    assert.match(silentWork, /Never repeat a point already made in this turn/);
-    assert.doesNotMatch(silentWork, /findings? that changes? (what happens next|the next action)/);
+    assert.match(second, /## Silent work\n/, 'step≥1 必须带正文纪律');
+    const silentWork = second.slice(second.indexOf('## Silent work'));
+    assert.match(silentWork, /emit no visible prose/);
+    assert.match(silentWork, /you need the user to decide something.*ask_human/s);
+    assert.match(silentWork, /the turn is over — write the final report/);
+    assert.match(silentWork, /Forbidden during tool work: progress reports/);
+    assert.match(silentWork, /this section wins/, '必须显式裁决与 Output discipline 的冲突');
     assert.ok(!second.includes('## Opening analysis'), 'Opening analysis 只该在 step 0 出现');
+    // 静默纪律排在 ephemeral 段最末:会话变长后它仍紧贴生成点,不被 notes/召回/尾注淹没。
+    assert.ok(
+      second.lastIndexOf('## Silent work') > second.indexOf('## Output discipline'),
+      'Silent work 必须排在 Output discipline 之后',
+    );
 
     // ④ 「能答就直接答」的近场重申:每一步都有,不只在 step 0。
     // 动机:history[0] 的 Answer first 离决策最远,而每轮都在的具体指令(codegraph 段、

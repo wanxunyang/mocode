@@ -7,7 +7,7 @@ import {
   type ChatResult,
 } from '../llm/index.js';
 import { config, imageTurnAgingEnabled, visionBatch, visionKeep } from '../config/index.js';
-import { buildOutputDisciplineSection } from './output-discipline.js';
+import { buildOutputDisciplineSection, buildSilentWorkSection } from './output-discipline.js';
 import { estimateRequestBytes, learnRequestByteLimit, requestByteLimit } from '../context/request-limit.js';
 import { createImageDescriber, relieveRequestBytes } from './request-governor.js';
 import { countOversizedImages } from '../context/vision-window.js';
@@ -278,17 +278,8 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
     const remainingSteps = maxSteps - step;
     const ephemeralReminder = [
       runPolicy.reminder,
-      // 主 agent 在后续请求中就近约束工具期间的正文。首轮与引导开场由各自的动态段负责。
-      // 子 agent 由委派提示约束静默，本段随 suppressOpeningAnalysis 跳过。
-      !opts.suppressOpeningAnalysis && step > 0 && !input.opening
-        ? '## Silent work\n' +
-          'When continuing independently with tools, emit only tool calls. ' +
-          'Handle findings, recoverable errors, and verification silently. ' +
-          'If you need user input to proceed, ask one concise question. ' +
-          'Use `ask_human` when available, or ask in a text-only reply and wait. ' +
-          'Answer direct questions and save material findings for the final report. ' +
-          'Never repeat a point already made in this turn.'
-        : '',
+      // 主 agent 的正文纪律(Silent work)不在这里,而是排在数组最末:见下方最后一项的注释。
+      // 首轮与引导开场由各自的动态段负责;子 agent 由委派提示约束静默。
       // 仅 step 0：就近重申 Answer-first，并保留「开场一句」这条祈使要求。
       // 859b974 曾把它改写成条件句（only when ... needs a user decision or complex），
       // 于是「清晰的小改动」全被划进「直接调工具」一档，开场白彻底消失——那句原本无条件的
@@ -351,11 +342,15 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 短路径优化:已知名文件近因提示(见 mentioned-files.ts)。放在召回段之后:
       // 它是本 turn 的任务级事实,靠后位置对弱指令遵循模型更可见。
       input.mentionedFilesReminder ?? '',
-      // R17:会话内记忆尾注。放最后——它是最"新"的信息,且每轮可能不同,
-      // 放在固定段之后能最大限度保住前缀缓存的可复用部分。
+      // R17:会话内记忆尾注。它是最"新"的信息,且每轮可能不同,所以排在固定段之后。
       opts.memoryTail ?? '',
       input.liveUpdateReminder ?? '',
       input.noProgressReminder ?? '',
+      // Silent work 必须**排在最后**。本段内容是定长几行,而 sessionState(notes/计划/GUI 动作)、
+      // 记忆召回、尾注都会随会话变长——排在它们之前时,长上下文里它会被几千字动态内容
+      // 挤成背景噪声,表现为「前两轮守规矩、十几轮后开始逐条汇报」(段文本见 output-discipline.ts)。
+      // 它不写回 history,挪位置不影响前缀缓存。
+      !opts.suppressOpeningAnalysis && step > 0 && !input.opening ? buildSilentWorkSection() : '',
     ]
       .filter(Boolean)
       .join('\n\n');
