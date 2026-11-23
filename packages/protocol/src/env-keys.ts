@@ -120,6 +120,12 @@ export const USER_CONFIG_ENV_KEYS: readonly string[] = [
   'MOCODE_ROUTER_JEV_MODEL',
   // ── 权限与审批 ──
   'MOCODE_PERMISSION',
+  'MOCODE_SANDBOX',
+  // 上下文推送折叠 / 输出纪律 / MCP 工具裁剪:三者都是 src/ 里直接读的用户级开关,
+  // 早先漏登记,让 env-keys 自检长期红着(见 tests/config/env-keys.test.ts)。
+  'MOCODE_CONTEXT_PUSH_OPTIMIZE',
+  'MOCODE_OUTPUT_DISCIPLINE',
+  'MOCODE_MCP_TOOL_FILTER',
   'MOCODE_PERMISSION_NON_INTERACTIVE_ALLOW',
   'MOCODE_CONFIRM_SEND',
   'MOCODE_APPROVAL_TIMEOUT_MS',

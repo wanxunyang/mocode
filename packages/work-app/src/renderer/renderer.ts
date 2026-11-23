@@ -1098,10 +1098,13 @@ function refreshTokenUsage(): void {
   lastTokenUsageSignature = signature;
   const summary = (label: string, input: number, output: number, cached: number, calls = 0): string => {
     if (input + output <= 0) return '';
+    // 命中率口径与用量面板一致（panels.ts）：cached / input，因为 cached 本身就计入 input。
+    const hit = cached > 0 && input > 0 ? cached / input : null;
     const detail = [
       `${t('usage.input')} ${exactTokens(input)}`,
       `${t('usage.output')} ${exactTokens(output)}`,
       cached > 0 ? `${t('usage.cached')} ${exactTokens(cached)}` : '',
+      hit == null ? '' : `${t('usage.cacheHit')} ${(hit * 100).toFixed(1)}%`,
       calls > 0 ? `${calls} ${t('usage.calls')}` : '',
     ].filter(Boolean).join(' · ');
     return `<div class="context-token-summary"><div>${escapeHtml(label)} · ${escapeHtml(t('composer.tokenTotal'))} <strong>${exactTokens(input + output)}</strong></div><div>${escapeHtml(detail)}</div></div>`;
@@ -2073,7 +2076,18 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
     activeTextBlock = body;
   }
   conversation.append(message);
-  smartScrollToBottom();
+  if (kind === 'user') {
+    // 发消息是明确的「我要看最新」动作,不受贴底判定约束。
+    // 非 force 版本只在离底 < 96px 时跟随,而 append 一条多行/带图消息本身就撑高过 96px,
+    // 于是新气泡落在视口下方、MutationObserver 再判定 userScrolled=true 弹出「回到最新」
+    // —— 用户发完消息却停在原地。用户消息一律强制贴底。
+    userScrolled = false;
+    smartScrollToBottom(true);
+    jumpToLatest.classList.add('hidden');
+  } else {
+    // 助手气泡仍按旧口径:你往上翻看历史时不把你拽下来。
+    smartScrollToBottom();
+  }
   return message;
 }
 const activeTools = new Map<string, HTMLDetailsElement>();

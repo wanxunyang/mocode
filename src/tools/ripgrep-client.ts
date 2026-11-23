@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { IGNORE } from './constants.js';
-import { getSandboxRoot, isInsideRoot } from '../sandbox/index.js';
+import { getSandboxRoot, isInsideRoot, isStrictSandbox } from '../sandbox/index.js';
 
 const require = createRequire(import.meta.url);
 const isWin = process.platform === 'win32';
@@ -51,6 +51,11 @@ export interface RgParams {
    * 避免普通搜索意外扫入整个会话目录。
    */
   noIgnoreVcs?: boolean;
+  /**
+   * 搜索根(位置参数)。给绝对路径时可以搜工作区外:`-g` 只匹配相对 cwd 的路径,
+   * 绝对 glob 传进去实测零命中,所以调用方必须把它拆成「根目录 + 相对 glob」。
+   */
+  searchRoot?: string;
 }
 
 /**
@@ -122,6 +127,8 @@ export function runRipgrep(params: RgParams, signal?: AbortSignal): Promise<RgRe
   if (params.glob && params.glob !== '**/*') args.push('-g', params.glob);
   for (const entry of IGNORE) args.push('-g', `!${entry}`);
   args.push('-e', params.pattern);
+  // 位置参数 = 搜索根。用 `--` 收尾,避免以 - 开头的路径被当成 flag。
+  if (params.searchRoot) args.push('--', params.searchRoot);
 
   return new Promise<RgResult>((resolve) => {
     const child = spawn(rgPath, args, {
@@ -158,7 +165,7 @@ export function runRipgrep(params: RgParams, signal?: AbortSignal): Promise<RgRe
     const handleRecord = (line: string): void => {
       if (maxFiles !== undefined) {
         const path = isWin ? normalizePath(line) : line.replace(/^\.\//, '');
-        if (!isInsideRoot(path) || matchedPaths.has(path)) return;
+        if ((isStrictSandbox() && !isInsideRoot(path)) || matchedPaths.has(path)) return;
         if (matchedPaths.size >= maxFiles) stopCollecting();
         else matchedPaths.add(path);
         return;
@@ -191,7 +198,7 @@ export function runRipgrep(params: RgParams, signal?: AbortSignal): Promise<RgRe
       const path = normalizePath(pathText);
       let bucket = byPath.get(path);
       if (!bucket) {
-        if (!isInsideRoot(path)) return;
+        if (isStrictSandbox() && !isInsideRoot(path)) return;
         if (params.maxMatches !== undefined && completeMatches >= params.maxMatches) {
           stopCollecting();
           return;

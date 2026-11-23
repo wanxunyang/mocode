@@ -1,6 +1,6 @@
 import { loadFastGlob } from '../fast-glob-lazy.js';
 import { IGNORE } from '../constants.js';
-import { getSandboxRoot, isInsideRoot } from '../../sandbox/index.js';
+import { getSandboxRoot, isInsideRoot, isStrictSandbox } from '../../sandbox/index.js';
 import type { Tool, ToolOutcome } from '../types.js';
 
 /**
@@ -69,7 +69,9 @@ export const globTool: Tool = {
         // 外部 Ctrl+C:中断串由 tool-runtime 见 signal.aborted 归一为 aborted。
         return '已中断';
       }
-      const safeFiles = files.filter((f) => isInsideRoot(f)); // 后置兜底:仅留牢内
+      // 后置兜底只在 strict 下生效:默认口径下工作区外的枚举结果照常返回
+      // (只读,与越界写要用户确认不同;见 sandbox/jail.ts 的 isStrictSandbox)。
+      const safeFiles = isStrictSandbox() ? files.filter((f) => isInsideRoot(f)) : files;
       if (safeFiles.length === 0) return '无匹配文件';
       const shown = safeFiles.slice(0, 200);
       let out = shown.join('\n');

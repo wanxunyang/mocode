@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
+import { posix, win32 } from 'node:path';
 import { loadFastGlob } from '../fast-glob-lazy.js';
 import { IGNORE, MAX_RESULTS } from '../constants.js';
 import { isProbablyBinary } from '../../attachments/image.js';
-import { getSandboxRoot, isInsideRoot, jailResolve } from '../../sandbox/index.js';
+import { getSandboxRoot, isInsideRoot, isStrictSandbox, jailResolve } from '../../sandbox/index.js';
 import { runRipgrep, type RgFileEvents, type RgLineEvent } from '../ripgrep-client.js';
 import type { Tool, ToolOutcome } from '../types.js';
 import { readSearchEditExcerpts } from './read-file.js';
@@ -164,6 +165,24 @@ async function renderEditContext(
 }
 
 /**
+ * 绝对 glob 拆成「搜索根 + 相对 glob」。
+ *
+ * 为什么必须拆:ripgrep 的 `-g` 只匹配**相对搜索根**的路径,把绝对 glob 直接传进去实测零命中
+ * (见 sandbox/jail.ts 里放行绝对 pattern 的注释),结果是搜索工作区外永远返回「无匹配」。
+ * 拆出静态前缀当位置参数(搜索根)后,`-g` 拿到的就是能匹配的相对片段。
+ * 静态前缀为空(如 `C:/**`)或本来就是相对 glob 时返回 null,交给调用方按原样处理。
+ */
+function splitAbsoluteGlob(glob: string): { root: string; glob: string } | null {
+  if (!posix.isAbsolute(glob) && !win32.isAbsolute(glob)) return null;
+  const segs = glob.replace(/\\/g, '/').split('/');
+  const wildcard = segs.findIndex((seg) => /[*?[\]{}()!]/.test(seg));
+  if (wildcard <= 0) return null;
+  const root = segs.slice(0, wildcard).join('/');
+  if (!root) return null;
+  return { root, glob: segs.slice(wildcard).join('/') || '**/*' };
+}
+
+/**
  * Node 兜底:rg 二进制不可用时用 fast-glob 枚举，再按行查找。
  */
 async function nodeFallback(
@@ -193,7 +212,9 @@ async function nodeFallback(
       followSymbolicLinks: false,
       throwErrorOnBrokenSymbolicLink: false,
     })
-  ).filter((entry) => isInsideRoot(entry.path)); // 后置兜底:仅留牢内
+  )
+    // 后置兜底只在 strict 下生效:默认口径放行工作区外的搜索结果(只读,见 isStrictSandbox)。
+    .filter((entry) => !isStrictSandbox() || isInsideRoot(entry.path));
 
   const files: RgFileEvents[] = [];
   const paths: string[] = [];
@@ -340,12 +361,15 @@ export const grepTool: Tool = {
     try {
       // glob 显式限定到 .mocode(gitignore 内)时放开 VCS ignore,否则 rg 零文件退出。
       const noIgnoreVcs = glob === '.mocode/**' || glob.startsWith('.mocode/');
+      // 绝对 glob(搜工作区外)必须拆成「搜索根 + 相对 glob」,否则 rg 的 -g 零命中。
+      const absolute = splitAbsoluteGlob(glob);
       const result = await runRipgrep(
         {
           pattern,
-          glob,
+          glob: absolute?.glob ?? glob,
           context: editContext ? 0 : context,
           noIgnoreVcs,
+          ...(absolute ? { searchRoot: absolute.root } : {}),
           maxMatches: editContext ? MAX_EDIT_CANDIDATES : MAX_RESULTS,
           ...(filesOnly ? { maxFiles: MAX_RESULTS } : {}),
         },

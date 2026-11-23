@@ -288,12 +288,25 @@ test('view_image: 超限的非 PNG 仍拒绝,并说明降采样只支持 PNG(诚
   assert.match(outcome.output, /PNG/, '必须说明自动降采样只覆盖 PNG');
 });
 
-test('view_image(并入 read_file): 越界路径按 SANDBOX_DENIED 拒绝', async () => {
-  // 直调 execute 时是 error;走 executeToolOutcome(真实链路)时沙箱前置拦截为 denied。
-  // 语义相同:都被拒绝且 code=SANDBOX_DENIED。
+test('view_image(并入 read_file): 越界路径默认不再被沙箱拒绝(只读放行),strict 才拒', async () => {
+  // 默认口径:jail 只做绝对化,读工作区外是允许的(无副作用,run_command 本来也能读),
+  // 所以这里落到「文件不存在」而不是 SANDBOX_DENIED。
   const outcome = await runView({ path: '../outside-never-exists.png' });
-  assert.ok(outcome.status === 'error' || outcome.status === 'denied');
-  assert.equal(outcome.code, 'SANDBOX_DENIED');
+  assert.equal(outcome.status, 'error');
+  assert.equal(outcome.code, 'EXECUTION_ERROR', '默认口径不该再报 SANDBOX_DENIED');
+  assert.match(outcome.output, /不存在/);
+
+  // strict 口径:恢复旧的硬边界,SANDBOX_DENIED。
+  const prev = process.env.MOCODE_SANDBOX;
+  process.env.MOCODE_SANDBOX = 'strict';
+  try {
+    const denied = await runView({ path: '../outside-never-exists.png' });
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.code, 'SANDBOX_DENIED');
+  } finally {
+    if (prev === undefined) delete process.env.MOCODE_SANDBOX;
+    else process.env.MOCODE_SANDBOX = prev;
+  }
 });
 
 test('loadImageAttachmentWithDownscale: 未超 4MiB 但超软预算的 PNG 也降采样(防上游请求体 400)', async () => {

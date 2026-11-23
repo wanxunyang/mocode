@@ -29,8 +29,12 @@ export const SANDBOX_EXEMPT_TOOLS = new Set([
 ]);
 
 /**
- * 路径类工具:enforceSandbox 集中把 args.path 重写为牢内绝对路径(默认安全;工具内
- * resolve(absolutePath) 原样返回)。**新加带 path 参数的工具须列入此集**,否则不会被牢笼挡。
+ * 路径类工具:enforceSandbox 集中把 args.path 重写成绝对路径(工具内 resolve(absolutePath)
+ * 原样返回)。**新加带 path 参数的工具须列入此集**,否则绝对化与越界确认都覆盖不到。
+ *
+ * 工作区外的路径**不在这里硬拒**:jailResolve 只解析,越界由 permissions/index.ts 弹一次
+ * 确认并支持记住授权(与 Codex / Claude Code 的「越界先问」同口径)。`MOCODE_SANDBOX=strict`
+ * 可恢复旧的硬拒语义。
  */
 export const SANDBOX_PATH_TOOLS = new Set(['read_file', 'write_file', 'edit_file']);
 

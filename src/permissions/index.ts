@@ -8,7 +8,7 @@ import { promptWithMail } from '../mail/index.js';
 import { config } from '../config/index.js';
 import type { Config } from '../config/index.js';
 import { readConfigFile, updateConfigKey } from '../config/file.js';
-import { getSandboxRoot } from '../sandbox/index.js';
+import { getSandboxRoot, isInsideRoot, jailResolve, SANDBOX_PATH_TOOLS } from '../sandbox/index.js';
 import { t } from '../i18n/index.js';
 import { lookupElementRefName } from '../runtime/uia-selector.js';
 
@@ -194,6 +194,40 @@ function matches(grant: PermissionGrant, tool: string, fingerprint: string, proj
   );
 }
 
+/**
+ * 目标目录在工作区之外时的授权主语。
+ *
+ * 为什么不能沿用 permissionFingerprint:`file:<path>` 是按**单个文件**记授权的,跨仓库改
+ * 一整个目录的代码会变成每个文件弹一次。这里把粒度放成「工具 + 目标目录」:同一目录下的
+ * 写入一次授权即可,换目录仍要再问一次。
+ */
+function outsideFingerprint(toolName: string, dir: string): string {
+  // win32 路径大小写不敏感:同一目录的大小写差异不能绕过已授予的授权。
+  const subject = JSON.stringify({ outside: toolName, dir: process.platform === 'win32' ? dir.toLowerCase() : dir });
+  return crypto.createHash('sha256').update(subject).digest('hex');
+}
+
+/**
+ * 该调用是否落在工作区之外。只对**写**类路径工具成立:
+ *  - 读(read_file)不弹确认:读无副作用,而 run_command 本来就能读任意路径,为读加确认只是噪音。
+ *  - 非路径工具、空 path、strict 模式下已被 jail 拒绝的,都不在这里处理。
+ *
+ * 沙箱(jailResolve)只负责把相对路径绝对化,越界是否放行由本函数 + 确认面板决定。
+ */
+function outsideWorkspaceTarget(tool: Tool, args: Record<string, unknown>): { dir: string } | null {
+  if (!SANDBOX_PATH_TOOLS.has(tool.name) || tool.name === 'read_file') return null;
+  const raw = args.path;
+  if (typeof raw !== 'string' || !raw) return null;
+  let abs: string;
+  try {
+    abs = jailResolve(raw);
+  } catch {
+    return null; // MOCODE_SANDBOX=strict:越界已由 jail 直接拒绝,不必再弹面板
+  }
+  if (isInsideRoot(abs)) return null;
+  return { dir: path.dirname(abs) };
+}
+
 export type PermissionChecker = (
   tool: Tool,
   args: Record<string, unknown>,
@@ -214,7 +248,9 @@ async function checkPermissionWithSessionGrants(
   if (signal?.aborted) return 'deny';
 
   loadPermanent();
-  if (permanentToolAllows.has(tool.name)) return 'allow';
+  // 工作区外的目标永远要问一次「这个目录」:工具级的「以后不再询问」不能替整块磁盘开口子。
+  const outside = outsideWorkspaceTarget(tool, args);
+  if (!outside && permanentToolAllows.has(tool.name)) return 'allow';
 
   // computer 命中敏感内容时强制 once 级确认:type/key/set_value 的文本(URL/密码/支付),
   // 或 click_element 的目标按钮名(删除/发送/支付…)。不看任何授权缓存,也不提供
@@ -224,9 +260,10 @@ async function checkPermissionWithSessionGrants(
   const forceOnce =
     (tool.name === 'computer' && computerArgsNeedReview(args)) ||
     (flowReview !== undefined && flowReview.reasons.length > 0);
-  if (options.autoApprove && risk === 'confirm' && !forceOnce) return 'allow';
+  // 自动批准只覆盖工作区内的常规操作;跨工作区写仍要用户点头(否则「自动批准」等于放开磁盘)。
+  if (options.autoApprove && risk === 'confirm' && !forceOnce && !outside) return 'allow';
 
-  const fingerprint = permissionFingerprint(tool, args);
+  const fingerprint = outside ? outsideFingerprint(tool.name, outside.dir) : permissionFingerprint(tool, args);
   const projectRoot = canonicalProjectRoot(options.projectRoot ?? getSandboxRoot() ?? process.cwd());
   if (!forceOnce) {
     if (runtimeSessionGrants.some((grant) => matches(grant, tool.name, fingerprint, projectRoot))) return 'allow';
@@ -245,13 +282,19 @@ async function checkPermissionWithSessionGrants(
   const dangerous = risk === 'dangerous';
   const choices = forceOnce
     ? [onceOption, denyOption]
-    : [onceOption, sessionOption, projectOption, alwaysOption, denyOption];
+    : // 工作区外不给「以后不再询问此工具」:那等于一句话开放整块磁盘。
+      // 会话/项目级授权仍可记住,但主语是「工具 + 目标目录」(见 outsideFingerprint)。
+      outside
+      ? [onceOption, sessionOption, projectOption, denyOption]
+      : [onceOption, sessionOption, projectOption, alwaysOption, denyOption];
 
   // 新手首次审批引导:第一次弹出确认面板时附一段说明(每个用户只出现一次,
   // ~/.mocode/config 的 onboarding_approval_hint 标记;读写失败静默,不阻断审批)。
   // run_flow:弹窗展示整条 flow 的步骤摘要(不含 secret 取值)与触发强制确认的原因。
   let detail =
-    (flowReview ? flowReview.summary : summarizeArgs(args)) + (dangerous ? `\n\n${t('permission.dangerWarning')}` : '');
+    (flowReview ? flowReview.summary : summarizeArgs(args)) +
+    (outside ? `\n\n${t('permission.outsideWorkspace', { dir: outside.dir })}` : '') +
+    (dangerous ? `\n\n${t('permission.dangerWarning')}` : '');
   if (forceOnce) {
     detail += flowReview?.reasons.length
       ? `\n\nPer-run approval required:\n${flowReview.reasons.map((r) => `  - ${r}`).join('\n')}`

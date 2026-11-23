@@ -258,11 +258,30 @@ test('append: 超过 32MiB 上限拒绝并指路 shell 重定向(整文件载入
   assert.match(outcome.output, />>/, '必须给出 shell 重定向这条可行替代路径');
 });
 
-test('append: 越界路径被沙箱拒绝,不落盘到工作区外', async () => {
-  const outcome = await write({ path: '../escape-append.txt', content: 'x\n', append: true });
-  assert.equal(outcome.status, 'denied');
-  assert.equal(outcome.code, 'SANDBOX_DENIED');
-  assert.equal(existsSync(join(root, '..', 'escape-append.txt')), false);
+test('append: 越界路径默认放行(交权限层确认),strict 才被沙箱拒绝', async () => {
+  const escape = join(root, '..', 'escape-append.txt');
+  rmSync(escape, { force: true });
+  try {
+    // 默认口径:jail 只解析路径,是否允许由权限层决定(此处直调工具,等于已授权)。
+    const ok = await write({ path: '../escape-append.txt', content: 'x\n', append: true });
+    assert.equal(ok.status, 'success', ok.output);
+    assert.equal(readFileSync(escape, 'utf8'), 'x\n', '默认口径确实落到了工作区外');
+  } finally {
+    rmSync(escape, { force: true });
+  }
+
+  // strict 口径:恢复硬边界,不落盘。
+  const prev = process.env.MOCODE_SANDBOX;
+  process.env.MOCODE_SANDBOX = 'strict';
+  try {
+    const denied = await write({ path: '../escape-append-strict.txt', content: 'x\n', append: true });
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.code, 'SANDBOX_DENIED');
+    assert.equal(existsSync(join(root, '..', 'escape-append-strict.txt')), false);
+  } finally {
+    if (prev === undefined) delete process.env.MOCODE_SANDBOX;
+    else process.env.MOCODE_SANDBOX = prev;
+  }
 });
 
 test('append: 失败/冲突时不留 .tmp / .bak 残留文件(ChangeSet 事务收尾)', async () => {

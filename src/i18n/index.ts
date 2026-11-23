@@ -419,6 +419,8 @@ const zhCN = {
   'permission.allowSession': '本次会话始终允许此工具',
   'permission.allowSessionResource': '本次会话允许相同命令/资源',
   'permission.allowProjectResource': '对此项目永久允许相同命令/资源',
+  'permission.outsideWorkspace':
+    '⚠ 目标在当前工作区之外: {dir}\n这不受工作区沙箱约束,只会记在授权里。恢复硬边界请设置 MOCODE_SANDBOX=strict。',
   'askHuman.cancelled': '用户取消了选择。请考虑是否有不依赖用户输入的替代方案，或换个角度重新提问。',
   'askHuman.submitted': '用户回答:{value}',
   'askHuman.selected': '用户选择:{value}',
@@ -973,6 +975,8 @@ const en: Record<TranslationKey, string> = {
   'permission.allowSession': 'Always allow this tool for this session',
   'permission.allowSessionResource': 'Allow this command/resource for this session',
   'permission.allowProjectResource': 'Always allow this command/resource for this project',
+  'permission.outsideWorkspace':
+    '⚠ Target is outside the current workspace: {dir}\nNot covered by the workspace sandbox; approval is what gates it. Set MOCODE_SANDBOX=strict to restore a hard boundary.',
   'askHuman.cancelled':
     'The user cancelled the choice. Consider an alternative that does not require user input, or ask from a different angle.',
   'askHuman.submitted': 'User response: {value}',

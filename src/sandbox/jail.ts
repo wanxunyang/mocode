@@ -28,7 +28,19 @@ export function isInsideRoot(abs: string): boolean {
 }
 
 /**
- * 把输入路径解析为沙箱根内的绝对路径;越界(../、绝对外圈、符号链接出圈)抛错。
+ * 硬边界开关。默认关闭:越界路径照常解析,由权限层弹一次确认(可记住授权)。
+ * `MOCODE_SANDBOX=strict` 恢复旧的硬拒语义(抛错 → SANDBOX_DENIED),给需要真隔离的场合用。
+ * 为什么不读 config:jail.ts 是叶子模块(只依赖 node:path / node:fs),不能 import config;
+ * 环境变量在这里是可接受的边界,和 command.ts 的 denylist 一样属「靠调用方自觉」的层。
+ */
+export function isStrictSandbox(): boolean {
+  return process.env.MOCODE_SANDBOX === 'strict';
+}
+
+/**
+ * 把输入路径解析成绝对路径(相对沙箱根),顺带 realpath 解软链。
+ * 越界(../、绝对外圈、符号链接出圈)**默认不抛错**——交权限层确认后放行;
+ * 只有 isStrictSandbox() 时才抛错(旧语义)。
  * 供 enforceSandbox 重写 args.path(读/写/改)、readDiffContext 预读旧内容用。
  * 同步:realpathSync 仅做 fs 元数据查询(微秒级),与既有 readFileSync/existsSync 用法一致。
  */
@@ -54,19 +66,24 @@ export function jailResolve(input: string): string {
       abs = resolve(r, input);
     }
   }
-  if (!isInsideRoot(abs)) {
+  if (!isInsideRoot(abs) && isStrictSandbox()) {
     throw new Error(`路径越界,已被沙箱拒绝: ${input}`);
   }
   return abs;
 }
 
 /**
- * glob pattern 校验:同时拒绝 POSIX/Windows 绝对路径与含 `..` 段的 pattern。
- * 返 null = 通过;返 string = 拒绝原因。形如 *.ts 的正常 pattern 放行。
+ * glob pattern 校验。返 null = 通过;返 string = 拒绝原因。
+ *
+ * 默认只挡空 pattern —— 绝对路径与 `..` 段都放行,让模型能列举工作区外的仓库。
+ * 这正是 **不** 用 `..` 段的原因:fast-glob 以沙箱根为 cwd,`../x/**` 实测零匹配,
+ * 放行只会给出「无匹配」的假象;想搜外面就写绝对路径。
+ * `MOCODE_SANDBOX=strict` 时恢复旧语义(两者都拒)。
  */
 export function jailGlobPattern(pattern: string): string | null {
   const p = String(pattern ?? '').trim();
   if (!p) return '空 pattern';
+  if (!isStrictSandbox()) return null;
   if (posix.isAbsolute(p) || win32.isAbsolute(p)) return `不得为绝对路径: ${pattern}`;
   const segs = p.split(/[\\/]/);
   if (segs.includes('..')) return `不得含 .. 段: ${pattern}`;
