@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  isRealUserMessage,
   truncateSessionAfterUser,
   truncateSessionAtUser,
   type RawSessionRecord,
@@ -117,4 +118,90 @@ test('两条截断互补：回滚到 N 之前 + 分叉到 N 之后 = 原会话�
     after.history.map((m) => m.content),
     ['q1', 'answer to q1', 'q2', 'answer to q2'],
   );
+});
+/**
+ * isRealUserMessage 也是 `main.ts` 的 flattenHistory 用的那个判定 ——
+ * work-app 回放磁盘历史时不排除合成 user 消息,computer 每一步的屏幕帧都会画成一个
+ * 用户气泡并把对话切段(实测一轮电脑操作裂成几十段)。所以判定本身要逐形态钉住。
+ */
+test('isRealUserMessage：真实发言判 true', () => {
+  assert.equal(isRealUserMessage({ role: 'user', content: '帮我看下这个报错' }), true);
+  assert.equal(
+    isRealUserMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: '文字 + 图' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } },
+      ],
+    }),
+    true,
+  );
+});
+
+test('isRealUserMessage：用户自己粘贴的纯图片消息必须保留（没有附件前言）', () => {
+  assert.equal(
+    isRealUserMessage({
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } }],
+    }),
+    true,
+  );
+});
+
+test('isRealUserMessage：工具附件前言（未剪枝的屏幕帧）判 false', () => {
+  const preamble = 'The read_file tool loaded the following visual input: ';
+  assert.equal(
+    isRealUserMessage({
+      role: 'user',
+      content: [
+        { type: 'text', text: `${preamble}computer-result.png. Analyze the attached image content directly.` },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AA' } },
+      ],
+    }),
+    false,
+  );
+});
+
+test('isRealUserMessage：剪枝占位（含首行恢复提示后缀）判 false', () => {
+  const hint = ' Call computer{screenshot} if you need the current screen.';
+  // 纯字符串形态
+  assert.equal(
+    isRealUserMessage({ role: 'user', content: '[screenshot omitted: computer-result.png · step 54]' }),
+    false,
+  );
+  assert.equal(
+    isRealUserMessage({ role: 'user', content: `[screenshot omitted: computer-result.png · step 54]${hint}` }),
+    false,
+  );
+  // 数组 text part 形态（pruneFrameMessage 的真实输出）
+  assert.equal(
+    isRealUserMessage({
+      role: 'user',
+      content: [{ type: 'text', text: '[screenshot omitted: computer-result.png · step 54]' }],
+    }),
+    false,
+  );
+  // 多帧合并成一段占位时是逐行排列
+  assert.equal(
+    isRealUserMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `[screenshot omitted: computer-result.png · step 54]${hint}\n[screenshot omitted: computer-zoom.png · step 54]`,
+        },
+      ],
+    }),
+    false,
+  );
+});
+
+test('isRealUserMessage：只是前缀像的真实输入判 true（按整行机器格式判定）', () => {
+  assert.equal(isRealUserMessage({ role: 'user', content: '[screenshot omitted: 帮我也读一下这条提示' }), true);
+  assert.equal(isRealUserMessage({ role: 'user', content: '[screenshot omitted: a.png · step 三条]' }), true);
+});
+
+test('isRealUserMessage：非 user 角色一律 false', () => {
+  assert.equal(isRealUserMessage({ role: 'assistant', content: '[screenshot omitted: a.png · step 1]' }), false);
+  assert.equal(isRealUserMessage({ role: 'tool', content: 'ok' }), false);
 });

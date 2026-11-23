@@ -1089,28 +1089,29 @@ function refreshTokenUsage(): void {
   const session = sessionDisplayTotals(stream);
   // live_usage 每秒可达上百条：先用「原始数字 + 语言」的廉价签名挡掉无变化的那些，
   // 缩写与 toLocaleString 只在真变了的时候才做。
+  // calls 不参与签名:它已不展示,计入只会让「调用次数增加」触发一次内容不变的重绘。
   const signature = [
     getLang(),
     turn?.prompt ?? -1, turn?.completion ?? -1, turn?.cached ?? -1,
-    session?.input ?? -1, session?.output ?? -1, session?.cached ?? -1, session?.calls ?? -1,
+    session?.input ?? -1, session?.output ?? -1, session?.cached ?? -1,
   ].join('|');
   if (signature === lastTokenUsageSignature) return;
   lastTokenUsageSignature = signature;
-  const summary = (label: string, input: number, output: number, cached: number, calls = 0): string => {
+  const summary = (label: string, input: number, output: number, cached: number): string => {
     if (input + output <= 0) return '';
     // 命中率口径与用量面板一致（panels.ts）：cached / input，因为 cached 本身就计入 input。
     const hit = cached > 0 && input > 0 ? cached / input : null;
+    // 不展示「N 次调用」:那是内部实现细节(一次任务会发几十次请求),不是用户关心的用量。
     const detail = [
       `${t('usage.input')} ${exactTokens(input)}`,
       `${t('usage.output')} ${exactTokens(output)}`,
       cached > 0 ? `${t('usage.cached')} ${exactTokens(cached)}` : '',
       hit == null ? '' : `${t('usage.cacheHit')} ${(hit * 100).toFixed(1)}%`,
-      calls > 0 ? `${calls} ${t('usage.calls')}` : '',
     ].filter(Boolean).join(' · ');
     return `<div class="context-token-summary"><div>${escapeHtml(label)} · ${escapeHtml(t('composer.tokenTotal'))} <strong>${exactTokens(input + output)}</strong></div><div>${escapeHtml(detail)}</div></div>`;
   };
   const html = (turn ? summary(t('composer.tokenTurn'), turn.prompt, turn.completion, turn.cached) : '') +
-    (session ? summary(t('composer.tokenSession'), session.input, session.output, session.cached, session.calls) : '');
+    (session ? summary(t('composer.tokenSession'), session.input, session.output, session.cached) : '');
   tokenUsageEl.innerHTML = html ? `<div class="context-usage-heading">${escapeHtml(t('composer.tokenUsage'))}</div>${html}` : '';
   tokenUsageEl.classList.toggle('hidden', !html);
   refreshUsageButtonVisibility();

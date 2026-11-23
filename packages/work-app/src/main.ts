@@ -24,7 +24,12 @@ import { ATTACHMENT_EXTENSIONS, configureAttachmentModulePath, historyAttachment
 import { parsePlan } from './plan.js';
 // 右键菜单的「弹哪些项」是纯决策，抽成纯函数便于单测（Menu 在无头环境造不出来）。
 import { contextMenuPlan } from './context-menu.js';
-import { truncateSessionAfterUser, truncateSessionAtUser, type RawSessionRecord } from './truncate-session.js';
+import {
+  isRealUserMessage,
+  truncateSessionAfterUser,
+  truncateSessionAtUser,
+  type RawSessionRecord,
+} from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
 import { compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
@@ -941,6 +946,14 @@ function flattenHistory(messages: Array<Record<string, unknown>>): HistoryItem[]
     }
     const role = message.role;
     if (role === 'user' || role === 'assistant') {
+      // 合成 user 消息不是用户发言,不能进片段流。
+      // computer 每一步回灌屏幕帧都会注入一条 role:'user' 的附件消息(前言
+      // `The read_file tool loaded the following visual input: `),被视觉窗口剪枝后
+      // 变成 `[screenshot omitted: computer-result.png · step N]` 占位 —— 两者 role 都是
+      // 'user' 但都不对应一次提问。不过滤的话,回放历史时每一步都 addMessage('user') +
+      // finalizeTurn(),一轮电脑操作裂成几十个用户气泡(实测截图)。
+      // 判 true 的纯图片消息(用户自己粘贴的图)照旧保留,见下方注释。
+      if (role === 'user' && !isRealUserMessage(message)) continue;
       const text = contentText(message.content);
       const attachments = role === 'user' ? historyAttachments(message.content) : [];
       // 纯图片用户消息也必须保留：否则会丢轮次，后续助手回答并入上一轮。

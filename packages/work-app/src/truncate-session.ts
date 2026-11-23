@@ -59,8 +59,14 @@ function isPrunedFrameText(text: unknown): boolean {
   });
 }
 
-/** role==='user' 且不是工具附件注入/剪枝占位的合成消息,才算一个真实用户轮。 */
-function isRealUserMessage(message: Record<string, unknown>): boolean {
+/**
+ * role==='user' 且不是工具附件注入/剪枝占位的合成消息,才算一个真实用户轮。
+ *
+ * 导出的理由:`main.ts` 的 `flattenHistory` 回放磁盘历史时也要用同一口径 ——
+ * computer 每一步回灌的屏幕帧都是 role:'user' 的**合成**消息,不排除就会被画成一
+ * 个用户气泡 + 一次 turn 收尾,一轮对话裂成几十段(见该函数调用点注释)。
+ */
+export function isRealUserMessage(message: Record<string, unknown>): boolean {
   if (message.role !== 'user') return false;
   const content = message.content;
   if (typeof content === 'string') return !isPrunedFrameText(content);
