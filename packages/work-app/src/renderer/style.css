@@ -111,7 +111,9 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
   padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 138px)) + var(--space-md));
   /* 框架色:与侧栏同面,和主区的"纸"拉开一档 —— 顶栏+侧栏是一个整体框架。 */
   background: var(--surface-app);
-  border-bottom: var(--rule-hair);
+  /* 这里**不画**底边线:它是横贯整窗的一条,会连带画出顶栏与侧栏之间那段(壁纸下很扎眼)。
+     这条线改由 .workspace 的 border-top 承担 —— 从侧栏右沿起画,恰好只是
+     「顶栏 / agent 输出区」这一条分隔线。 */
 }
 .titlebar-brand {
   display: inline-flex;
@@ -246,7 +248,9 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .project-group.collapsed > .project-group-tasks { display: none; }
 /* 侧栏底栏 = 账户行(头像 + 品牌),点开设置。做成有呼吸的 38px 行,
    而不是原来那条 32px、字用等宽、贴着顶边的"状态条"。 */
-.sidebar-footer { width: 100%; min-height: 38px; margin-top: auto; padding: 5px 6px; border-top: var(--rule-hair); display: flex; align-items: center; gap: 9px; color: var(--text-default); font-size: var(--text-sm); font-weight: 500; text-align: left; cursor: pointer; border-radius: var(--radius-sm); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+/* 不再画分隔线:这一行的 border-radius 会把 border-top 的两端弯成一小段弧,
+ * 在壁纸背景上非常显眼(用户反馈)。层级靠 hover 面与上方的留白区分就够了。 */
+.sidebar-footer { width: 100%; min-height: 38px; margin-top: auto; padding: 5px 6px; display: flex; align-items: center; gap: 9px; color: var(--text-default); font-size: var(--text-sm); font-weight: 500; text-align: left; cursor: pointer; border-radius: var(--radius-sm); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .sidebar-footer:hover, .sidebar-footer[aria-expanded="true"] { background: var(--surface-hover); color: var(--text-strong); }
 .sidebar-footer:focus-visible { outline-offset: -2px; }
 /* 侧栏底部字标：不是「用户头像」而是「产品标识」——所以走浅底 + 主题墨色，
@@ -411,7 +415,9 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *   共用它,与会话态那条"尽可能宽"的输入卡解耦 —— 空态只有输入框,铺满整宽太散。
  *   想让空态更瘦/更宽只改这一处:660px(固定) / min(660px, 100%)(宽窗固定、窄窗跟着收) 都行。
  *   ⚠ min() 取的是两者中**较小**的那个:若百分比项一直小于像素项,像素值永远不会生效 */
-.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; background: var(--surface-content); overflow: hidden; display: flex; flex-direction: column; }
+/* border-top 是顶栏那条分隔线的**唯一**来源(见 .titlebar 的注释):它只横跨主区,
+ * 于是侧栏顶上没有线、agent 输出区顶上仍有线;侧栏折叠后主区撑满整宽,线自然变成通长。 */
+.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; background: var(--surface-content); border-top: var(--rule-hair); overflow: hidden; display: flex; flex-direction: column; }
 /* 右上角视图操作:做成实底小按钮(面 + 细边 + 微阴影)。
    以前是"裸图标 hover 才出一块灰",在纸面上像没画完的草稿。 */
 .workspace-actions { position: absolute; z-index: var(--z-raised); top: var(--space-md); right: var(--space-md); display: flex; gap: var(--space-2xs); }
@@ -422,6 +428,13 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .workspace-actions button .icon { width: 16px; height: 16px; }
 .workspace-actions button:hover { background: var(--surface-hover); color: var(--text-strong); border-color: var(--border-default); }
 .workspace-actions button:active { background: var(--surface-press); }
+/* 壁纸开着时,右上角这枚工具入口跟着半透明:它原本是一块实心白方片浮在会话区上,
+ * 壁纸一铺就看得出这是"贴上去的补丁"。只作用于直接子按钮 —— 展开的九宫格菜单
+ * (.tools-menu)是承载文字的弹出面,仍保持实色。
+ * hover / active 依旧走实底,半透明状态下仍需要明确的操作反馈。 */
+:root[data-wallpaper="on"] .workspace-actions > button:not(:hover):not(:active) {
+  background: color-mix(in oklab, var(--surface-raised) var(--wallpaper-alpha, 72%), transparent);
+}
 .tools-menu { position: fixed; z-index: var(--z-modal); width: 190px; padding: var(--space-2xs); display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-2xs); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); animation: fade-in var(--dur-short) var(--ease-out) both; }
 .tools-menu.hidden { display: none; }
 .workspace-actions .tools-menu button { width: auto; height: 66px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--color-ink-soft); font-family: var(--font-body); font-size: var(--text-xs); text-align: center; }
@@ -558,6 +571,17 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 
 /* 聚焦:主题色描边 + ring —— 这是"光标在哪"的唯一视觉线索,不加位移、不加粗。 */
 .composer:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-ring), var(--shadow-soft); }
+/* 壁纸开着时输入卡比框架面**再透一点**(-12%):用户希望它更"浮"在图上。
+ * 下限 50% 是硬约束 —— 这里是正文输入区,再透下去光标与输入文字会直接压在图片细节上;
+ * 所以用 max() 兜住,拖「表面不透明度」滑块拖到最左也不会破这条线。
+ * 注意只有卡片本身透 —— 下拉选择器(.composer-popover / #model-picker)与斜杠面板
+ * 仍是实色,它们是一层层浮出来的文字面,透了就看不清了。 */
+:root[data-wallpaper="on"] .composer {
+  background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+:root[data-wallpaper="on"] .composer-context {
+  background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
 /* min-height = 空态时也留出「两行正文」的高度: 2 行 × (1em × line-height 1.6) + 上/下 padding。
    用 em 而非写死 px,改 font-size 时不用重算。JS 的 resizePrompt() 只管往上长,
    空文本时它算出的 height 小于这个值,会被 min-height 兜住 → 输入框不会扁回去。 */
