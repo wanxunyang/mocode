@@ -69,12 +69,7 @@
              #conversation 与 #conv-rail 都挂在这里 —— 前者的滚动盒由 flex 定高（不再靠
              JS 测量输入卡高度写 CSS 变量），后者以同一槽位为定位祖先，天然不会钻进输入卡。 -->
         <div class="thread">
-          <!-- 计划进度面板：agent 调 plan_update 时出现在会话区顶部，吸顶常驻。
-               为什么放 .thread 里而不是会话流里：计划是「当前做到哪一步」的全局状态，
-               跟着消息一起滚走就等于没有；这里不进滚动盒，切任务/续聊都能一眼看到。
-               全部完成自动关闭（见 renderer.ts 的 syncPlanPanel）。 -->
-          <section id="plan-panel" class="plan-panel hidden" role="status" aria-live="polite"></section>
-          <!-- 需要人工介入横条：当前任务卡在审批 / ask_human 时出现在计划面板下方。
+          <!-- 需要人工介入横条：当前任务卡在审批 / ask_human 时出现在会话区顶部。
                审批卡本身是浮在会话底部的浮层，用户往上翻历史时就看不见了；
                这条横条负责「不管滚到哪儿都知道 agent 停在这儿等人」。 -->
           <section id="attention-bar" class="attention-bar hidden"></section>
@@ -113,6 +108,12 @@
           <div id="extensions-view-body" class="extensions-body"></div>
         </section>
         <footer class="composer-area">
+          <!-- 计划进度面板：agent 调 plan_update 时出现在输入卡正上方。
+               为什么挂在 .composer-area 而不是会话流里：用户的视线本来就停在底部刷新的地方；
+               计划是「当前做到哪一步」的全局状态，跟着消息一起滚走就等于没有。
+               这里不进滚动盒，切任务/续聊、输入框长高都跟着走。
+               全部完成自动关闭（见 renderer.ts 的 syncPlanPanel）。 -->
+          <section id="plan-panel" class="plan-panel hidden" role="status" aria-live="polite"></section>
           <div id="composer-plan" class="composer-mode-row hidden" role="status">
             <span class="composer-mode-badge"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="composer.planMode">计划模式</span></span>
           </div>

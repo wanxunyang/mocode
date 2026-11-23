@@ -751,19 +751,25 @@ textarea::placeholder { color: var(--text-subtle); }
 .jump-to-latest .icon { width: 13px; height: 13px; }
 
 /* ── 计划进度面板（agent 的 plan_update）────────────────────
- * 位置：.thread 内、#conversation 之上 —— 不进滚动盒，所以计划不会随消息滚走。
+ * 位置：.composer-area 内、输入卡正上方 —— 用户的注意力本来就在底部刷新的地方；
+ *   不进会话滚动盒，所以计划不会随消息滚走，输入框长高时也跟着上移。
  * 语义：这是「这次任务做到哪一步」的全局状态，不是一条工具日志。
  *   · 收起态一行说清：在做什么（标题）· 当前步 · n/m，底部 2px 进度线；
  *   · 展开是完整步骤清单（完成压暗带删除线 / 当前步高亮 + 脉冲点 / 待办灰）；
  *   · 全部完成 → 先显示完成态，再自动关闭（renderer.ts 的 syncPlanPanel）。
- * 左右边界与会话列对齐：右侧要扣掉 conversation 恒定预留的滚动条槽。 */
-/* 右侧同 .plan-panel：卡片不在滚动盒内，无滚动条槽可让，两侧都用 --gutter-x 才能与输入卡同宽。 */
-.plan-panel { flex: 0 0 auto; width: 100%; padding: var(--space-md) var(--gutter-x) 0; }
+ * 宽度用 --composer-width：与输入卡同宽，不必自己算 gutter 与滚动条槽。*/
+.plan-panel { width: var(--composer-width); margin-bottom: var(--space-2xs); pointer-events: auto; }
 .plan-panel.hidden { display: none; }
+/* .composer-area 是 pointer-events: none 的容器，卡片必须自己收回点击。*/
+/* 空态（还没有会话）不会也没有计划：别让卡片占着输入卡上方。*/
+.workspace:has(> #empty-state:not(.hidden)) .plan-panel { display: none; }
 .plan-card { position: relative; overflow: hidden; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); }
 /* 入场动画只挂在「从无到有」这一下（renderer.ts 加 .is-entering）。
    不能写在 .plan-card 上：每次进度更新都会重建 innerHTML，动画会重放一遍，看着像闪。 */
-.plan-panel.is-entering .plan-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
+/* 方向自下而上：卡片贴在输入卡上方，从输入区那边长出来比从上方掉落自然。
+   plan-in 仍留给会话区顶部的 attention-bar 与会话流里的改动卡片。*/
+.plan-panel.is-entering .plan-card { animation: plan-rise var(--dur-short) var(--ease-out) both; }
+@keyframes plan-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes plan-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 /* 头部两个独立点击区（展开/收起 + 关闭）：不能把关闭按钮嵌进一个 button 里。 */
 .plan-head { display: flex; align-items: center; }
@@ -814,7 +820,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .attention-badge.hidden { display: none; }
 @keyframes attention-dot { 0% { box-shadow: 0 0 0 0 color-mix(in oklch, var(--color-warn) 55%, transparent); } 70% { box-shadow: 0 0 0 4px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
 
-/* 横条与计划面板同列同边界（都挂在 .thread 内、都是 flex:0 0 auto，不随会话滚动）。 */
+/* 横条挂在 .thread 顶部（flex:0 0 auto，不随会话滚动）；计划面板已移到输入卡上方，
+   两者的边界算法不同：横条要让出 conversation 的滚动条槽，计划面板直接对齐输入卡。 */
 .attention-bar { flex: 0 0 auto; width: 100%; display: flex; align-items: center; gap: var(--space-xs); margin-top: var(--space-sm); padding: 7px max(0px, calc(var(--gutter-x) - 10px)) 7px var(--gutter-x); border-top: var(--rule-soft); border-bottom: var(--rule-soft); background: color-mix(in oklch, var(--color-warn) 9%, var(--surface-content)); cursor: pointer; transition: background var(--dur-micro) var(--ease-out); }
 .attention-bar:hover { background: color-mix(in oklch, var(--color-warn) 14%, var(--surface-content)); }
 .attention-bar.hidden { display: none; }

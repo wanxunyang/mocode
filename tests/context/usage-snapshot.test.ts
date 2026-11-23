@@ -77,6 +77,45 @@ test('实测锚点使用真实请求基线；新增消息只按本地增量外�
   assert.notEqual(measureContextUsage(messages, 2_000, state).tokens, grown.tokens);
 });
 
+test('跨 step 复用实测锚点：工具数组换实例、ephemeral 换文本都不再作废', () => {
+  const messages = history();
+  const ephemeralText = 'policy\n\nsession reminder';
+  const state = createContextState();
+  state.activeTools = tools;
+  state.ephemeralText = ephemeralText;
+  state.promptAnchor = {
+    measuredPromptTokens: 800,
+    baseRaw: estimatePromptTokens([...messages, { role: 'system', content: ephemeralText }], tools),
+    historyLen: messages.length,
+    tools,
+    ephemeralText,
+  };
+  // run-coordinator 每 step 都 slice() 出新数组；ephemeral 也每 step 重拼。
+  state.activeTools = tools.map((tool) => ({ ...tool }));
+  const nextEphemeral = 'policy\n\n## Step budget warning\nOnly 3 step(s) remain.';
+  state.ephemeralText = nextEphemeral;
+  const snapshot = measureContextUsage(messages, 2_000, state);
+  assert.equal(snapshot.source, 'estimated');
+  assert.equal(snapshot.tokens, 800 + estimateTokens(nextEphemeral) - estimateTokens(ephemeralText));
+  // 历史真的变了才按增额外推，而不是退回裸估算。
+  messages.push({ role: 'assistant', content: 'a newly appended response' });
+  assert.equal(
+    measureContextUsage(messages, 2_000, state).tokens,
+    snapshot.tokens + estimateMessagesTokens(messages) - estimateMessagesTokens(messages.slice(0, -1)),
+  );
+});
+
+test('没有可用锚点时采信校准系数；样本不足才退回裸估算', () => {
+  const messages = history();
+  const state = createContextState();
+  state.activeTools = [];
+  const raw = estimateMessagesTokens(messages);
+  assert.equal(measureContextUsage(messages, 10_000, state).tokens, raw);
+  state.calibrationSamples = 100;
+  state.correction = 0.5;
+  assert.equal(measureContextUsage(messages, 10_000, state).tokens, Math.ceil(raw * 0.5));
+});
+
 test('压缩替换 history（即使消息数不变）不沿用旧实测锚点，百分比封顶 100', () => {
   const messages: ChatMessage[] = [
     { role: 'system', content: 'system prompt' },
