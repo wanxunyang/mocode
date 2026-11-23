@@ -211,8 +211,8 @@ export async function repoTopLevel(workspaceRoot: string): Promise<string | null
 /**
  * 文件树的 git 清单：返回 null 表示「不是 git 仓库 / git 这条路不可用」，调用方退回磁盘遍历。
  *
- * 为什么不用 `git status --porcelain`：它要算全工作区状态，大仓库上是秒级；`ls-files` 只读 index。
- * 为什么先跟踪文件：用户要看的源码一定在跟踪集合里，而预算只有 limit 个，顺序就是优先级。
+ * 三档来源，跟踪 → 未跟踪非忽略 → 被忽略。用户要看的是「这个目录里到底有什么」
+ * （包括 .env、本地脚本、gitignore 掉的目录），所以三档都列，只靠顺序压低噪音的优先级。
  * 工作空间可以是仓库子目录，所以路径要按 `--show-toplevel` 裁回工作空间相对。
  */
 export async function listRepoFiles(root: string, limit: number): Promise<{ files: string[]; truncated: boolean } | null> {
@@ -221,35 +221,41 @@ export async function listRepoFiles(root: string, limit: number): Promise<{ file
   const [tracked, others, ignored] = await Promise.all([
     runGit(top, ['-c', 'core.quotepath=false', 'ls-files', '--cached', '-z']),
     runGit(top, ['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard', '-z']),
-    // 被 .gitignore 忽略的也要列（`.env` 这类本地配置用户经常要打开看），但排在最后一档：
-    // 预算不够时它们最先被舍弃。`--directory` 是刚需而非优化：它会把握整个被忽略的目录折叠成
-    // 一条 `node_modules/`，而展开成文件在 mocode 仓库实测是 93522 条 / 2.8 秒 —— 面板每次打开
-    // 都付这个代价不可接受；折叠后是 31 条 / 0.1 秒。目录项本身在 pick 里丢掉，不当文件渲染。
+    // 被 .gitignore 忽略的也列：`.env`、本地脚本、被忽略的目录都是用户要打开看的东西。
+    // `--directory` 是性能刚需：它把整个被忽略的目录折叠成一条 `node_modules/`，而展开成文件在
+    // mocode 仓库实测 94767 条 / 2.1 秒 —— 面板每次打开都付这个代价不可接受；
+    // 折叠后是 32 条 / 0.1 秒，折叠出来的目录再由下面的 walkIgnoredDir 按需补扫。
     runGit(top, ['-c', 'core.quotepath=false', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']),
   ]);
   // 跟踪列表取失败（例如超大仓库撞上 maxBuffer）就是这条路不稳，退回磁盘遍历比返回半份清单更安全。
   if (!tracked.ok) return null;
   const scope = path.relative(top, path.resolve(root)).split(path.sep).join('/');
   const prefix = scope && !scope.startsWith('..') && !path.isAbsolute(scope) ? `${scope}/` : '';
+  /** 仓库相对路径 → 工作空间相对路径；不在工作空间内返回 null。 */
+  const toRelative = (full: string): string | null => {
+    if (prefix && !full.startsWith(prefix)) return null;
+    return prefix ? full.slice(prefix.length) : full;
+  };
+  // 只看目录段：同名文件（`venv` 这种无扩展名脚本）不该被误杀。
+  const included = (relative: string): boolean => !relative.split('/').slice(0, -1)
+    .some((segment) => TREE_SKIP_DIRECTORIES.has(segment) || segment.startsWith('.git-'));
   const pick = (stdout: string): string[] => {
     const out: string[] = [];
     for (const record of stdout.split('\0')) {
       if (!record) continue;
       const full = record.replaceAll('\\', '/');
-      // `--directory` 折叠出来的目录项以 `/` 结尾，它是目录不是文件，渲染层只认文件。
+      // `--directory` 折叠出来的目录项以 `/` 结尾，它是目录不是文件，不计入文件清单
+      // （忽略项里的目录由 walkIgnoredDir 单独补扫）。
       if (full.endsWith('/')) continue;
-      if (prefix && !full.startsWith(prefix)) continue;
-      const relative = prefix ? full.slice(prefix.length) : full;
-      // 只看目录段：同名文件（`venv` 这种无扩展名脚本）不该被误杀。
-      const parent = relative.split('/').slice(0, -1);
-      if (parent.some((segment) => TREE_SKIP_DIRECTORIES.has(segment) || segment.startsWith('.git-'))) continue;
+      const relative = toRelative(full);
+      if (relative === null || !included(relative)) continue;
       out.push(relative);
     }
     return out.sort(compareProjectFilePaths);
   };
   const trackedFiles = pick(tracked.stdout);
   const otherFiles = others.ok ? pick(others.stdout) : [];
-  const ignoredFiles = ignored.ok ? pick(ignored.stdout) : [];
+  const ignoredFiles = ignored.ok ? collectIgnored(ignored.stdout, top, toRelative, included, limit) : [];
   // 三档优先：跟踪 → 未跟踪非忽略 → 忽略。前两档撑满预算时忽略项一条都不占位。
   const files: string[] = [];
   for (const tier of [trackedFiles, otherFiles, ignoredFiles]) {
@@ -259,6 +265,61 @@ export async function listRepoFiles(root: string, limit: number): Promise<{ file
   files.sort(compareProjectFilePaths);
   const total = trackedFiles.length + otherFiles.length + ignoredFiles.length;
   return { files, truncated: total > files.length };
+}
+
+/**
+ * 把 `ls-files --ignored --directory` 的折叠条目展开成文件清单。
+ *
+ * 折叠条目有两种：单个被忽略的文件（`.env`、`dist/x.zip`）直接用；被忽略的**目录**
+ * （`design-notes/`、`release/`）git 只给一行，得在磁盘上补扫 —— 否则 .gitignore 里的
+ * 真实内容会在面板里整个消失，正是用户报「非跟踪文件看不到」的那一半。
+ * 名字本身就是噪音的目录（node_modules/、dist/…）先按 TREE_SKIP_DIRECTORIES 整体跳过，
+ * 不再下钻，所以补扫的代价只与「用户真想看的那些目录」成正比。
+ */
+function collectIgnored(
+  stdout: string,
+  repoTop: string,
+  toRelative: (full: string) => string | null,
+  included: (relative: string) => boolean,
+  cap: number,
+): string[] {
+  const files: string[] = [];
+  const seen = new Set<string>();
+  const push = (relative: string): void => {
+    if (files.length >= cap || seen.has(relative) || !included(relative)) return;
+    seen.add(relative);
+    files.push(relative);
+  };
+  for (const record of stdout.split('\0')) {
+    if (files.length >= cap) break;
+    if (!record) continue;
+    const full = record.replaceAll('\\', '/');
+    const relative = toRelative(full);
+    if (!relative) continue;
+    if (!full.endsWith('/')) { push(relative); continue; }
+    const dirName = relative.slice(0, -1).split('/').pop() ?? '';
+    if (TREE_SKIP_DIRECTORIES.has(dirName) || dirName === '.git' || dirName.startsWith('.git-')) continue;
+    // 磁盘路径必须用**仓库相对**的 full 拼，不能用 relative：工作空间是仓库子目录时
+    // relative 已经裁掉了前缀，拿去 join 会拼到仓库根下的同名目录上（`app/cache/` → `<top>/cache`）。
+    walkIgnoredDir(path.join(repoTop, full.slice(0, -1)), relative, push, cap);
+  }
+  return files.sort(compareProjectFilePaths);
+}
+
+/** 补扫一个被忽略的目录：只 readdir、不 stat，命中噪音目录即停。 */
+function walkIgnoredDir(absolute: string, relative: string, push: (relative: string) => void, cap: number): void {
+  if (cap <= 0) return;
+  let entries: Dirent[];
+  try { entries = readdirSync(absolute, { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    const child = `${relative}${entry.name}`;
+    if (entry.isDirectory()) {
+      if (TREE_SKIP_DIRECTORIES.has(entry.name) || entry.name === '.git' || entry.name.startsWith('.git-')) continue;
+      walkIgnoredDir(path.join(absolute, entry.name), `${child}/`, push, cap);
+    } else if (entry.isFile()) {
+      push(child);
+    }
+  }
 }
 
 /* ── 多仓库发现 ──────────────────────────────────────────
