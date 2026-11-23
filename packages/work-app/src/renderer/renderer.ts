@@ -271,6 +271,10 @@ declare global {
       switchBranch: (branch: string) => Promise<{ ok: boolean; message: string; branch?: string }>;
       setTheme: (theme: 'light' | 'dark' | 'system') => void;
       setTitleBarOverlay: (colors: { bg?: string; symbol: string }) => void;
+      /** ── 壁纸：图片的读盘/缩放/落盘都在主进程，这里只收 dataURL ── */
+      loadWallpaper: () => Promise<{ dataUrl: string | null }>;
+      pickWallpaper: () => Promise<{ ok: boolean; cancelled?: boolean; message?: string; dataUrl?: string }>;
+      clearWallpaper: () => Promise<{ ok: boolean }>;
       setLanguage: (language: string) => Promise<{ ok: boolean; language?: string; message?: string }>;
       send: (value: Record<string, unknown>) => void;
       /** 面板命令（会话/回滚/改动/用量/记忆/设置）；id 由渲染层生成，回执经 onAgentEvent 同 id 返回。 */
@@ -5806,6 +5810,85 @@ function refreshAccentChips(): void {
   });
 }
 
+/* ── 壁纸（图片背景）─────────────────────────────────────────
+ * 图片由主进程缩放后落在 userData，渲染层只拿 dataURL；这里管的是「怎么画」：
+ * 最底层一张固定 layer，模糊/蒙版/缩放/表面不透明度全部走 CSS 变量，拖动滑块只改变量、
+ * 不重排 DOM。开关与参数存 localStorage —— 与 theme / accent 同源，index.html 的首屏脚本
+ * 能先把 dataset 落地；图片本身是异步要来的，所以图层带 420ms 淡入。 */
+const WALLPAPER_KEY = 'mocode-work-wallpaper';
+const WALLPAPER_TUNING_KEY = 'mocode-work-wallpaper-tuning';
+type WallpaperTuning = { blur: number; dim: number; scale: number; alpha: number };
+/** 默认值即「看得出是图、又不抢正文」：14px 模糊 + 18% 蒙版 + 72% 表面不透明度。
+ * 表面 72% 是实测的分界：再低正文对比开始吃亏，再高壁纸就只剩一层淡淡的色气。 */
+const WALLPAPER_TUNING_DEFAULT: WallpaperTuning = { blur: 14, dim: 0.18, scale: 1.02, alpha: 0.72 };
+/** [min, max, step] 与滑块属性同源，避免 HTML 与 clamp 两处各写一遍。 */
+const WALLPAPER_RANGES: Record<keyof WallpaperTuning, [number, number, number]> = {
+  blur: [0, 40, 1],
+  dim: [0, 0.8, 0.05],
+  scale: [1, 1.5, 0.01],
+  alpha: [0.55, 1, 0.01],
+};
+let wallpaperDataUrl: string | null = null;
+/** 已经写到根元素上的图片；dataURL 动辄 1MB+，拖滑块时每帧重设会触发整文档样式重算。 */
+let appliedWallpaperImage: string | null = null;
+
+function clampWallpaperTuning(input: Partial<WallpaperTuning> | null | undefined): WallpaperTuning {
+  const pick = (key: keyof WallpaperTuning): number => {
+    const [min, max] = WALLPAPER_RANGES[key];
+    const raw = Number(input?.[key]);
+    const value = Number.isFinite(raw) ? raw : WALLPAPER_TUNING_DEFAULT[key];
+    return Math.min(max, Math.max(min, value));
+  };
+  return { blur: pick('blur'), dim: pick('dim'), scale: pick('scale'), alpha: pick('alpha') };
+}
+
+function currentWallpaperTuning(): WallpaperTuning {
+  try { return clampWallpaperTuning(JSON.parse(localStorage.getItem(WALLPAPER_TUNING_KEY) || '{}')); }
+  catch { return { ...WALLPAPER_TUNING_DEFAULT }; }
+}
+
+function wallpaperEnabled(): boolean {
+  try { return localStorage.getItem(WALLPAPER_KEY) === '1'; } catch { return false; }
+}
+
+function setWallpaperEnabled(on: boolean): void {
+  try { localStorage.setItem(WALLPAPER_KEY, on ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
+  applyWallpaper();
+}
+
+function saveWallpaperTuning(tuning: WallpaperTuning): void {
+  try { localStorage.setItem(WALLPAPER_TUNING_KEY, JSON.stringify(tuning)); } catch { /* 同上 */ }
+  applyWallpaper();
+}
+
+/** 把开关 + 参数 + 图片摊到 html 的 dataset / CSS 变量上；CSS 只负责读，不做条件计算。 */
+function applyWallpaper(): void {
+  const root = document.documentElement;
+  const tuning = currentWallpaperTuning();
+  // 变量名与 style.css / index.html 首屏脚本必须一致：veil 是无量纲 0–0.8（直接当 opacity），
+  // alpha 是百分比（color-mix 的第二操作数）。
+  root.style.setProperty('--wallpaper-blur', `${tuning.blur}px`);
+  root.style.setProperty('--wallpaper-veil', String(tuning.dim));
+  root.style.setProperty('--wallpaper-scale', String(tuning.scale));
+  root.style.setProperty('--wallpaper-alpha', `${Math.round(tuning.alpha * 100)}%`);
+  if (wallpaperDataUrl !== appliedWallpaperImage) {
+    appliedWallpaperImage = wallpaperDataUrl;
+    if (wallpaperDataUrl) root.style.setProperty('--wallpaper-image', `url("${wallpaperDataUrl}")`);
+    else root.style.removeProperty('--wallpaper-image');
+  }
+  // 开了开关但没有图 = 不该透出任何东西，否则浮着的是一层空壳。
+  root.dataset.wallpaper = wallpaperEnabled() && wallpaperDataUrl ? 'on' : 'off';
+}
+
+/** 启动时向主进程要一次已落盘的壁纸；没有就保持纯色。 */
+async function initWallpaper(): Promise<void> {
+  try { wallpaperDataUrl = (await window.mocodeWork.loadWallpaper())?.dataUrl ?? null; }
+  catch { wallpaperDataUrl = null; }
+  applyWallpaper();
+  // 图片可能是用户在设置页开着的时候才读完盘的：预览框要跟着刷新，否则显示“还没有图片”。
+  if (settingsActiveSection === 'appearance' && !(settingsModal?.classList.contains('hidden') ?? true)) renderSettingsAppearanceSection();
+}
+
 function currentSavedTheme(): 'light' | 'dark' | 'system' {
   try { return (localStorage.getItem('mocode-work-theme') as 'light' | 'dark' | 'system') || 'system'; }
   catch { return 'system'; }
@@ -7557,6 +7640,13 @@ function renderSettingsAppearanceSection(): void {
     ['dark', t('appearance.themeDark'), 'moon', t('appearance.themeDarkHint')],
     ['system', t('appearance.themeSystem'), 'layout', t('appearance.themeSystemHint')],
   ];
+  const wallpaperTuning = currentWallpaperTuning();
+  const wallpaperSliders: Array<{ key: keyof WallpaperTuning; label: string; hint: string; format: (value: number) => string }> = [
+    { key: 'blur', label: t('appearance.wallpaperBlur'), hint: '', format: (value) => `${Math.round(value)}px` },
+    { key: 'dim', label: t('appearance.wallpaperDim'), hint: t('appearance.wallpaperDimHint'), format: (value) => `${Math.round(value * 100)}%` },
+    { key: 'scale', label: t('appearance.wallpaperScale'), hint: t('appearance.wallpaperScaleHint'), format: (value) => `${value.toFixed(2)}×` },
+    { key: 'alpha', label: t('appearance.wallpaperAlpha'), hint: t('appearance.wallpaperAlphaHint'), format: (value) => `${Math.round(value * 100)}%` },
+  ];
   const languages: Array<{ code: SupportedLang; label: string; sub: string }> = SUPPORTED_LANGS.map((code) => ({
     code,
     label: LANG_NAMES[code] ?? code,
@@ -7601,6 +7691,30 @@ function renderSettingsAppearanceSection(): void {
             <span class="accent-name">${t(labelKey)}</span>
           </button>
         `).join('')}
+      </div>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('appearance.wallpaper')}</b><span>${t('appearance.wallpaperHint')}</span></div>
+      <div class="wallpaper-card">
+        <div class="wallpaper-preview${wallpaperDataUrl ? '' : ' is-empty'}">
+          ${wallpaperDataUrl ? `<img src="${wallpaperDataUrl}" alt="" />` : `<span>${t('appearance.wallpaperEmpty')}</span>`}
+        </div>
+        <div class="wallpaper-actions">
+          <button class="btn-ghost" type="button" data-wallpaper-pick>${icon('image')}<span>${wallpaperDataUrl ? t('appearance.wallpaperChange') : t('appearance.wallpaperPick')}</span></button>
+          ${wallpaperDataUrl ? `<button class="btn-ghost" type="button" data-wallpaper-clear>${t('appearance.wallpaperClear')}</button>` : ''}
+        </div>
+      </div>
+      <button class="settings-row settings-toggle" data-wallpaper-enabled role="switch" aria-checked="${wallpaperEnabled()}">
+        <span class="settings-row-body"><span class="settings-row-title">${t('appearance.wallpaperEnabled')}</span><span class="settings-row-sub">${t('appearance.wallpaperEnabledHint')}</span></span>
+        <span class="settings-switch" aria-hidden="true"></span>
+      </button>
+      <div class="settings-wallpaper-tuning">
+        ${wallpaperSliders.map((item) => `
+          <label class="settings-slider">
+            <span class="settings-slider-head"><span>${item.label}</span><b data-wallpaper-value="${item.key}">${item.format(wallpaperTuning[item.key])}</b></span>
+            <input class="settings-range" type="range" data-wallpaper-tuning="${item.key}" min="${WALLPAPER_RANGES[item.key][0]}" max="${WALLPAPER_RANGES[item.key][1]}" step="${WALLPAPER_RANGES[item.key][2]}" value="${wallpaperTuning[item.key]}" />
+            ${item.hint ? `<span class="settings-row-sub">${item.hint}</span>` : ''}
+          </label>`).join('')}
       </div>
     </div>
     <div class="settings-block">
@@ -7654,6 +7768,47 @@ function renderSettingsAppearanceSection(): void {
       applyAccent(id);
       const meta = ACCENTS.find((item) => item.id === id);
       showToast('info', t('toast.accentApplied', { accent: meta ? t(meta.labelKey) : id }), 1600);
+    });
+  });
+  // ── 壁纸：选图后主进程返回缩放好的 dataURL，顺手把开关打开（“选了就想看见”） ──
+  settingsSection.querySelector<HTMLButtonElement>('[data-wallpaper-pick]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    button.disabled = true;
+    try {
+      const result = await window.mocodeWork.pickWallpaper();
+      if (result?.dataUrl) {
+        wallpaperDataUrl = result.dataUrl;
+        try { localStorage.setItem(WALLPAPER_KEY, '1'); } catch { /* 忽略 */ }
+        applyWallpaper();
+        showToast('success', t('toast.wallpaperApplied'));
+      } else if (result?.message) showToast('error', result.message);
+    } catch (error) { showToast('error', String(error)); }
+    finally { renderSettingsAppearanceSection(); }
+  });
+  settingsSection.querySelector<HTMLButtonElement>('[data-wallpaper-clear]')?.addEventListener('click', async () => {
+    try { await window.mocodeWork.clearWallpaper(); } catch { /* 删不掉也把界面关掉，下次导入会覆盖同名文件 */ }
+    wallpaperDataUrl = null;
+    setWallpaperEnabled(false);
+    showToast('info', t('toast.wallpaperCleared'));
+    renderSettingsAppearanceSection();
+  });
+  settingsSection.querySelector<HTMLButtonElement>('[data-wallpaper-enabled]')?.addEventListener('click', (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    if (!wallpaperDataUrl) { showToast('info', t('appearance.wallpaperNeedImage')); return; }
+    const next = !wallpaperEnabled();
+    setWallpaperEnabled(next);
+    button.setAttribute('aria-checked', String(next));
+  });
+  settingsSection.querySelectorAll<HTMLInputElement>('[data-wallpaper-tuning]').forEach((input) => {
+    input.addEventListener('input', () => {
+      const key = input.dataset.wallpaperTuning as keyof WallpaperTuning | undefined;
+      if (!key) return;
+      const clamped = clampWallpaperTuning({ ...currentWallpaperTuning(), [key]: Number(input.value) } as WallpaperTuning);
+      saveWallpaperTuning(clamped);
+      // 只更新数值气泡，不重画整段设置 —— 重画会把正在拖的滑块从 DOM 上摘掉。
+      const bubble = settingsSection?.querySelector<HTMLElement>(`[data-wallpaper-value="${key}"]`);
+      const meta = wallpaperSliders.find((item) => item.key === key);
+      if (bubble && meta) bubble.textContent = meta.format(clamped[key]);
     });
   });
   settingsSection.querySelectorAll<HTMLButtonElement>('[data-clean-run]').forEach((button) => {
@@ -7785,6 +7940,8 @@ refreshThemeSegmented();
 // 主题色:index.html 的首屏脚本已按 localStorage 落过一次,这里再对齐一遍并刷新色板选中态。
 document.documentElement.dataset.accent = currentAccent();
 refreshAccentChips();
+// 壁纸图是异步要来的（主进程读盘 + dataURL），首屏只有开关与参数，图到了再淡入。
+void initWallpaper();
 
 /* ── Sidebar collapse ─────────────────────────────────── */
 // 关键:不依赖 #sidebar-toggle 引用,也不依赖 button 元素 —— 改用 data-attr + 事件代理 + 每次现查 DOM,

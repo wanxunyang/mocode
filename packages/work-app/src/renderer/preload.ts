@@ -165,6 +165,12 @@ contextBridge.exposeInMainWorld('mocodeWork', {
   switchBranch: (branch: string): Promise<{ ok: boolean; message: string; branch?: string }> => ipcRenderer.invoke('work:switch-branch', branch),
   setTheme: (theme: 'light' | 'dark' | 'system'): void => ipcRenderer.send('work:set-theme', theme),
   setTitleBarOverlay: (colors: { bg?: string; symbol: string }): void => ipcRenderer.send('work:set-titlebar-overlay', colors),
+  // ── 壁纸 ──
+  // 渲染层没有 fs（file:// + contextIsolation），图片的读取/缩放/落盘全在主进程；
+  // 这里只收一个 dataURL。启动时先 load 一次，没有图返回 null。
+  loadWallpaper: (): Promise<{ dataUrl: string | null }> => ipcRenderer.invoke('work:wallpaper-load'),
+  pickWallpaper: (): Promise<{ ok: boolean; cancelled?: boolean; message?: string; dataUrl?: string }> => ipcRenderer.invoke('work:wallpaper-pick'),
+  clearWallpaper: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:wallpaper-clear'),
   setLanguage: (language: string): Promise<{ ok: boolean; language?: string; message?: string }> => ipcRenderer.invoke('work:set-language', language),
   // 回滚对话:把会话截断到指定用户消息之前(id + 该消息在当前会话里的序号)。
   rollback: (value: { id: string; userIndex: number }): Promise<{ ok: boolean; message?: string; state?: ProjectState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> => ipcRenderer.invoke('work:rollback', value.id, value.userIndex),

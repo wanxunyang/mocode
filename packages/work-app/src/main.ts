@@ -1,6 +1,6 @@
 import { isPetCharacter, normalizePetCharacter, type PetCharacterId } from './pet-characters.js';
 import { DesktopPet } from './desktop-pet.js';
-import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeTheme, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -1761,6 +1761,50 @@ function applyThemeBackground(theme: 'light' | 'dark' | 'system'): void {
   }
 }
 
+/* ── 壁纸（图片背景）────────────────────────────────────────
+ * 渲染层跑在 file:// + contextIsolation 下：既没有 fs，也不能把绝对路径塞进 <img src>，
+ * 所以「选图 / 读图 / 清图」三件事全在主进程做，只把 dataURL 交给渲染层。
+ * 导入时用 nativeImage 等比缩到最长边 2560 并存成 JPEG：4K PNG 原图动辄 10MB+，
+ * 每次启动都编码一遍再塞给 renderer 是纯启动开销；落盘后同一进程内再读走缓存。 */
+const WALLPAPER_MAX_EDGE = 2560;
+const WALLPAPER_MAX_SOURCE_BYTES = 48 * 1024 * 1024;
+/** nativeImage.createFromPath 只可靠支持 PNG/JPEG，WebP 不在这里做承诺（见设置里的提示文案）。 */
+const WALLPAPER_EXTENSIONS = ['png', 'jpg', 'jpeg'];
+
+function wallpaperFile(): string { return path.join(app.getPath('userData'), 'wallpaper.jpg'); }
+let wallpaperDataUrlCache: string | null = null;
+
+function readWallpaperDataUrl(): string | null {
+  if (wallpaperDataUrlCache) return wallpaperDataUrlCache;
+  try {
+    const data = readFileSync(wallpaperFile());
+    if (!data.byteLength) return null;
+    wallpaperDataUrlCache = `data:image/jpeg;base64,${data.toString('base64')}`;
+    return wallpaperDataUrlCache;
+  } catch { return null; }
+}
+
+function importWallpaper(sourcePath: string): { ok: boolean; message?: string; dataUrl?: string } {
+  let size = 0;
+  try { size = statSync(sourcePath).size; } catch { return { ok: false, message: tMain('main.wallpaper.readFailed') }; }
+  if (size > WALLPAPER_MAX_SOURCE_BYTES) return { ok: false, message: tMain('main.wallpaper.tooLarge') };
+  const image = nativeImage.createFromPath(sourcePath);
+  if (image.isEmpty()) return { ok: false, message: tMain('main.wallpaper.unsupported') };
+  const { width, height } = image.getSize();
+  const longest = Math.max(width, height);
+  // 只缩不放：小图放大只会糊，cover 在 CSS 里已经处理拉伸。
+  const sized = longest > WALLPAPER_MAX_EDGE
+    ? image.resize(width >= height ? { width: WALLPAPER_MAX_EDGE, quality: 'good' } : { height: WALLPAPER_MAX_EDGE, quality: 'good' })
+    : image;
+  const jpeg = sized.toJPEG(88);
+  try {
+    mkdirSync(app.getPath('userData'), { recursive: true });
+    writeFileSync(wallpaperFile(), jpeg);
+  } catch { return { ok: false, message: tMain('main.wallpaper.writeFailed') }; }
+  wallpaperDataUrlCache = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+  return { ok: true, dataUrl: wallpaperDataUrlCache };
+}
+
 /**
  * 打开任务时要回给渲染层的那份「现场」：任务记录 + 会话历史 + 恢复日志快照。
  *
@@ -2405,6 +2449,24 @@ function installIpc(): void {
       filters: [{ name: 'Images & documents', extensions: ATTACHMENT_EXTENSIONS }],
     });
     return result.canceled ? [] : Promise.all(result.filePaths.map(readAttachment));
+  });
+  // ── 壁纸 ────────────────────────────────────────────────────
+  // 启动时渲染层先问一次「有没有图」；没有就返回 null，UI 保持纯色。
+  ipcMain.handle('work:wallpaper-load', () => ({ dataUrl: readWallpaperDataUrl() }));
+  ipcMain.handle('work:wallpaper-pick', async () => {
+    const result = await dialog.showOpenDialog(windowRef!, {
+      title: tMain('appearance.wallpaperPick'),
+      properties: ['openFile'],
+      filters: [{ name: 'Images', extensions: WALLPAPER_EXTENSIONS }],
+    });
+    if (result.canceled || !result.filePaths[0]) return { ok: false, cancelled: true };
+    return importWallpaper(result.filePaths[0]);
+  });
+  ipcMain.handle('work:wallpaper-clear', () => {
+    wallpaperDataUrlCache = null;
+    // 删不掉也不影响正确性：下次导入会直接覆盖同名的 wallpaper.jpg。
+    try { if (existsSync(wallpaperFile())) unlinkSync(wallpaperFile()); } catch { /* 忽略 */ }
+    return { ok: true };
   });
   // 拖入文件由 preload 从 Electron File.path 取真实路径；解析只在主进程做，renderer 不碰 fs。
   ipcMain.handle('work:read-attachments', async (_event, paths: unknown) => {

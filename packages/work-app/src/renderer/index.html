@@ -19,11 +19,28 @@
           document.documentElement.dataset.accent = localStorage.getItem('mocode-work-accent') || 'moss';
           // 同步语言属性，避免首屏语言标记闪烁。
           document.documentElement.lang = localStorage.getItem('mocode-work-language') || 'zh-CN';
+          // 壁纸参数先落地：图片本身要等主进程异步给 dataURL（见 renderer.ts 的 initWallpaper），
+          // 这里先把 blur/dim/scale/alpha 与开关写上，避免首帧从“无参数”跳到“用户参数”。
+          var tuning = {};
+          try { tuning = JSON.parse(localStorage.getItem('mocode-work-wallpaper-tuning') || '{}') || {}; } catch { tuning = {}; }
+          var root = document.documentElement;
+          var clamp = function (value, min, max, fallback) {
+            var n = Number(value);
+            return isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+          };
+          root.style.setProperty('--wallpaper-blur', clamp(tuning.blur, 0, 40, 14) + 'px');
+          root.style.setProperty('--wallpaper-veil', String(clamp(tuning.dim, 0, 0.8, 0.18)));
+          root.style.setProperty('--wallpaper-scale', String(clamp(tuning.scale, 1, 1.5, 1.02)));
+          root.style.setProperty('--wallpaper-alpha', String(Math.round(clamp(tuning.alpha, 0.55, 1, 0.72) * 100)) + '%');
+          root.dataset.wallpaper = 'off';
         } catch { /* localStorage 不可用时走默认浅色 */ }
       })();
     </script>
   </head>
   <body>
+    <!-- 壁纸层：固定在最底下，不参与布局。是否有图由 renderer.ts 在拿到 dataURL 后写入
+         --wallpaper-image，是否可见由 html[data-wallpaper="on"] 控制。 -->
+    <div id="wallpaper-layer" aria-hidden="true"><div class="wallpaper-veil"></div></div>
     <div class="app-shell">
       <div class="titlebar"><span class="titlebar-brand"><img class="titlebar-brand-logo" src="../assets/icon.png" alt="MoCode" title="MoCode" /><span class="titlebar-brand-text">MoCode</span></span><button class="attention-badge hidden" id="attention-badge" type="button"></button></div>
       <div class="app-body">

@@ -21,6 +21,58 @@ html, body {
 }
 body { font-size: var(--text-md); overflow: hidden; }
 
+/* ── 壁纸层（设置 · 外观 · 壁纸）─────────────────────────────
+ * 一张固定在最底下的图 + 一层根据主题取的蒙版。它**不参与**任何布局，
+ * 只靠 html[data-wallpaper="on"] 决定可不可见；模糊/缩放/蒙版浓度全走 CSS 变量，
+ * 滑块拖动只改变量，不重排 DOM（见 renderer.ts 的 applyWallpaper）。
+ *
+ * 三条改之前要知道的：
+ *  1. `inset: -80px` 不是手滑：filter: blur() 会让元素四边变成半透明，
+ *     贴边的图会漏出底色黑边，往外扩一圈再靠 background-size: cover 仍是满屏。
+ *  2. 蒙版是子元素而不是第二层 background：多背景层里没法让只有图片那层模糊，
+ *     而蒙版的底色又要能读到主题变量（深浅色各一套）。
+ *  3. 这里只负责“看起来有张图”；哪些面透出由下方 :root[data-wallpaper="on"] 的
+ *     表面色名单决定 —— 输入卡、弹窗、终端、代码块刻意不在名单里。 */
+#wallpaper-layer {
+  position: fixed;
+  inset: -80px;
+  z-index: 0;
+  pointer-events: none;
+  background-image: var(--wallpaper-image, none);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  transform: scale(var(--wallpaper-scale, 1.02));
+  transform-origin: center;
+  filter: blur(var(--wallpaper-blur, 12px));
+  opacity: 0;
+  transition: opacity var(--dur-long) var(--ease-out), filter var(--dur-micro) linear, transform var(--dur-micro) linear;
+  will-change: opacity, filter, transform;
+}
+:root[data-wallpaper="on"] #wallpaper-layer { opacity: 1; }
+/* 蒙版是壁纸层的子元素而不是叠在图片上的第二层背景：它的底色跟着主题走
+ * （浅色用纸色压淡、深色用近黑压暗），浓度由 --wallpaper-veil 给一个 0–0.8 的不透明度。
+ * 纯色块被父级的 blur 处理过也没有观感差异，四边又早在屏幕外。 */
+#wallpaper-layer .wallpaper-veil { position: absolute; inset: 0; background: var(--surface-content); opacity: var(--wallpaper-veil, 0.18); }
+/* app-shell 必须盖在壁纸层之上（见下方 .app-shell 规则里的 z-index）；它本身没有背景色，
+ * 所以这里的层级只影响命中顺序，不影响哪块面透出。 */
+
+/* 透出壁纸的只有三处“框架面”：主区、侧栏、顶栏。
+ * 其余承载阅读/操作的面（.composer、.inspector、.modal、.extensions-view、代码块、终端）
+ * 一律保持实色 —— 半透明代码块与 xterm（自己拿 --surface-content 画底）会直接不可读。 */
+/* 三个框架面统一带走时过渡：壁纸图是异步到的，dataset 翻到 on 的瞬间如果背景色硬跳，
+ * 画面会先白一下再淡入图片。 */
+.workspace, .sidebar, .titlebar { transition: background-color var(--dur-long) var(--ease-out); }
+:root[data-wallpaper="on"] .workspace {
+  background: color-mix(in oklab, var(--surface-content) var(--wallpaper-alpha, 72%), transparent);
+}
+:root[data-wallpaper="on"] .sidebar {
+  background: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha, 72%), transparent);
+}
+:root[data-wallpaper="on"] .titlebar {
+  background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha, 72%), transparent);
+}
+
 button, textarea, input { font: inherit; color: inherit; letter-spacing: inherit; }
 button { border: 0; background: transparent; cursor: pointer; }
 ::selection { background: var(--color-accent-soft); color: var(--text-strong); }
@@ -38,7 +90,7 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* 输入框不要聚焦描边 —— 保持"普通输入框"观感 */
 #prompt:focus-visible { outline: none; }
 
-.app-shell { display: flex; flex-direction: column; width: 100%; height: 100%; }
+.app-shell { display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; z-index: 1; }
 .app-body { display: flex; flex: 1; min-height: 0; }
 /* 顶栏:浅灰横条,占据 titleBarOverlay 区域(38px),整条可拖。
    之前 overlay 透明导致最上面看着没东西,加这条显式可视的"标题栏",
@@ -326,6 +378,25 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .accent-dot { flex: 0 0 16px; width: 16px; height: 16px; border-radius: var(--radius-full); background: oklch(52% var(--sw-c) var(--sw-h)); box-shadow: inset 0 0 0 1px oklch(20% 0 0 / 0.14); }
 :root[data-theme="dark"] .accent-dot { background: oklch(72% var(--sw-c) var(--sw-h)); }
 .accent-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── 壁纸卡片（设置 · 外观）────────────────────────────────
+ * 预览框固定 16:9，与壁纸在窗口里的实际裁切比例接近，换图时不会跳动。 */
+.wallpaper-card { display: flex; flex-direction: column; gap: var(--space-xs); margin-bottom: var(--space-2xs); }
+.wallpaper-preview { position: relative; aspect-ratio: 16 / 9; overflow: hidden; display: grid; place-items: center; padding: var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-sunken); color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.6; text-align: center; }
+.wallpaper-preview img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.wallpaper-preview.is-empty { border-style: dashed; }
+.wallpaper-actions { display: flex; gap: var(--space-2xs); }
+.wallpaper-actions .btn-ghost { display: inline-flex; align-items: center; gap: 6px; }
+.wallpaper-actions .btn-ghost .icon { width: 14px; height: 14px; }
+.settings-wallpaper-tuning { display: flex; flex-direction: column; gap: var(--space-sm); margin-top: var(--space-sm); }
+.settings-slider { display: flex; flex-direction: column; gap: 4px; }
+.settings-slider-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-xs); font-size: var(--text-xs); color: var(--text-default); }
+.settings-slider-head b { color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); font-weight: 500; }
+/* 原生 range 在各平台长相不一，统一成细轨 + accent 拇指，别引入第三方滑块样式。 */
+.settings-range { width: 100%; height: 18px; appearance: none; background: transparent; accent-color: var(--color-accent); cursor: pointer; }
+.settings-range::-webkit-slider-runnable-track { height: 3px; border-radius: var(--radius-full); background: var(--border-default); }
+.settings-range::-webkit-slider-thumb { appearance: none; width: 13px; height: 13px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--color-accent); box-shadow: var(--shadow-whisper); }
+.settings-range:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
 /* ── Workspace ───────────────────────────────────────── */
 /* --gutter-x 是"会话列 / 输入卡左右呼吸位"的唯一来源,两边都从它派生,不再各自写死宽度:
