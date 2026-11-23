@@ -2,8 +2,9 @@ import { PET_CHARACTERS } from '../pet-characters.js';
 import { renderMarkdown, enhanceCodeBlocks, setMarkdownLabels } from './markdown.js';
 // 正文里的文件路径 → 可点击入口（点击后在本应用的右侧面板里预览，产物去文件夹，目录直接打开）。
 import { isArtifactPath, kindOfPath, linkifyFilePaths } from './file-links.js';
-// 与主进程同一条排序规则：`.xxx` 类工具/状态条目沉底（预算不够时它们本来就不在列表里）。
-import { compareProjectFilePaths } from '../file-priority.js';
+// 文件树的建树与分层渲染（懒加载）：十万级文件不能一次性铺成 DOM。
+import { buildFileTreeIndex, compressDir, treeChildrenHtml, type FileTreeIndex } from './file-tree.js';
+
 import { buildFileChange, renderFileChangeHtml, summarizeFileChange, type FileChangeLabels } from './diff-view.js';
 import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
@@ -4791,80 +4792,51 @@ function saveFileTreeOpenSet(root: string, open: Set<string>): void {
 /** 当前文件树的归属根与展开集（模块级：折叠监听器只绑一次，必须读得到最新值）。 */
 let fileTreeRoot = '';
 let fileTreeOpen: Set<string> = new Set();
+let fileTreeIndex: FileTreeIndex | null = null;
 // 原生 <details> 的 toggle 事件不冒泡，只能在容器上捕获；容器本身不重建，所以只绑一次。
+// 展开时才铺下一层 —— 这是「列出全部文件」还能保持流畅的关键（见 renderFileTree）。
 inspectorContent.addEventListener('toggle', (event) => {
   const node = event.target as HTMLDetailsElement;
   if (!node.classList.contains('tree-dir') || !fileTreeRoot) return;
-  const path = node.dataset.path ?? '';
-  if (!path) return;
-  if (node.open) fileTreeOpen.add(path); else fileTreeOpen.delete(path);
+  // 根节点的 data-path 是空串（不是缺省），所以判据必须是 undefined。
+  const path = node.dataset.path;
+  if (path === undefined) return;
+  if (!node.open) { fileTreeOpen.delete(path); saveFileTreeOpenSet(fileTreeRoot, fileTreeOpen); return; }
+  fileTreeOpen.add(path);
   saveFileTreeOpenSet(fileTreeRoot, fileTreeOpen);
+  if (node.dataset.rendered === '1' || !fileTreeIndex) return;
+  const tip = node.dataset.tip ?? path;
+  const depth = Number(node.dataset.depth ?? '0') || 0;
+  node.insertAdjacentHTML('beforeend', treeChildrenHtml(fileTreeIndex, tip, depth + 1, fileTreeOpen, fileTreeRoot));
+  node.dataset.rendered = '1';
 }, true);
+// 文件行走事件委托：整个项目列出来时逐个 addEventListener 本身就成了瓶颈。
+// 只认 [data-action="file"]（树里的文件行），其它 inspector 按钮各自有自己的监听。
+inspectorContent.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-action="file"]');
+  if (!button || !inspectorContent.contains(button)) return;
+  const path = button.dataset.path;
+  if (path) void previewFile(path);
+});
 
 /**
- * 把后端拍平的相对路径列表重建成 IDE 风格目录树：
- * 目录在前、文件在后，各自按名排序；同名「目录 / 文件」并存时目录优先。
- * **目录默认折叠**（`<details>` 不带 open，与 VS Code 初始态一致）——全展开会把上千节点
- * 糊在 280px 面板里；用户展开过的目录由 openPaths 还原。
- * **单链压缩**：只有唯一子目录、且自己没有文件的目录链（如 `packages/work-app/src`）
- * 合并成一行，省掉逐层点击，这是 VS Code 的文件树行为。
- * 建树时把完整相对路径存到每个节点，点击/折叠都直接可用。
+ * 把后端拍平的相对路径列表重建成 IDE 风格目录树。
+ *
+ * **懒渲染**：项目现在列出全部文件（上限只作安全阀，见 main.ts 的 FILE_LIST_LIMIT），
+ * 十万级节点一次性铺进 DOM 会把渲染进程卡死。所以建好索引后只铺顶层；某个目录第一次
+ * 展开时才铺它的下一层（见上面的 toggle 监听）。建索引与铺 markup 都不碰 DOM。
+ * **目录默认折叠**（与 VS Code 初始态一致），**单链压缩**（`packages/work-app/src`
+ * 合并成一行）也在这里体现 —— 展开状态由 openPaths 还原。
  */
 function renderFileTree(files: string[], openPaths: Set<string>, baseRoot: string): string {
-  interface TreeNode { name: string; path: string; children: Map<string, TreeNode>; file: boolean; }
-  const root: TreeNode = { name: '', path: '', children: new Map(), file: false };
-  for (const file of files) {
-    let node = root;
-    const parts = file.split('/');
-    parts.forEach((part, index) => {
-      let next = node.children.get(part);
-      if (!next) {
-        const parentPath = node.path;
-        next = { name: part, path: parentPath ? `${parentPath}/${part}` : part, children: new Map(), file: index === parts.length - 1 };
-        node.children.set(part, next);
-      }
-      node = next;
-    });
-  }
-  // 每一层内部：非 `.xxx` 在前，`.xxx`（`.env`、`.github`、`.idea`…）统一沉到本层末尾，
-  // 而不是把 `.github` 整个目录拖到根目录底部。同级节点共享父路径前缀，所以直接拿
-  // 完整路径比就够了。
-  const byName = (left: TreeNode, right: TreeNode): number => compareProjectFilePaths(left.path, right.path);
-  /** 沿「唯一子目录且自身无文件」的链一路下潜，返回链条末端与合并后的显示名。 */
-  const compress = (node: TreeNode): { head: TreeNode; label: string } => {
-    let head = node; let label = node.name;
-    for (;;) {
-      const kids = [...head.children.values()];
-      const dirs = kids.filter((child) => !child.file);
-      if (dirs.length === 1 && dirs.length === kids.length) {
-        head = dirs[0];
-        label = label ? `${label}/${head.name}` : head.name;
-        continue;
-      }
-      break;
-    }
-    return { head, label };
-  };
-  const render = (node: TreeNode, depth: number): string => {
-    // 当前节点自己已经由调用方渲染成 <summary>，这里只负责它的**子项**。
-    const children = [...node.children.values()];
-    const dirs = children.filter((child) => !child.file).sort(byName);
-    const fileNodes = children.filter((child) => child.file).sort(byName);
-    let html = '';
-    for (const dir of dirs) {
-      const { head: tip, label } = compress(dir);
-      const open = openPaths.has(dir.path) ? ' open' : '';
-      html += `<details class="tree-dir"${open} data-path="${escapeHtml(dir.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:${depth}"><summary>${escapeHtml(label)}</summary>${render(tip, depth + 1)}</details>`;
-    }
-    for (const file of fileNodes) {
-      html += `<button class="inspector-row tree-file" data-action="file" data-path="${escapeHtml(file.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="file" style="--depth:${depth}">${escapeHtml(file.name)}</button>`;
-    }
-    return html;
-  };
-  const { head, label } = compress(root);
-  return label
-    ? `<details class="tree-dir" data-path="${escapeHtml(head.path)}" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:0"><summary>${escapeHtml(label)}</summary>${render(head, 1)}</details>`
-    : render(root, 0);
+  const index = buildFileTreeIndex(files);
+  fileTreeIndex = index;
+  const { tip, label } = compressDir(index, '');
+  // 整个项目都在单一子目录下（比如只有 `src/`）时，根直接显示压缩后的名字。
+  if (!label) return treeChildrenHtml(index, '', 0, openPaths, baseRoot);
+  const open = openPaths.has('');
+  const expanded = open ? treeChildrenHtml(index, tip, 1, openPaths, baseRoot) : '';
+  return `<details class="tree-dir"${open ? ' open data-rendered="1"' : ''} data-path="" data-tip="${escapeHtml(tip)}" data-depth="0" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:0"><summary>${escapeHtml(label)}</summary>${expanded}</details>`;
 }
 async function refreshInspector(): Promise<void> {
   // 浏览器视图不复用这块 innerHTML：<webview> 被移除就等于换 guest 进程，登录态与
@@ -4932,15 +4904,14 @@ async function refreshInspector(): Promise<void> {
   inspectorTitle.textContent = t('inspector.files'); const overview = await window.mocodeWork.projectOverview();
   if (overview.noWorkspace) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('inspector.noWorkspace')}</p>`; return; }
   const files = Array.isArray(overview.files) ? overview.files.map(String) : [];
-  // IDE 风格目录树：不是拍平的路径列表 —— 目录可折叠、文件按名落位、单链目录压缩。
-  // 触到后端上限时明说"还有更多"，别让截断看起来像"项目里没这些文件"。
+  // IDE 风格目录树：目录可折叠、文件按名落位、单链目录压缩。
+  // 触到后端安全阀时明说「还有更多」，别让截断看起来像「项目里没这些文件」。
   const truncated = overview.filesTruncated === true;
   const root = String((overview.project as { root?: string } | undefined)?.root ?? '');
   const openPaths = fileTreeOpenSet(root);
   fileTreeRoot = root; fileTreeOpen = openPaths;
   inspectorContent.innerHTML = (files.length ? `<p class="tree-note">${escapeHtml(t('inspector.fileCount', { n: String(files.length) }))}</p>${renderFileTree(files, openPaths, root)}` : `<p class="inspector-empty">${t('inspector.noFiles')}</p>`)
     + (truncated ? `<p class="inspector-empty">${t('inspector.filesTruncated')}</p>` : '');
-  inspectorContent.querySelectorAll<HTMLButtonElement>('[data-action="file"]').forEach((button) => button.addEventListener('click', () => void previewFile(button.dataset.path!)));
 }
 /** 走富文本预览的文档扩展名：markdown 系一律按渲染后的排版看，而不是等宽原文。 */
 const DOC_FILE_PATTERN = /\.(md|markdown|mdx)$/i;

@@ -95,7 +95,7 @@ if (app.isPackaged) configureAttachmentModulePath(path.join(process.resourcesPat
 /**
  * 不进文件树的目录：依赖、构建产物、缓存。
  * 名单本身在 git.ts 的 TREE_SKIP_DIRECTORIES —— git 清单与磁盘兜底遍历必须共用同一份，
- * 否则两边各自演化就会出现「磁盘那份漏了 .venv，把 5000 的预算全吃掉」这类事故。
+ * 否则两边各自演化就会出现「磁盘那份漏了 .venv，整列表被它吃光」这类事故。
  * 背景：`target` 是 Cargo/Maven/Gradle 的产物目录（mocode 仓库里它一家就占 7200 个 .o/.rlib，
  * 不排除的话会把真实源码挤出列表——用户报「文件缺少」的真正大头）；`dist-tests` 同 `dist`，
  * 是 tsc 测试编译的输出。
@@ -1023,16 +1023,15 @@ function rollbackSession(task: TaskRecord, userIndex: number): { ok:boolean; mes
 
 /**
  * 目录树的文件清单（非 git 工作区的兜底路径）。
- * 上限从 180 提到 5000：180 会让稍微大一点的项目**后半截整个消失**（用户报「文件缺少」），
- * 而目录树默认折叠，五千个节点展开前并没有渲染压力。
- * 排序只在最外层做一次（原来每层递归都 sort 一遍，白跑）。
- * 返回 `truncated` 让渲染层能明说"还有更多"，而不是静默截断。
+ * 上限只作安全阀，不作为产品限制：用户要看到全部文件，所以给到 200000 —— 百万级文件的项目
+ * 才会碰到它，而此时真正的瓶颈是 IPC 负载而不是列表本身。渲染层用懒加载铺树（见
+ * renderer/file-tree.ts），列表多大都不会一次性建 DOM。
+ * 返回 `truncated` 让渲染层能明说「还有更多」，而不是静默截断。
  *
- * 只给 git 不可用的工作区用：磁盘遍历的顺序是 readdir 的原始顺序，预算 5000 一旦被
- * 排在前面的大目录（`.venv`、缓存）吃满，源码目录就整个消失。git 仓库一律走 listRepoFiles。
+ * 只给 git 不可用的工作区用：磁盘遍历的顺序是 readdir 的原始顺序，预算一旦被排在前面的大目录
+ * （`.venv`、缓存）吃满，源码目录就整个消失。git 仓库一律走 listRepoFiles。
  */
-const FILE_LIST_LIMIT = 5000;
-const FILE_PREVIEW_SIZE_LIMIT = 4_000_000;
+const FILE_LIST_LIMIT = 200_000;
 
 function listFiles(root: string): { files: string[]; truncated: boolean } {
   const entries: string[] = [];
@@ -1054,7 +1053,9 @@ function listFiles(root: string): { files: string[]; truncated: boolean } {
         const tool = isToolPath(relative);
         if (entry.isDirectory()) {
           if (includeTool || !tool) walk(absolute, includeTool);
-        } else if (entry.isFile() && tool === includeTool && statSync(absolute).size <= FILE_PREVIEW_SIZE_LIMIT) {
+        } else if (entry.isFile() && tool === includeTool) {
+          // 不再逐个 statSync 量大小：十万级文件时那是十万次多余的系统调用，而预览侧本来就
+          // 只读前 200000 字符（work:read-file），大文件不会因此拖跨面板。
           entries.push(relative);
         }
       }
@@ -1073,15 +1074,19 @@ function resolvedProjectFile(project: Project, relativePath: string): string | n
 }
 
 async function projectOverview(project: Project): Promise<Record<string, unknown>> {
-  const [branch, status, diffStat, commit] = await Promise.all([
-    branchAt(project.root), runCommand(project.root, 'git', ['status', '--short']), runCommand(project.root, 'git', ['diff', '--stat']), runCommand(project.root, 'git', ['log', '-1', '--oneline']),
+  // 只取文件树真正会用到的东西。原来这里还并发跑了 git status / diff --stat / log -1，
+  // 渲染层一个都不读（只读 files / filesTruncated / project.root）—— 每次打开面板白扔约
+  // 240ms 的子进程，大仓库上还要更久。
+  const [branch, listing] = await Promise.all([
+    branchAt(project.root),
+    listRepoFiles(project.root, FILE_LIST_LIMIT).then((result) => result ?? listFiles(project.root)),
   ]);
-  project.branch = branch;
-  saveState();
-  // git 仓库优先用 index 清单：跟踪文件先占预算，源码不会被 `.venv` / 缓存这类
-  // 未跟踪目录按 readdir 顺序挤掉；非 git 工作区才退回磁盘遍历。
-  const listing = (await listRepoFiles(project.root, FILE_LIST_LIMIT)) ?? listFiles(project.root);
-  return { project, branch, status: status.ok ? status.stdout.split('\n').filter(Boolean) : [], diffStat: diffStat.ok ? diffStat.stdout : '', lastCommit: commit.ok ? commit.stdout : '', files: listing.files, filesTruncated: listing.truncated };
+  // 分支名会显示在侧栏，仍然刷新；但只在真的变了时落盘，别每次开面板都写一遍 state.json。
+  if (project.branch !== branch) {
+    project.branch = branch;
+    saveState();
+  }
+  return { project, branch, files: listing.files, filesTruncated: listing.truncated };
 }
 
 /** 把仍在运行的任务就地收敛为 failed —— host 退出/启动失败时不会再有 run_completed 落盘，不收敛侧栏就永远转圈。 */
@@ -2428,7 +2433,7 @@ function installIpc(): void {
     // 纯任务（无工作空间）没有 git 仓库可概览：返回一份空壳，避免 renderer 拿 scratch 目录
     // 当成项目展示（那里只有聊天记录，没有代码）。
     const task = taskById(state.selectedTaskId);
-    if (task && !task.projectId) return { project: null, branch: '', status: [], diffStat: '', lastCommit: '', files: [], noWorkspace: true };
+    if (task && !task.projectId) return { project: null, branch: '', files: [], noWorkspace: true };
     return projectOverview(selectedProject());
   });
   ipcMain.handle('work:read-file', (_event, relativePath: string) => {

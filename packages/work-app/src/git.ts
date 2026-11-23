@@ -192,7 +192,7 @@ export async function gitStatus(root: string): Promise<GitStatus> {
  * 文件树里不列出的目录：依赖、构建产物、工具缓存。
  * **唯一**的排除名单 —— main.ts 的磁盘遍历与下面的 listRepoFiles 共用一份，因为「两份名单各自
  * 演化」正是这次事故的成因：磁盘遍历那份漏了 `.venv` / `.pytest_cache` / `.ruff_cache`，
- * 而这类目录一家就是几万个文件，把 5000 的预算吃完后源码目录根本没轮到。
+ * 而这类目录一家就是几万个文件，抢在源码前面把列表预算吃干净。
  * 刻意不含 `build` / `out`：它们常是被跟踪的真实内容（静态站点产物），也留在 REPO_SCAN_SKIP 里另算。
  */
 export const TREE_SKIP_DIRECTORIES = new Set([
