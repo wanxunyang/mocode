@@ -213,7 +213,7 @@ declare global {
       spaceRecentSessions: () => Promise<SpaceRecentSessions>;
       /** 把一条终端历史会话接管成本空间的任务（绑定 sessionId，续同一会话）。 */
       adoptSession: (payload: { projectId: string; sessionId: string; title?: string }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[] }>;
-      readFile: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
+      readFile: (path: string) => Promise<{ path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }>;
       fileDiff: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
       gitRepos: (target?: SourceControlTarget) => Promise<{ ok: boolean; repos: GitRepoView[]; message?: string }>;
       gitStatus: (target?: SourceControlTarget) => Promise<GitStatusView>;
@@ -3897,6 +3897,44 @@ function showToast(level: ToastLevel, text: string, durationMs = 3200): void {
   el.addEventListener('click', dismiss);
 }
 
+/* ── Notice dialog ─────────────────────────────────────── */
+/**
+ * 只有一个「关闭」按钮的提示弹窗。
+ *
+ * 用于「这件事做不了 + 为什么」：toast 三秒就消失，而这类信息用户不看完就不知道下一步
+ * 该干什么（换编辑器？换个文件？）。动态建 DOM 而不是在 index.html 里留壳 ——
+ * 它没有常驻状态，用完即弃。
+ */
+function showNotice(title: string, message: string): void {
+  const el = document.createElement('section');
+  el.className = 'modal';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-modal', 'true');
+  el.innerHTML = `<div class="modal-card notice-card">
+      <header class="modal-head"><b></b><button class="modal-close icon-button muted" data-close type="button" title="${escapeHtml(t('common.close'))}" aria-label="${escapeHtml(t('common.close'))}"><svg class="icon" data-icon="close"></svg></button></header>
+      <div class="modal-body"><p class="notice-text"></p></div>
+      <footer class="modal-foot"><button class="btn-primary" data-close type="button">${escapeHtml(t('common.close'))}</button></footer>
+    </div>`;
+  // 标题与正文一律走 textContent：里面可能有文件路径 / 文件名，拼进 HTML 会变成注入点。
+  (el.querySelector('.modal-head b') as HTMLElement).textContent = title;
+  (el.querySelector('.notice-text') as HTMLElement).textContent = message;
+  mountIcons(el);
+
+  const close = (): void => { document.removeEventListener('keydown', onKey); el.remove(); };
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    close();
+  };
+  el.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement;
+    if (target === el || target.closest('[data-close]')) close();
+  });
+  document.addEventListener('keydown', onKey);
+  document.body.append(el);
+  (el.querySelector('.modal-foot .btn-primary') as HTMLElement | null)?.focus();
+}
+
 /* ── Cheatsheet ────────────────────────────────────────── */
 let cheatsheetEl: HTMLElement | null = null;
 function ensureCheatsheet(): HTMLElement {
@@ -5131,6 +5169,12 @@ document.addEventListener('contextmenu', (event) => {
 
 async function previewFile(file: string): Promise<void> {
   const [content, diff] = await Promise.all([window.mocodeWork.readFile(file), window.mocodeWork.fileDiff(file)]); inspectorTitle.textContent = file;
+  // 读不了 / 太大：显式弹窗说清原因，面板里留一条同样的说明。
+  // 以前这里把 error 文案当成正文继续渲染 —— 用户看到「文件不可读取…」被当成 markdown 排出来，
+  // 而真正的信息（这个文件有多大、上限是多少）从未出现过。
+  if (content.error) {
+    showNotice(file, content.error);
+  }
   const raw = content.error ?? content.content ?? '';
   // 文档走 markdown 渲染（与正文共用 .message-body.md-rendered 那套排版，见 style.css），
   // 其余仍是等宽原文：代码 / 日志的换行与缩进必须原样保留。
@@ -5138,7 +5182,16 @@ async function previewFile(file: string): Promise<void> {
   // 预览正文也挂路径属性：右键即可定位 / 添加到输入框。有选中文字时上面的 handler 会让路
   // 给原生复制菜单，所以这不会抢走「复制一段代码」的能力。
   const pathAttrs = ` data-path="${escapeHtml(file)}" data-path-base="${escapeHtml(selectedProject()?.root ?? '')}" data-path-kind="file"`;
-  const body = asDoc ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>` : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`;
+  // 截断横幅：主进程只给头部 20 万字符，必须让用户知道下面是「没有了」而不是「就是这么短」。
+  const truncatedNote = content.truncated && content.content
+    ? `<p class="inspector-truncated">${escapeHtml(t('inspector.truncated', {
+      shown: String(content.content.length),
+      size: content.size ? formatBytes(content.size) : formatBytes(content.content.length),
+    }))}</p>`
+    : '';
+  const body = content.error
+    ? `<p class="inspector-empty">${escapeHtml(content.error)}</p>`
+    : `${truncatedNote}${asDoc ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>` : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`}`;
   // 第三个按钮：在文件管理器里定位。预览是「读」，定位是「我要拿去用」—— 读完想拷/双击运行时不必手点目录。
   // 文档多一个「全屏阅读」：检查器最宽也就半个窗口，读长文档要的是没有别的东西（见 doc-view.ts）。
   // ⚠ 图标占位必须是按钮**内部**的 `<svg class="icon" data-icon>`，绝不能写在 `<button>` 上。

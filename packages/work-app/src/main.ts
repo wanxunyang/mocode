@@ -2,7 +2,7 @@ import { isPetCharacter, normalizePetCharacter, type PetCharacterId } from './pe
 import { DesktopPet } from './desktop-pet.js';
 import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -1071,6 +1071,63 @@ function resolvedProjectFile(project: Project, relativePath: string): string | n
   const resolved = path.resolve(project.root, relativePath);
   const relative = path.relative(project.root, resolved);
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? resolved : null;
+}
+
+/**
+ * 预览读文件的上限。
+ *
+ * 超过 4MB 直接拒绝：预览正文最多只渲染 20 万字符，剩下的字节对用户没有任何价值，
+ * 却要被 readFileSync 整个读进内存、由 IPC 序列化一遍。76MB 的文件实测 482ms + 188MB 堆，
+ * 期间主进程完全阻塞（窗口跟着假死）。
+ */
+const FILE_READ_MAX_BYTES = 4 * 1024 * 1024;
+/** 回给渲染层的正文字符上限（既有语义：超出只给头部）。 */
+const FILE_READ_CHAR_LIMIT = 200_000;
+
+function formatReadSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 有界读取：只读头部，绝不把整个文件读进来再切片。
+ *
+ * 以前是 `readFileSync(target, 'utf8').slice(0, 200_000)`：切片发生在读完之后，
+ * 一个几百 MB 的 md 照样要被完整解码一遍才丢弃 99%。现在先 stat 定上限、
+ * 再按「20 万字符最多需要 4 字节/字符」的量读固定字节数。
+ *
+ * 三种结果都显式返回，渲染层才有办法说清发生了什么：
+ *  - `error`：读不了 / 不是文本 / 超出上限（`tooLarge: true`，附 size）
+ *  - `truncated: true`：读到了，但只给了头部
+ */
+function readFileBounded(target: string, relativePath: string): {
+  path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean;
+} {
+  let size: number;
+  try { size = statSync(target).size; } catch { return { error: tMain('main.read.unreadable') }; }
+  if (size > FILE_READ_MAX_BYTES) {
+    return {
+      error: tMain('main.read.tooLarge', { size: formatReadSize(size), limit: formatReadSize(FILE_READ_MAX_BYTES) }),
+      tooLarge: true,
+      size,
+    };
+  }
+  // UTF-8 下一个字符最多 4 字节，按 4 倍读就不会因为多字节字符而少给内容。
+  const budget = Math.min(size, FILE_READ_CHAR_LIMIT * 4);
+  let text: string;
+  try {
+    const fd = openSync(target, 'r');
+    try {
+      const buffer = Buffer.alloc(budget);
+      const read = readSync(fd, buffer, 0, budget, 0);
+      text = buffer.toString('utf8', 0, read);
+    } finally { closeSync(fd); }
+  } catch { return { error: tMain('main.read.unreadable') }; }
+  // 读到字节上限时末尾可能落在字符中间：丢掉那个残缺码点，别让正文末尾多一个 U+FFFD。
+  if (text.endsWith('\uFFFD')) text = text.slice(0, -1);
+  const truncated = text.length > FILE_READ_CHAR_LIMIT || size > budget;
+  return { path: relativePath, content: text.slice(0, FILE_READ_CHAR_LIMIT), size, truncated };
 }
 
 async function projectOverview(project: Project): Promise<Record<string, unknown>> {
@@ -2438,7 +2495,7 @@ function installIpc(): void {
   });
   ipcMain.handle('work:read-file', (_event, relativePath: string) => {
     const target = resolvedProjectFile(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };
-    try { return { path: relativePath, content: readFileSync(target, 'utf8').slice(0, 200_000) }; } catch { return { error: tMain('main.read.unreadable') }; }
+    return readFileBounded(target, relativePath);
   });
   ipcMain.handle('work:file-diff', async (_event, relativePath: string) => {
     const target = resolvedProjectFile(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };

@@ -81,7 +81,7 @@ contextBridge.exposeInMainWorld('mocodeWork', {
     ipcRenderer.invoke('work:space-recent-sessions'),
   adoptSession: (payload: { projectId: string; sessionId: string; title?: string }): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> =>
     ipcRenderer.invoke('work:adopt-session', payload),
-  readFile: (file: string): Promise<{ path?: string; content?: string; error?: string }> => ipcRenderer.invoke('work:read-file', file),
+  readFile: (file: string): Promise<{ path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }> => ipcRenderer.invoke('work:read-file', file),
   fileDiff: (file: string): Promise<{ path?: string; content?: string; error?: string }> => ipcRenderer.invoke('work:file-diff', file),
   gitRepos: (target?: GitTarget): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-repos', { ...target }),
   gitStatus: (target?: GitTarget): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-status', { ...target }),

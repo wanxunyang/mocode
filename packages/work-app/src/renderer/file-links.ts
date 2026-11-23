@@ -56,7 +56,7 @@ const FILE_EXTENSIONS = new Set([
  * 首段只允许 ASCII：中文常紧贴路径出现（「见docs/x.md」），首段放宽会把相邻的汉字吃进来；
  * 后续段允许汉字，因为真实路径里中文目录/文件名很常见（`docs/2026-11-16-资源中心方案.md`）。
  */
-const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]+)+\.[A-Za-z0-9]{1,8}/g;
+const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){1,32}\.[A-Za-z0-9]{1,8}/g;
 
 /**
  * 产物路径的候选形态：末段**允许含空格**（`MoCode Work-1.1.0-setup.exe`、`Setup 1.1.0.exe`）。
@@ -65,7 +65,7 @@ const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00
  * 但安装包 / 产物名带版本号与空格是常态，所以放宽只发生在末段、且由扩展名白名单兜住
  * —— 匹配到 `src/a.ts` 这种普通文件也会被 kindOfPath 判成 file，走原来的预览通道。
  */
-const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]+)*\/[A-Za-z0-9_.\u4e00-\u9fff-]+(?: [A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,8}/g;
+const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}(?: [A-Za-z0-9_.-]{1,64})*\.[A-Za-z0-9]{1,8}/g;
 
 /**
  * 目录候选：以 `/` 收尾的路径（`packages/work-app/release/`、`release/win-unpacked/`）。
@@ -74,7 +74,7 @@ const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u
  * 用户只能从项目根逐层点进去。末段的边界检查（见 isFileLikePath）保证它不会抢走
  * 更深路径的前缀：`docs/2026/index.md` 里的 `docs/` 后面紧跟数字，会被判成截断而丢弃。
  */
-const DIRECTORY_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]+)*\//g;
+const DIRECTORY_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}\//g;
 
 /** 路径内部字符：用来判定匹配的左右边界没有被截断。 */
 const WORD_CHAR = /[A-Za-z0-9_\-/\\]/;

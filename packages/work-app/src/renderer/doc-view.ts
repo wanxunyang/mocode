@@ -21,7 +21,7 @@ import { renderMermaidBlocks } from './mermaid.js';
 export interface DocViewApi {
   t: (key: string, vars?: Record<string, string | number>) => string;
   /** 读文件：返回 { content } 或 { error }，与 preload 的 readFile 同形。 */
-  readFile: (path: string) => Promise<{ content?: string; error?: string }>;
+  readFile: (path: string) => Promise<{ content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }>;
   /** 文档里出现的其它文件路径，点击后走与检查器同一条分流（文件预览 / 产物进文件夹）。 */
   openFilePath: (file: string, kind?: string) => void;
   /** 路径菜单需要的基准根（选中空间的根目录）。 */
@@ -167,6 +167,13 @@ function closeIcon(): string {
   return '<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="icon"><path d="M5 5l10 10M15 5L5 15"/></svg>';
 }
 
+/** 截断横幅里报文件大小。与 renderer.ts 的同名逻辑一致，但那个是模块私有，不跨模块导出。 */
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 function onKeyDown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || !isDocViewOpen()) return;
   event.preventDefault();
@@ -177,16 +184,41 @@ function onKeyDown(event: KeyboardEvent): void {
 export async function openDocView(file: string): Promise<void> {
   if (!panel || !api || !docEl || !titleEl || !bodyEl) return;
   const read = await need().readFile(file);
-  const raw = read.error ?? read.content ?? '';
   currentFile = file;
   titleEl.textContent = file;
   titleEl.title = file;
+
+  // 读不了：正文位置只放一句说明，不要把错误文案当 markdown 排出来。
+  if (read.error) {
+    docEl.innerHTML = `<p class="inspector-empty"></p>`;
+    (docEl.firstElementChild as HTMLElement).textContent = read.error;
+    headings = [];
+    outlineButtons.clear();
+    if (outlineListEl) outlineListEl.innerHTML = '';
+    bodyEl.scrollTop = 0;
+    panel.classList.remove('hidden');
+    panel.classList.toggle('is-outline-hidden', !outlineVisible);
+    document.addEventListener('keydown', onKeyDown);
+    return;
+  }
+  const raw = read.content ?? '';
 
   // 全展开：collapseLines: 0 是 markdown.ts 里「永不折叠」的约定值。
   docEl.innerHTML = renderMarkdown(raw, { collapseLines: 0 });
   docEl.dataset.path = file;
   docEl.dataset.pathBase = need().baseRoot();
   docEl.dataset.pathKind = 'file';
+  // 截断横幅必须排在最前：主进程只给头部 20 万字符，不说清楚用户会把「读到一半没了」
+  // 当成文档本身就这么短（或者以为渲染坏了）。
+  if (read.truncated) {
+    const note = document.createElement('p');
+    note.className = 'inspector-truncated';
+    note.textContent = need().t('inspector.truncated', {
+      shown: String(raw.length),
+      size: formatByteSize(read.size ?? raw.length),
+    });
+    docEl.prepend(note);
+  }
 
   // 代码块的 copy / 展开收起交互与正文共用同一个实现（这里不会出现折叠按钮）。
   enhanceCodeBlocks(docEl);

@@ -1902,6 +1902,9 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .inspector-content h3 { margin: var(--space-md) 0 var(--space-2xs); color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0.01em; }
 .inspector-content h3:first-child { margin-top: 0; }
 .inspector-loading, .inspector-empty { color: var(--color-subtle); font-size: var(--text-xs); line-height: 1.55; }
+/* 截断横幅：主进程只回头部 20 万字符。必须比正文更显眼一点，否则用户会把「读到一半没了」
+ * 当成文档本身就这么短。用它自己的边框分出一条，读起来像「目录注记」而不是正文。 */
+.inspector-truncated { margin: 0 0 var(--space-sm); padding: var(--space-2xs) var(--space-xs); border: var(--rule-hair); border-left: 2px solid var(--color-warn); border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--color-muted); font-size: var(--text-2xs); line-height: 1.5; }
 .status-output, .file-preview { margin: 0; max-height: 240px; overflow: auto; padding: var(--space-sm); border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .inspector-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2xs); min-height: 30px; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-2xs); text-align: left; text-decoration: none; transition: background var(--dur-micro) var(--ease-out); }
 .inspector-row:hover { background: var(--color-paper-3); color: var(--color-ink); }
@@ -2436,6 +2439,9 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .field-project.hidden { display: none; }
 .field-project-name { color: var(--color-muted); }
 .modal-foot { display: flex; justify-content: flex-end; gap: var(--space-2xs); padding: var(--space-sm) var(--space-md); border-top: var(--rule-soft); }
+/* 只有一句话的提示弹窗（showNotice）：正文要能换行、保留路径里的长串，不能横向撑开卡片。 */
+.modal-card.notice-card { width: min(460px, 92%); }
+.notice-text { margin: 0; color: var(--text-default); font-size: var(--text-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .btn-ghost, .btn-primary { padding: 7px 16px; border-radius: var(--radius-sm); font-size: var(--text-sm); font-weight: 500; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out); }
 .btn-ghost { color: var(--text-default); border: 1px solid var(--border-default); background: var(--surface-raised); }
 .btn-ghost:hover { background: var(--surface-hover); color: var(--text-strong); border-color: var(--border-strong); }
