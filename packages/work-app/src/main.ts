@@ -1947,6 +1947,48 @@ function resolveExistingPath(input: unknown, base?: unknown): string {
     const candidate = path.resolve(root, raw);
     if (existsSync(candidate)) return candidate;
   }
+  // 直接拼接全部落空：agent 常按**子包目录**写路径（在 packages/work-app 里跑 electron-builder，
+  // 回复里就成了 `release/MoCode Work-1.1.0-setup.exe`），而工作区根是仓库根，拼出来必然不存在。
+  // 这时按「路径后缀」在根下的浅层子目录里找一遍——用户点一下就能定位，不必自己去猜是哪个子包。
+  return findByPathSuffix(roots, raw);
+}
+
+/** 后缀搜索的搜索上限：只在用户点击路径时跑一次，所以宁可有界，不要扫完整棵仓库。 */
+const SUFFIX_SEARCH_MAX_DEPTH = 3;
+const SUFFIX_SEARCH_MAX_DIRS = 4000;
+/** 这些目录既不可能放产物、又恰恰是深度最大的一层，直接跳过。 */
+const SUFFIX_SEARCH_SKIP = new Set([
+  'node_modules', 'dist', 'dist-tests', 'dist-preload-tmp', 'out', 'build', 'release', 'target',
+  '.git', '.mocode', '.venv', 'venv', '__pycache__', 'coverage', '.next', '.turbo', 'vendor',
+]);
+
+/**
+ * 把一条相对路径当成「某个子目录下的路径」来解析：BFS 每个根往下三层，拼一下看存不存在。
+ *
+ * 为什么不做全盘模糊搜索：能找到就够用，而全盘搜在 monorepo 上会是秒级卡顿；
+ * 为什么按层序遍历（BFS）：同一文件名在多个子包里都有时，浅层那个才是用户刚看过的产物。
+ * 只接受两段以上的路径：单段（`x.md`）会在每个子包里命中，那不是「解析」而是瞎猜。
+ */
+function findByPathSuffix(roots: readonly string[], raw: string): string {
+  const segments = raw.replace(/\\/g, '/').split('/').filter((part) => part && part !== '.' && part !== '..');
+  if (segments.length < 2) return '';
+  let budget = SUFFIX_SEARCH_MAX_DIRS;
+  for (const root of roots) {
+    const queue: Array<{ dir: string; depth: number }> = [{ dir: root, depth: 0 }];
+    while (queue.length) {
+      const current = queue.shift()!;
+      // 根自身已经在上面的直接拼接里试过，从一层子目录开始拼。
+      if (current.depth > 0 && existsSync(path.join(current.dir, ...segments))) return path.join(current.dir, ...segments);
+      if (current.depth >= SUFFIX_SEARCH_MAX_DEPTH) continue;
+      let entries: ReturnType<typeof readdirSync>;
+      try { entries = readdirSync(current.dir, { withFileTypes: true }); } catch { continue; }
+      for (const entry of entries as Array<{ name: string; isDirectory(): boolean }>) {
+        if (--budget < 0) return '';
+        if (!entry.isDirectory() || entry.name.startsWith('.') || SUFFIX_SEARCH_SKIP.has(entry.name)) continue;
+        queue.push({ dir: path.join(current.dir, entry.name), depth: current.depth + 1 });
+      }
+    }
+  }
   return '';
 }
 

@@ -283,14 +283,13 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .sidebar-footer { width: 100%; min-height: 38px; margin-top: auto; padding: 5px 6px; display: flex; align-items: center; gap: 9px; color: var(--text-default); font-size: var(--text-sm); font-weight: 500; text-align: left; cursor: pointer; border-radius: var(--radius-sm); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .sidebar-footer:hover, .sidebar-footer[aria-expanded="true"] { background: var(--surface-hover); color: var(--text-strong); }
 .sidebar-footer:focus-visible { outline-offset: -2px; }
-/* 侧栏底部字标：不是「用户头像」而是「产品标识」——所以走浅底 + 主题墨色，
-   与助手消息头像（.message.assistant .message-avatar）同一套语汇，
-   而不是实底 accent 圆（那读起来像"当前登录用户"）。
-   盒尺寸/圆角保持 24px 圆角方：与设置页 provider 头像(18px, radius-sm)同族。
-   标记本体已从位图 M 改为 gear 图标（用户要求去掉图形标）：
-   位图自带白底方块，现在换成描边图标，所以底色回到 accent-soft、墨色 accent-ink。 */
-.avatar { width: 24px; height: 24px; flex: 0 0 24px; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0; }
-.avatar .icon { width: 15px; height: 15px; }
+/* 侧栏底部设置行:齿轮图标**无底板**,直接画在行背景上。
+   这里原本是位图 M + 白底方块,换成描边图标后若再套 accent-soft,
+   在壁纸下就是一坨贴在图上的浅色补丁(用户反馈)。所以背景彻底透明,
+   墨色跟随整行文字色（--text-default），hover / 展开时随行一起变成 --text-strong。
+   盒尺寸仍保留 24px 方：它是行内对齐用的占位,与设置页 provider 头像同族。 */
+.avatar { width: 24px; height: 24px; flex: 0 0 24px; border-radius: var(--radius-sm); display: grid; place-items: center; background: transparent; color: inherit; font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0; }
+.avatar .icon { width: 16px; height: 16px; }
 .sidebar-footer-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── 设置弹窗（左分类导航 + 右内容列表） ─────────────────
@@ -622,6 +621,56 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 }
 /* 代码块内部的 code 本身不该再叠一层底（否则与块底色叠加变浑）。 */
 :root[data-wallpaper="on"] .workspace .message-body.md-rendered pre.md-code-body code { background: transparent; }
+/* 壁纸态：会话区里其余**实心**面。分三档是因为它们原本取的是三个不同的表面令牌，
+ * 不能统一写一个 —— 深色主题下 app / raised / sunken 是三档不同的明度，混用会把层次抹平。
+ *
+ * 口径与输入卡一致：跟随「表面不透明度」滑块，min 50% 兜底（这些面里都有要读的文字）。
+ *
+ * 刻意留在名单外的两类：
+ *  1. 所有浮层文字面 —— composer 下拉、模型列表、右键菜单、弹窗、toast、
+ *     会话导航气泡、搜索面板。它们本身叠在主区之上，再透就没有可读的底了。
+ *  2. 检查器 / 扩展页 / 终端 —— 不是贴在壁纸上的会话内容，且 xterm 自己取色画底。 */
+/* 用户气泡：原本是 --surface-app，与侧栏同面。 */
+:root[data-wallpaper="on"] .message.user .message-body {
+  background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 「本轮改动」卡、计划卡、跳转胶囊、审批卡，以及工具卡内部那几块 --surface-raised 的代码面。 */
+:root[data-wallpaper="on"] .changes-bar-card,
+:root[data-wallpaper="on"] .plan-card,
+:root[data-wallpaper="on"] .jump-to-latest,
+:root[data-wallpaper="on"] .approval-panel,
+:root[data-wallpaper="on"] .tool-detail pre,
+:root[data-wallpaper="on"] .tool-preview,
+:root[data-wallpaper="on"] .tool-diff,
+:root[data-wallpaper="on"] .tool-diff-note {
+  background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 工具卡本体（--surface-sunken）与它的小徽标、附件片。
+ * 工具卡是会话里「层数最多」的一类面（组 → 卡 → 代码块三层叠在一起），
+ * 每层各自透一点，叠起来仍然读得很实。所以这一档压得最狠：
+ * 默认 72% 下只剩 27%，几乎就是壁纸上的一层薄雾。
+ * 描边也跟着透 —— 实心 1px 是整个卡片里最“贴上去”的东西。
+ * 下限 20%：再低，摘要文字和壁纸细节混在一起，一屏十几条就分不清行界。 */
+:root[data-wallpaper="on"] .tool-entry,
+:root[data-wallpaper="on"] .attachment-chip,
+:root[data-wallpaper="on"] .changes-bar-badge {
+  background: color-mix(in oklab, var(--surface-sunken) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
+}
+:root[data-wallpaper="on"] .tool-entry { border-color: color-mix(in oklab, var(--color-rule-soft) 55%, transparent); }
+/* 工具卡内部的代码面（参数 / 结果 / diff / 预览）跟着再让一档，
+ * 但下限高 10 个百分点：那里是等宽长行，压太极就容易串行。 */
+:root[data-wallpaper="on"] .tool-detail pre,
+:root[data-wallpaper="on"] .tool-preview,
+:root[data-wallpaper="on"] .tool-diff,
+:root[data-wallpaper="on"] .tool-diff-note {
+  background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+/* 悬停底同理：--color-paper-3 是实色，压在已透明的卡片上会冒出一个个不透明的洞。 */
+:root[data-wallpaper="on"] .workspace :is(.tool-entry, .tool-group) > summary:hover,
+:root[data-wallpaper="on"] .workspace .changes-bar-row:hover,
+:root[data-wallpaper="on"] .workspace .changes-bar-all:hover {
+  background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
+}
 :root[data-wallpaper="on"] .workspace .message-body.md-rendered tr:nth-child(even) td {
   background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
 }
@@ -669,9 +718,11 @@ textarea::placeholder { color: var(--text-subtle); }
 .context-usage.hidden { display: none; }
 .context-usage:hover, .context-usage[aria-expanded="true"] { color: var(--text-strong); background: var(--surface-hover); }
 .context-usage.usage-high { color: var(--color-warn); }
-.context-usage-ring { position: relative; flex: 0 0 14px; height: 14px; border-radius: 50%; background: conic-gradient(currentColor var(--context-percent, 0%), var(--border-default) 0); }
-.context-usage-ring::after { position: absolute; content: ''; inset: 2px; border-radius: inherit; background: var(--surface-raised); }
-.context-usage:hover .context-usage-ring::after, .context-usage[aria-expanded="true"] .context-usage-ring::after { background: var(--surface-hover); }
+/* 圈是 conic-gradient 画的一环 2px,中心用 mask 挖空 —— 而不是盖一块实心圆盖。
+ * 为什么不能盖:圆盖必须涂成「输入卡的底色」才能看着像镂空,于是一旦输入卡半透明
+ * (壁纸态),这块盖就成了整张卡片里唯一的实色,看起来是个贴上去的白点。
+ * 挖洞后中心露出的就是卡片自己的背景,普通态与壁纸态天然一致,hover 也不用再单独换色。 */
+.context-usage-ring { flex: 0 0 14px; height: 14px; border-radius: 50%; background: conic-gradient(currentColor var(--context-percent, 0%), var(--border-default) 0); -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px)); mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px)); }
 
 .composer-popover { position: absolute; z-index: var(--z-dropdown); width: min(360px, calc(100% - 16px)); display: flex; flex-direction: column; overflow: hidden; pointer-events: auto; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-default); box-shadow: var(--shadow-raised); }
 .composer-popover.hidden { display: none; }
@@ -760,6 +811,12 @@ textarea::placeholder { color: var(--text-subtle); }
 .model-picker-add:hover { background: var(--surface-hover); color: var(--text-strong); }
 .model-picker-add .icon { width: 12px; height: 12px; flex-shrink: 0; }
 .model-picker-effort { padding: 1px 5px; border-radius: 3px; background: var(--color-paper-3); color: var(--color-muted); }
+/* 输入卡上的徽标(思考强度「高」/ cache)跟随卡片透明:它们原本是 --color-paper-3 的实心小块,
+ * 卡片一透,它就是卡里仅有的实色块。只作用在 .model-button 内 ——
+ * 模型下拉列表里的同名徽标是浮层文字面,必须保持实色。 */
+:root[data-wallpaper="on"] .model-button :is(.model-picker-effort, .model-picker-cache) {
+  background: color-mix(in oklab, var(--color-paper-3) 55%, transparent);
+}
 /* 模型行的二级控制页：fixed 定位，不能被下拉滚动盒裁掉。 */
 .model-hover-panel { position: fixed; z-index: calc(var(--z-dropdown) + 2); width: min(292px, calc(100vw - 16px)); padding: var(--space-sm); pointer-events: auto; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); }
 .model-hover-panel.hidden { display: none; }
