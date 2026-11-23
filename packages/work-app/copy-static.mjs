@@ -26,6 +26,18 @@ for (const file of ['index.html', 'style.css', 'tokens.css']) {
     }
   }
 }
+// mermaid 运行库(离线):渲染层没有打包器,由 mermaid.ts 在遇到 ```mermaid 时才动态注入
+// `vendor/mermaid.min.js`。它是 UMD 单文件(自执行后挂 globalThis.mermaid),不引 chunks —
+// 只拷这一个 min.js(约 5.5MB),不拷 dist/chunks(35MB,只有 esm 入口才用得到)。
+{
+  const require = createRequire(import.meta.url);
+  const target = path.join(root, 'dist', 'renderer', 'vendor', 'mermaid.min.js');
+  try {
+    copyFileSync(require.resolve('mermaid/dist/mermaid.min.js'), target);
+  } catch (error) {
+    console.warn('[copy-static] 拷贝 mermaid 失败(md 里的 ```mermaid 将只显示源码):', error?.message ?? error);
+  }
+}
 // 字体包(本地打包,离线可用)
 cpSync(path.join(root, 'src', 'renderer', 'fonts'), path.join(root, 'dist', 'renderer', 'fonts'), { recursive: true });
 // MiSans CJK(npm 包 misans,Apache-2.0):按字重拷贝 min.css + 分段 woff2。

@@ -279,7 +279,29 @@ function parseList(lines: string[], start: number): ListResult {
 
 /* ─── Code block (fenced) ───────────────────────────────── */
 
+/**
+ * ```mermaid 围栏：输出「源码 + 待画容器」，SVG 由 mermaid.ts 后挂。
+ *
+ * 为什么不是一个纯 `<div>`：图渲染要用 5.5MB 的运行库，且可能因为语法错失败。
+ * 源码必须先完整地在 DOM 里 —— 加载失败、语法错、还没画完这三种情况用户看到的
+ * 都是那段可读可复制的 mermaid 文本，而不是一块空白。画成功后由 CSS 把源码收起来。
+ *
+ * 永不折叠（与 collapseLines 无关）：图的行数不是「信息量」，折叠按钮只会把图挤没。
+ * 带 copy 按钮：图的源码经常要被拷去改，这正是用户会想做的事。
+ */
+function renderMermaidBlock(content: string, options: Required<RenderOptions>): string {
+  const escapedId = `mdc_${Math.random().toString(36).slice(2, 9)}`;
+  return `<div class="md-code md-mermaid" data-md-code="${escapedId}" data-mermaid-state="pending">
+    <header class="md-code-head">
+      <span class="md-code-lang">MERMAID</span>
+      <button type="button" class="md-code-copy" data-target="${escapedId}">${options.copyLabel}</button>
+    </header>
+    <pre class="md-code-body md-mermaid-source" id="${escapedId}"><code class="lang-mermaid">${escapeHtml(content.replace(/\n$/, ''))}</code></pre>
+  </div>`;
+}
+
 function renderCodeBlock(lang: string, content: string, options: Required<RenderOptions>): string {
+  if (lang === 'mermaid') return renderMermaidBlock(content, options);
   const lines = content.replace(/\n$/, '').split('\n');
   const isLong = options.collapseLines > 0 && lines.length > options.collapseLines;
   const highlighted = highlightCode(lines, lang || 'text');

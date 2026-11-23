@@ -84,8 +84,9 @@ import {
   type HostEnvelope,
 } from '@mocode/runtime/host';
 import { isUserConfigEnvKey } from '@mocode/protocol';
-import { commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
+import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, listRepoFiles, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
+import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -93,11 +94,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 if (app.isPackaged) configureAttachmentModulePath(path.join(process.resourcesPath, 'mocode-ai'));
 /**
  * 不进文件树的目录：依赖、构建产物、缓存。
- * `target` 是 Cargo/Maven/Gradle 的产物目录（mocode 仓库里它一家就占 7200 个 .o/.rlib，
+ * 名单本身在 git.ts 的 TREE_SKIP_DIRECTORIES —— git 清单与磁盘兜底遍历必须共用同一份，
+ * 否则两边各自演化就会出现「磁盘那份漏了 .venv，把 5000 的预算全吃掉」这类事故。
+ * 背景：`target` 是 Cargo/Maven/Gradle 的产物目录（mocode 仓库里它一家就占 7200 个 .o/.rlib，
  * 不排除的话会把真实源码挤出列表——用户报「文件缺少」的真正大头）；`dist-tests` 同 `dist`，
  * 是 tsc 测试编译的输出。
  */
-const IGNORED_DIRECTORIES = new Set(['.git', '.mocode', 'node_modules', 'dist', 'dist-tests', 'target', 'coverage', '.next', '.cache']);
+const IGNORED_DIRECTORIES = TREE_SKIP_DIRECTORIES;
 
 /**
  * 复用 mocode 已配好的模型 / 沙箱 / 记忆 / 主题等配置。
@@ -1019,18 +1022,25 @@ function rollbackSession(task: TaskRecord, userIndex: number): { ok:boolean; mes
 }
 
 /**
- * 目录树的文件清单。
+ * 目录树的文件清单（非 git 工作区的兜底路径）。
  * 上限从 180 提到 5000：180 会让稍微大一点的项目**后半截整个消失**（用户报「文件缺少」），
  * 而目录树默认折叠，五千个节点展开前并没有渲染压力。
  * 排序只在最外层做一次（原来每层递归都 sort 一遍，白跑）。
  * 返回 `truncated` 让渲染层能明说"还有更多"，而不是静默截断。
+ *
+ * 只给 git 不可用的工作区用：磁盘遍历的顺序是 readdir 的原始顺序，预算 5000 一旦被
+ * 排在前面的大目录（`.venv`、缓存）吃满，源码目录就整个消失。git 仓库一律走 listRepoFiles。
  */
 const FILE_LIST_LIMIT = 5000;
 const FILE_PREVIEW_SIZE_LIMIT = 4_000_000;
 
 function listFiles(root: string): { files: string[]; truncated: boolean } {
   const entries: string[] = [];
-  const walk = (directory: string): void => {
+  // 两轮：第一轮只收非工具路径（`.xxx` 之外的），第二轮才收 `.xxx`。单轮做不到这件事 ——
+  // 按 readdir 顺序走到 `.venv` 时预算已经被吃掉了，没机会「回头再给源码」。
+  // 第二轮的目录一律下钻（`src/.eslintrc` 藏在非工具目录里），第一轮则跳过 `.xxx` 目录：
+  // 那里面全是工具文件，第一轮扫它纯属白费。
+  const walk = (directory: string, includeTool: boolean): void => {
     if (entries.length >= FILE_LIST_LIMIT) return;
     try {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -1041,13 +1051,19 @@ function listFiles(root: string): { files: string[]; truncated: boolean } {
         if (entry.isDirectory() && (IGNORED_DIRECTORIES.has(entry.name) || entry.name === '.git' || entry.name.startsWith('.git-'))) continue;
         const absolute = path.join(directory, entry.name);
         const relative = path.relative(root, absolute).replaceAll('\\', '/');
-        if (entry.isDirectory()) walk(absolute);
-        else if (entry.isFile() && statSync(absolute).size <= FILE_PREVIEW_SIZE_LIMIT) entries.push(relative);
+        const tool = isToolPath(relative);
+        if (entry.isDirectory()) {
+          if (includeTool || !tool) walk(absolute, includeTool);
+        } else if (entry.isFile() && tool === includeTool && statSync(absolute).size <= FILE_PREVIEW_SIZE_LIMIT) {
+          entries.push(relative);
+        }
       }
     } catch { /* Unreadable directories are omitted. */ }
   };
-  walk(root);
-  return { files: entries.sort((left, right) => left.localeCompare(right)), truncated: entries.length >= FILE_LIST_LIMIT };
+  walk(root, false);
+  const exhausted = entries.length >= FILE_LIST_LIMIT;
+  if (!exhausted) walk(root, true);
+  return { files: entries.sort(compareProjectFilePaths), truncated: entries.length >= FILE_LIST_LIMIT };
 }
 
 function resolvedProjectFile(project: Project, relativePath: string): string | null {
@@ -1062,7 +1078,9 @@ async function projectOverview(project: Project): Promise<Record<string, unknown
   ]);
   project.branch = branch;
   saveState();
-  const listing = listFiles(project.root);
+  // git 仓库优先用 index 清单：跟踪文件先占预算，源码不会被 `.venv` / 缓存这类
+  // 未跟踪目录按 readdir 顺序挤掉；非 git 工作区才退回磁盘遍历。
+  const listing = (await listRepoFiles(project.root, FILE_LIST_LIMIT)) ?? listFiles(project.root);
   return { project, branch, status: status.ok ? status.stdout.split('\n').filter(Boolean) : [], diffStat: diffStat.ok ? diffStat.stdout : '', lastCommit: commit.ok ? commit.stdout : '', files: listing.files, filesTruncated: listing.truncated };
 }
 
