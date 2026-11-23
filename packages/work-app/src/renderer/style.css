@@ -81,11 +81,23 @@ body { font-size: var(--text-md); overflow: hidden; }
   border-top-color: transparent;
   box-shadow: inset 10px 0 10px -10px oklch(0% 0 0 / 0.22), inset 0 10px 10px -10px oklch(0% 0 0 / 0.22);
 }
+/* 侧栏与页眉比输出区**再实一点**：这三块原本共用一个 --wallpaper-alpha，
+ * 同档下只剩令牌本身的明度差（surface-app / sunken 比 surface-content 低两三个点），
+ * 壁纸一铺就被抹平，框架和内容读作同一层。
+ *
+ * 侧栏与页眉必须**完全同一档**（两者都读 --wallpaper-alpha-frame，不在各自规则里
+ * 单独写 calc —— 一旦写两遍，改一处就会让这两块不再齐平）。
+ * 只在与输出区之间留差值：+12 个百分点。滑块默认 72% → 框架 84%，输出区 72%。
+ * 偏移取固定值而非比例，拖滑块时两档同步移动，层次不会随滑块位置翻过来；
+ * min(100%, ...) 兜住滑块拉到最右时的越界。 */
+:root[data-wallpaper="on"] {
+  --wallpaper-alpha-frame: min(100%, calc(var(--wallpaper-alpha, 72%) + 12%));
+}
 :root[data-wallpaper="on"] .sidebar {
-  background: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha, 72%), transparent);
+  background: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha-frame), transparent);
 }
 :root[data-wallpaper="on"] .titlebar {
-  background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha, 72%), transparent);
+  background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha-frame), transparent);
 }
 /* 壁纸态：侧栏里的选中条与悬停底改为半透明。
  * accent-soft 是接近白的淡色(oklch 96%),实心画在壁纸上会读作一块「贴上去的色块」,
@@ -104,6 +116,17 @@ body { font-size: var(--text-md); overflow: hidden; }
 :root[data-wallpaper="on"] .sidebar .project-group-heading.selected {
   background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
   color: var(--text-strong);
+}
+/* 侧栏里零散的悬停行：它们的底同样是实色 surface-hover。 */
+:root[data-wallpaper="on"] .sidebar :is(.task-more, .task-menu-btn, .project-menu-btn):hover {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+}
+/* 折叠侧栏后浮出的开关：常驻态是 --surface-raised，悬停是 --surface-hover，两档都要降。 */
+:root[data-wallpaper="on"] .app-body.sidebar-collapsed .sidebar-floating-toggle {
+  background: color-mix(in oklab, var(--surface-raised) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
+}
+:root[data-wallpaper="on"] .app-body.sidebar-collapsed .sidebar-floating-toggle:hover {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
 }
 
 button, textarea, input { font: inherit; color: inherit; letter-spacing: inherit; }
@@ -457,11 +480,45 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .workspace-actions button:hover { background: var(--surface-hover); color: var(--text-strong); border-color: var(--border-default); }
 .workspace-actions button:active { background: var(--surface-press); }
 /* 壁纸开着时,右上角这枚工具入口跟着半透明:它原本是一块实心白方片浮在会话区上,
- * 壁纸一铺就看得出这是"贴上去的补丁"。只作用于直接子按钮 —— 展开的九宫格菜单
- * (.tools-menu)是承载文字的弹出面,仍保持实色。
- * hover / active 依旧走实底,半透明状态下仍需要明确的操作反馈。 */
-:root[data-wallpaper="on"] .workspace-actions > button:not(:hover):not(:active) {
-  background: color-mix(in oklab, var(--surface-raised) var(--wallpaper-alpha, 72%), transparent);
+ * 壁纸一铺就看得出这是"贴上去的补丁"。这里只作用于直接子按钮(触发键);
+ * 展开的九宫格弹出面 .tools-menu 另有自己的规则(见下方),两者档位不同。
+ *
+ * 这一档比框架面再压一截(与工具卡同档):这枚按钮浮在会话区正中上方、周围全是壁纸,
+ * 只按 --wallpaper-alpha 全量给会有肉眼可辨的方板感。描边与阴影一并收掉 ——
+ * 30px 的小方块里,那圈 1px 亮边比底色更显眼。 */
+:root[data-wallpaper="on"] .workspace-actions > button {
+  background: color-mix(in oklab, var(--surface-raised) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
+  border-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
+  box-shadow: none;
+}
+:root[data-wallpaper="on"] .workspace-actions > button:hover {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+  border-color: color-mix(in oklab, var(--border-default) 60%, transparent);
+}
+:root[data-wallpaper="on"] .workspace-actions > button:active {
+  background: color-mix(in oklab, var(--surface-press) 40%, transparent);
+}
+/* 九宫格弹层本体：壁纸态下残存的最大一块纯黑板。
+ *
+ * 关键不在弹层自己的不透明度 —— 它铺在 .workspace 之上，而 .workspace 本身已经
+ * 压了 72% 的 --surface-content（深色主题下只有 18.5% 明度）。弹层再叠 55% 的
+ * --surface-raised（21.5%），两层相乘之后必然是一块接近纯黑的板：把 55 调成 30
+ * 只让黑度从 0.24 变到 0.26，肉眼几乎无差。
+ *
+ * 真正的做法是让弹层自身合成后**与背后同亮度**，把「这是一层浮起的东西」全部交给
+ * backdrop 模糊。30% 时：深色主题下弹层合成 ≈ 0.256、背后 ≈ 0.273，浅色主题下
+ * 两者同样齐平 —— 于是看到的是一块磨砂玻璃，而不是一块暗板，壁纸细节仍透出七成。
+ *
+ * 下限 30% 是兜底：浏览器不支持 backdrop-filter 时，靠它把文字从壁纸上托起来。 */
+:root[data-wallpaper="on"] .tools-menu {
+  background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 42%)), transparent);
+  backdrop-filter: blur(16px) saturate(1.15);
+  border-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
+  box-shadow: 0 8px 28px oklch(0% 0 0 / 0.22);
+}
+/* 悬停项同理：--surface-hover 在深色下也只有 25% 明度，实心叠上去会重新变黑。 */
+:root[data-wallpaper="on"] .workspace-actions .tools-menu button:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--surface-hover) 55%, transparent);
 }
 .tools-menu { position: fixed; z-index: var(--z-modal); width: 190px; padding: var(--space-2xs); display: grid; grid-template-columns: repeat(2, 1fr); gap: var(--space-2xs); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); animation: fade-in var(--dur-short) var(--ease-out) both; }
 .tools-menu.hidden { display: none; }
@@ -610,6 +667,43 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .composer-context {
   background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
+/* 输入卡内的按钮：卡片本体已经透了，这些仍然是实底的控件就成了卡里仅剩的“贴上去”的方块。
+ * 分两类对待：
+ *  1. 中性面（不可用发送键 / 加号 / 权限与模型下拉 / 上下文圈）—— 跟工具卡同一档，压得最狠；
+ *  2. 语义实底（可用发送键的主题色、停止的 fail 色、录音态）—— 只让 12%。
+ *     它们是主操作，全透掉会失去“这里能点”的第一眼线索，所以保留“仍是实色块”的识别性。 */
+:root[data-wallpaper="on"] .send-button:disabled {
+  background: color-mix(in oklab, var(--surface-sunken) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
+}
+:root[data-wallpaper="on"] .composer .send-button:not(:disabled) {
+  background: color-mix(in oklab, var(--color-accent) 80%, transparent);
+}
+:root[data-wallpaper="on"] .composer .send-button.stop:not(:disabled) {
+  background: color-mix(in oklab, var(--color-fail) 80%, transparent);
+}
+:root[data-wallpaper="on"] .composer .voice-button.recording {
+  background: color-mix(in oklab, var(--color-fail) 80%, transparent);
+}
+/* 悬停/展开态：原本是实心 --surface-hover，压在已透明的卡上会出现不透明的洞。
+ * 发送键的 hover 单独走主题色，不能掉进这一组（否则主题色底被 surface-hover 盖掉）。 */
+:root[data-wallpaper="on"] .composer :is(.plus-button, .permission-button, .model-button, .context-usage):is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+}
+/* 权限 / 模型下拉的默认态没有底色，只有一条 hairline 描边。壁纸态下这条实心 1px
+ * 围出来的浅色胶囊仍然是「贴在图上」的——它是输入卡里唯一还没跟着透的轮廓。 */
+:root[data-wallpaper="on"] .composer :is(.permission-button, .model-button) {
+  border-color: color-mix(in oklab, var(--border-subtle) 55%, transparent);
+}
+/* 权限下拉的 auto 态是常驻主题色底（不是悬停态），单独一档。 */
+:root[data-wallpaper="on"] .composer .permission-button.is-auto {
+  background: color-mix(in oklab, var(--color-accent-soft) 45%, transparent);
+}
+:root[data-wallpaper="on"] .composer .send-button:not(:disabled):hover {
+  background: color-mix(in oklab, var(--color-accent-hover) 92%, transparent);
+}
+:root[data-wallpaper="on"] .composer .send-button.stop:not(:disabled):hover {
+  background: color-mix(in oklab, var(--color-fail-ink) 92%, transparent);
+}
 /* 壁纸态：输出区（markdown 正文）里的“小块实色面”也透出壁纸。
  * 行内代码、代码块、引用块、表头与斑马纹原本都是实色 --surface-sunken —— 主区已经透了，
  * 它们读作一串贴在图上不透明的白（深色主题下是黑）补丁。口径与输入卡一致：
@@ -634,16 +728,43 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .message.user .message-body {
   background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
-/* 「本轮改动」卡、计划卡、跳转胶囊、审批卡，以及工具卡内部那几块 --surface-raised 的代码面。 */
+/* 「本轮改动」卡、计划卡、跳转胶囊、审批卡，以及输入卡附近的几块实心面。 */
 :root[data-wallpaper="on"] .changes-bar-card,
 :root[data-wallpaper="on"] .plan-card,
 :root[data-wallpaper="on"] .jump-to-latest,
 :root[data-wallpaper="on"] .approval-panel,
-:root[data-wallpaper="on"] .tool-detail pre,
-:root[data-wallpaper="on"] .tool-preview,
-:root[data-wallpaper="on"] .tool-diff,
-:root[data-wallpaper="on"] .tool-diff-note {
+:root[data-wallpaper="on"] .empty-chip,
+:root[data-wallpaper="on"] .message-editor-actions button,
+:root[data-wallpaper="on"] .approval-actions button {
   background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 用户气泡里的「编辑」态输入框与审批卡里的文本框：与气泡同面，跟随同一档。 */
+:root[data-wallpaper="on"] .message-editor-input,
+:root[data-wallpaper="on"] .approval-input,
+:root[data-wallpaper="on"] .approval-panel pre,
+:root[data-wallpaper="on"] .tool-ask-answer.is-cancelled {
+  background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 选中态用的是 accent-soft，和侧栏选中条同一口径。
+ * 助手头像也是同一种淡色小块，一并降档。 */
+:root[data-wallpaper="on"] .composer-mode-badge,
+:root[data-wallpaper="on"] .tool-ask-option.is-chosen,
+:root[data-wallpaper="on"] .message.assistant .message-avatar {
+  background: color-mix(in oklab, var(--color-accent-soft) 45%, transparent);
+}
+/* 会话区顶部的「需要你介入」横条：本体是 warn 色 9% 混 --surface-content 的实色。
+ * 壁纸态改成半透明 —— 它整条横跨会话区，实色时是屏幕上最大的一块补丁。
+ * 颜色关系保留（warn 9% 叠在透明底上），只是把那个不透明的底换成壁纸可见的薄层。 */
+:root[data-wallpaper="on"] .workspace .attention-bar {
+  background: color-mix(in oklch, var(--color-warn) 12%, transparent);
+}
+:root[data-wallpaper="on"] .workspace .attention-bar:hover {
+  background: color-mix(in oklch, var(--color-warn) 18%, transparent);
+}
+/* 会话流里的系统提示条（上下文压缩分隔等）与失败行：同样是 --surface-sunken 的整块实色。 */
+:root[data-wallpaper="on"] .workspace .thread-notice,
+:root[data-wallpaper="on"] .workspace .message-error {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
 }
 /* 工具卡本体（--surface-sunken）与它的小徽标、附件片。
  * 工具卡是会话里「层数最多」的一类面（组 → 卡 → 代码块三层叠在一起），
@@ -657,22 +778,101 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
   background: color-mix(in oklab, var(--surface-sunken) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
 }
 :root[data-wallpaper="on"] .tool-entry { border-color: color-mix(in oklab, var(--color-rule-soft) 55%, transparent); }
-/* 工具卡内部的代码面（参数 / 结果 / diff / 预览）跟着再让一档，
- * 但下限高 10 个百分点：那里是等宽长行，压太极就容易串行。 */
+/* 工具卡内部的所有代码/列表面 —— 展开区（参数、结果、diff、预览）、终端块、
+ * 文件清单、grep 分组、工具内的计划与搜索列表、kv 表、ask 选项、
+ * 以及 sub-agent 的进度清单与步骤表。
+ * 它们叠在已透明的工具卡上，所以这一档下限抬到 30%：再低就出现「透上透」的双重削弱，
+ * 等宽长行开始与壁纸细节混在一起。 */
 :root[data-wallpaper="on"] .tool-detail pre,
 :root[data-wallpaper="on"] .tool-preview,
 :root[data-wallpaper="on"] .tool-diff,
-:root[data-wallpaper="on"] .tool-diff-note {
+:root[data-wallpaper="on"] .tool-diff-note,
+:root[data-wallpaper="on"] .tool-term,
+:root[data-wallpaper="on"] .tool-filelist,
+:root[data-wallpaper="on"] .tool-grep-group,
+:root[data-wallpaper="on"] .tool-plan,
+:root[data-wallpaper="on"] .tool-search,
+:root[data-wallpaper="on"] .tool-kv,
+:root[data-wallpaper="on"] .tool-ask-options,
+:root[data-wallpaper="on"] .tool-progress,
+:root[data-wallpaper="on"] .tool-sub-steps {
   background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
 }
-/* 悬停底同理：--color-paper-3 是实色，压在已透明的卡片上会冒出一个个不透明的洞。 */
-:root[data-wallpaper="on"] .workspace :is(.tool-entry, .tool-group) > summary:hover,
+/* 上面那些块里的二级底色（终端命令头与输出标记、grep 文件头）原本是 --surface-sunken。 */
+:root[data-wallpaper="on"] .tool-term-cmd,
+:root[data-wallpaper="on"] .tool-term-badge,
+:root[data-wallpaper="on"] .tool-grep-head {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+/* 悬停/按下态同理：--surface-hover / --surface-press / --color-paper-3 都是实色，
+ * 压在已透明的卡片上会冒出一个个不透明的洞。会话区内的悬停一律降到 30-40%。 */
+:root[data-wallpaper="on"] .workspace :is(.tool-entry, .tool-group, .tool-sub-step) > summary:hover,
 :root[data-wallpaper="on"] .workspace .changes-bar-row:hover,
-:root[data-wallpaper="on"] .workspace .changes-bar-all:hover {
+:root[data-wallpaper="on"] .workspace .changes-bar-all:hover,
+:root[data-wallpaper="on"] .workspace .md-code-copy:hover,
+:root[data-wallpaper="on"] .workspace .md-code-expand:hover,
+:root[data-wallpaper="on"] .workspace .md-code-collapse:hover,
+:root[data-wallpaper="on"] .workspace .tool-fill:hover,
+:root[data-wallpaper="on"] .workspace .approval-actions button:hover,
+:root[data-wallpaper="on"] .workspace .message-actions button:hover {
   background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
+}
+:root[data-wallpaper="on"] .workspace :is(.jump-to-latest, .plan-head-main, .approval-head, .empty-chip):hover,
+:root[data-wallpaper="on"] .workspace :is(.plan-caret, .plan-dismiss):hover {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+}
+/* 会话区里最后几块零碎实色面：附件文件片（含用户气泡里的那档 raised）、
+ * 图片缩略图底、计划卡底部 2px 进度槽、侧栏任务行的 n/m 胶囊。 */
+:root[data-wallpaper="on"] .file-attachment,
+:root[data-wallpaper="on"] .image-preview-trigger,
+:root[data-wallpaper="on"] .plan-track {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+:root[data-wallpaper="on"] .message.user .file-attachment {
+  background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+:root[data-wallpaper="on"] .sidebar .task-plan {
+  background: color-mix(in oklab, var(--color-paper-3) 35%, transparent);
 }
 :root[data-wallpaper="on"] .workspace .message-body.md-rendered tr:nth-child(even) td {
   background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
+}
+/* ── 壁纸态：检查器（九宫格里六个视图都落在这个面板里）────────────
+ * 面板本体按「阅读面」给一档：比会话浮块的 60% 略低，因为文件树 / 改动列表是长时间
+ * 扫读的表格，需要一块稳定的底；但也明显低于实色，壁纸能从右侧透出来。
+ *
+ * 浏览器与终端两页**不在透明名单里**：浏览器 stage 上盖的是主进程的原生
+ * WebContentsView，终端 stage 由 xterm 自己往 canvas 刷底色（terminal-panel.ts 的
+ * themeFromCss）—— 改这两处的 CSS 背景不会有任何视觉变化。它们的框架（标题、
+ * 工具条、页签、状态行）仍然跟着透，因为那些是普通 DOM。 */
+:root[data-wallpaper="on"] .inspector {
+  background: color-mix(in oklab, var(--surface-raised) max(45%, calc(var(--wallpaper-alpha, 72%) - 20%)), transparent);
+  border-left-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
+}
+/* 面板内的实色块：文件/输出预览、diff 容器、提交框、语言分段、地址栏、页签槽、计数徽标。
+ * 这一档与工具卡内部的代码面同口径 —— 它们同样是叠在已透明面板上的等宽长行。 */
+:root[data-wallpaper="on"] .inspector :is(
+  .file-preview, .status-output, .udiff, .scm-lang, .scm-commit textarea,
+  .browser-address, .panel-tabs, .changes-badge, .scm-repo-kind
+) {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+/* 上面那些块里的“选中/页头”一档（raised）：diff 文件名行、语言分段的当前项、页签的当前项。 */
+:root[data-wallpaper="on"] .inspector :is(
+  .udiff-row.head > td, .udiff-row.file > .udiff-full, .scm-lang-option[aria-checked="true"],
+  .panel-tabs button.active, .scm-ai, .browser-devserver
+) {
+  background: color-mix(in oklab, var(--surface-raised) max(35%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
+}
+/* 面板内的悬停底：全部原本是实色 --surface-hover（与 --color-paper-3 同值）。 */
+:root[data-wallpaper="on"] .inspector :is(
+  .inspector-header button, .inspector-tab, .browser-nav, .terminal-action,
+  .scm-icon-button, .file-actions button, .inspector-row, .tree-dir summary,
+  .scm-group > header > button, .scm-file-name, .scm-file-action,
+  .history-back, .history-refresh, .history-repo, .history-row, .history-more, .history-file
+):hover,
+:root[data-wallpaper="on"] .inspector .inspector-tab.active {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
 }
 /* min-height = 空态时也留出「两行正文」的高度: 2 行 × (1em × line-height 1.6) + 上/下 padding。
    用 em 而非写死 px,改 font-size 时不用重算。JS 的 resizePrompt() 只管往上长,
@@ -815,7 +1015,7 @@ textarea::placeholder { color: var(--text-subtle); }
  * 卡片一透,它就是卡里仅有的实色块。只作用在 .model-button 内 ——
  * 模型下拉列表里的同名徽标是浮层文字面,必须保持实色。 */
 :root[data-wallpaper="on"] .model-button :is(.model-picker-effort, .model-picker-cache) {
-  background: color-mix(in oklab, var(--color-paper-3) 55%, transparent);
+  background: color-mix(in oklab, var(--color-paper-3) 40%, transparent);
 }
 /* 模型行的二级控制页：fixed 定位，不能被下拉滚动盒裁掉。 */
 .model-hover-panel { position: fixed; z-index: calc(var(--z-dropdown) + 2); width: min(292px, calc(100vw - 16px)); padding: var(--space-sm); pointer-events: auto; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); }
