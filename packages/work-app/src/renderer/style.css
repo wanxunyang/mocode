@@ -57,20 +57,53 @@ body { font-size: var(--text-md); overflow: hidden; }
 /* app-shell 必须盖在壁纸层之上（见下方 .app-shell 规则里的 z-index）；它本身没有背景色，
  * 所以这里的层级只影响命中顺序，不影响哪块面透出。 */
 
-/* 透出壁纸的只有三处“框架面”：主区、侧栏、顶栏。
- * 其余承载阅读/操作的面（.composer、.inspector、.modal、.extensions-view、代码块、终端）
- * 一律保持实色 —— 半透明代码块与 xterm（自己拿 --surface-content 画底）会直接不可读。 */
+/* 透出壁纸的只有三处“框架面”：主区、侧栏、顶栏，加上主区里的正文表面（见下方
+ * 「输出区 markdown 表面」）。其余承载阅读/操作的面（.composer 以外的弹窗、
+ * .inspector、.extensions-view、终端）一律保持实色 —— xterm 自己拿 --surface-content
+ * 画底，开了半透明会直接不可读。 */
 /* 三个框架面统一带走时过渡：壁纸图是异步到的，dataset 翻到 on 的瞬间如果背景色硬跳，
  * 画面会先白一下再淡入图片。 */
 .workspace, .sidebar, .titlebar { transition: background-color var(--dur-long) var(--ease-out); }
 :root[data-wallpaper="on"] .workspace {
   background: color-mix(in oklab, var(--surface-content) var(--wallpaper-alpha, 72%), transparent);
 }
+/* 壁纸态：把侧栏右沿、页眉下沿那两条 1px 线换成「上面／左面压在主区上」的投影。
+ *
+ * 为什么保留 border 只把颜色置透明：border 参与盒模型，删掉会让主区平白多出 1px，
+ * 侧栏折叠再展开时内容会跟着抖一下；置透明则几何不变。
+ *
+ * 投影用 inset 而不是伪元素：box-shadow inset 画在自身背景之上、子元素之下，
+ * 不需要额外的 DOM/层，也不会盖住会话正文（这里 offset 与 blur 同值、spread 取负，
+ * 效果就是贴着边缘 10px 内渐隐的一条暗带）。方向按「光从左上来」统一：
+ * 侧栏往右投影、页眉往下投影，于是主区读作凹在框架里，而不是被两条线切成三块。 */
+:root[data-wallpaper="on"] .sidebar { border-right-color: transparent; }
+:root[data-wallpaper="on"] .workspace {
+  border-top-color: transparent;
+  box-shadow: inset 10px 0 10px -10px oklch(0% 0 0 / 0.22), inset 0 10px 10px -10px oklch(0% 0 0 / 0.22);
+}
 :root[data-wallpaper="on"] .sidebar {
   background: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha, 72%), transparent);
 }
 :root[data-wallpaper="on"] .titlebar {
   background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha, 72%), transparent);
+}
+/* 壁纸态：侧栏里的选中条与悬停底改为半透明。
+ * accent-soft 是接近白的淡色(oklch 96%),实心画在壁纸上会读作一块「贴上去的色块」,
+ * 越亮越像没做完的占位框。降到 45% 后它与侧栏面同处一层,只留一层 tint;
+ * 左沿那条 2px accent 短竖线保持不透明 —— 它才是「选中」的主要线索。
+ * 只作用于 .sidebar 后代:设置页、模型选择器里的 .active 都是弹层文字面,
+ * 那里的实心底反而是必要的。 */
+:root[data-wallpaper="on"] .sidebar .nav-item.active,
+:root[data-wallpaper="on"] .sidebar .task-item.selected {
+  background: color-mix(in oklab, var(--color-accent-soft) 45%, transparent);
+}
+:root[data-wallpaper="on"] .sidebar :is(.nav-item, .task-item, .project-group-heading, .sidebar-group-heading, .sidebar-group-action, .icon-button, .sidebar-footer):is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+}
+/* 空间标题的选中态本来就是 --surface-hover(不跟随 accent),同样降一档透明度。 */
+:root[data-wallpaper="on"] .sidebar .project-group-heading.selected {
+  background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+  color: var(--text-strong);
 }
 
 button, textarea, input { font: inherit; color: inherit; letter-spacing: inherit; }
@@ -127,16 +160,9 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
   -webkit-app-region: no-drag;
   user-select: none;
 }
-.titlebar-brand-logo {
-  width: 16px;
-  height: 16px;
-  flex: 0 0 16px;
-  display: block;
-  object-fit: contain;
-  border-radius: 4px; /* 与图标自身的圆角呼应,边缘更柔和 */
-  -webkit-user-drag: none;
-  user-select: none;
-}
+/* 顶栏只剩文字:原先这里有一枚 assets/icon.png 的 M 标记,用户要求去掉。
+   保留 .titlebar-brand 这个壳,因为 syncTitleBarOverlay 要从 .titlebar-brand-text
+   取窗口按钮的 symbol 色,而且 gap/字重这些排版仍挂在这个容器上。 */
 /* 双重显式声明,即使将来谁在 titlebar 里再嵌一层 span 也仍然是 sans。 */
 .titlebar-brand-text {
   font-weight: 500;
@@ -207,7 +233,10 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .sidebar-group-action svg { width: 13px; height: 13px; }
 .sidebar-group-action:hover { background: var(--surface-press); color: var(--text-strong); }
 .sidebar-group-heading:hover .sidebar-group-action, .sidebar-group-heading:focus-within .sidebar-group-action { opacity: 1; visibility: visible; }
-.sidebar-group-body { display: flex; flex-direction: column; gap: 1px; padding-bottom: var(--space-2xs); }
+/* padding-top 让「最近任务 (10)」这个组标题与下面第一条会话分开。
+ * 两者都有自己的圆角底色,贴着放(哪怕只差 1px)在半透明状态下会融成一整块 ——
+ * 用户看到的不是「一条选中」而是「标题也被选中了」。间距固定 4px,与 .task-list 的组间距同档。 */
+.sidebar-group-body { display: flex; flex-direction: column; gap: 1px; padding-top: var(--space-2xs); padding-bottom: var(--space-2xs); }
 .sidebar-group.collapsed > .sidebar-group-body { display: none; }
 .project-group { display: flex; flex-direction: column; }
 /* 项目(空间)行:13px / 32px 高,与任务行同为侧栏主体密度。
@@ -244,7 +273,8 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .project-context-item:hover { background: var(--surface-hover); color: var(--text-strong); }
 .project-context-icon { display: grid; place-items: center; flex: 0 0 16px; color: var(--text-muted); }
 .project-context-icon .icon { width: 14px; height: 14px; }
-.project-group-tasks { display: flex; flex-direction: column; gap: 1px; padding-top: 1px; padding-left: 18px; }
+/* 同上:「空间 (10)」与下面的工作空间块(mocode)必须留出 4px,否则两块圆角底连成一片。 */
+.project-group-tasks { display: flex; flex-direction: column; gap: 1px; padding-top: var(--space-2xs); padding-left: 18px; }
 .project-group.collapsed > .project-group-tasks { display: none; }
 /* 侧栏底栏 = 账户行(头像 + 品牌),点开设置。做成有呼吸的 38px 行,
    而不是原来那条 32px、字用等宽、贴着顶边的"状态条"。 */
@@ -256,12 +286,11 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 /* 侧栏底部字标：不是「用户头像」而是「产品标识」——所以走浅底 + 主题墨色，
    与助手消息头像（.message.assistant .message-avatar）同一套语汇，
    而不是实底 accent 圆（那读起来像"当前登录用户"）。
-   盒尺寸/圆角保持 24px 圆角方：与设置页 provider 头像(18px, radius-sm)同族。 */
+   盒尺寸/圆角保持 24px 圆角方：与设置页 provider 头像(18px, radius-sm)同族。
+   标记本体已从位图 M 改为 gear 图标（用户要求去掉图形标）：
+   位图自带白底方块，现在换成描边图标，所以底色回到 accent-soft、墨色 accent-ink。 */
 .avatar { width: 24px; height: 24px; flex: 0 0 24px; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0; }
-/* 标记本体直接用应用图标（assets/icon.png，与标题栏同一个资源）：
-   图标自带白底圆角方块，所以盒背景透明，避免浅底再套一层 accent 色边。 */
-.avatar:has(> .avatar-logo) { background: transparent; }
-.avatar .avatar-logo { width: 22px; height: 22px; display: block; border-radius: var(--radius-sm); object-fit: contain; -webkit-user-drag: none; user-select: none; }
+.avatar .icon { width: 15px; height: 15px; }
 .sidebar-footer-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── 设置弹窗（左分类导航 + 右内容列表） ─────────────────
@@ -581,6 +610,20 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 }
 :root[data-wallpaper="on"] .composer-context {
   background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 壁纸态：输出区（markdown 正文）里的“小块实色面”也透出壁纸。
+ * 行内代码、代码块、引用块、表头与斑马纹原本都是实色 --surface-sunken —— 主区已经透了，
+ * 它们读作一串贴在图上不透明的白（深色主题下是黑）补丁。口径与输入卡一致：
+ * 跟随「表面不透明度」滑块，但用 max() 钉住下限，代码仍须一眼可与正文分开。
+ * 只作用于会话区的 .md-rendered（.workspace 限定）：
+ * 检查器里的文档预览(.file-doc)是一块浮在面板上的阅读面，仍保持实色。 */
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered :is(code, .md-code, blockquote, th) {
+  background: color-mix(in oklab, var(--surface-sunken) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+/* 代码块内部的 code 本身不该再叠一层底（否则与块底色叠加变浑）。 */
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered pre.md-code-body code { background: transparent; }
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered tr:nth-child(even) td {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
 }
 /* min-height = 空态时也留出「两行正文」的高度: 2 行 × (1em × line-height 1.6) + 上/下 padding。
    用 em 而非写死 px,改 font-size 时不用重算。JS 的 resizePrompt() 只管往上长,
