@@ -426,6 +426,9 @@ export const zhCN = {
   'md.copyFailed': '复制失败',
   'md.expand': '展开 {n} 行',
   'md.collapse': '收起',
+  // ── mermaid 图 ──
+  'md.mermaidFailed': '图渲染失败：{message}',
+  'md.mermaidUnavailable': '绘图组件未加载',
 
   // ─ 审批面板 ─
   'approval.title': '需要你的确认',
@@ -559,10 +562,17 @@ export const zhCN = {
   'inspector.backToFiles': '← 文件',
   'inspector.gitDiff': 'Git Diff',
   'inspector.reveal': '在文件夹中显示',
-  'inspector.filesTruncated': '文件过多，仅列出前 5000 个。',
+  'inspector.filesTruncated': '文件过多，仅列出前 5000 个（源码优先；. 开头的工具文件只在还有余量时列出）。',
   'inspector.noWorkspace': '当前任务没有关联工作空间。',
   'inspector.noFiles': '未发现可预览的文件',
-  'inspector.fileCount': '共 {n} 个文件（已隐藏 node_modules / dist / target 等构建产物）',
+  'inspector.fileCount': '共 {n} 个文件（已隐藏 node_modules / dist / target / .venv 等构建产物与工具缓存；. 开头的工具文件排在最后）',
+
+  // ── 文档全屏阅读（md 预览的第二入口） ──
+  'doc.read': '全屏阅读',
+  'doc.outline': '大纲',
+  'doc.showOutline': '显示大纲',
+  'doc.hideOutline': '隐藏大纲',
+  'doc.noHeadings': '这份文档没有标题',
 
   // ── 浏览器面板（用户看页面，agent 通过 CDP 操作同一页） ──
   'browser.addressPlaceholder': '输入网址后回车，例如 localhost:5173',
@@ -1574,6 +1584,9 @@ export const enUS: Record<LocaleKey, string> = {
   'md.copyFailed': 'Copy failed',
   'md.expand': 'Expand {n} lines',
   'md.collapse': 'Collapse',
+  // ── mermaid diagrams ──
+  'md.mermaidFailed': 'Diagram failed: {message}',
+  'md.mermaidUnavailable': 'renderer not loaded',
 
   // ─ Approval panel ──
   'approval.title': 'Your confirmation is required',
@@ -1705,10 +1718,17 @@ export const enUS: Record<LocaleKey, string> = {
   'inspector.backToFiles': '← Files',
   'inspector.gitDiff': 'Git Diff',
   'inspector.reveal': 'Show in folder',
-  'inspector.filesTruncated': 'Too many files — only the first 5000 are listed.',
+  'inspector.filesTruncated': 'Too many files — only the first 5000 are listed (source first; dot-prefixed tool files only when there is room).',
   'inspector.noWorkspace': 'The current task has no associated workspace.',
   'inspector.noFiles': 'No previewable files found',
-  'inspector.fileCount': '{n} files (build output such as node_modules / dist / target is hidden)',
+  'inspector.fileCount': '{n} files (build output and tool caches such as node_modules / dist / target / .venv are hidden; dot-prefixed tool files come last)',
+
+  // ── Full-screen document reader (second entry point for md preview) ──
+  'doc.read': 'Read',
+  'doc.outline': 'Outline',
+  'doc.showOutline': 'Show outline',
+  'doc.hideOutline': 'Hide outline',
+  'doc.noHeadings': 'This document has no headings',
 
   // ── Browser panel (the user sees the page, the agent drives the same page over CDP) ──
   'browser.addressPlaceholder': 'Type a URL and press Enter, e.g. localhost:5173',

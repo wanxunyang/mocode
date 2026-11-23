@@ -102,6 +102,9 @@ export const ICONS: Record<string, string> = {
   'panel-right-close': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="18"/><path d="M8 7l-3 3 3 3"/></svg>`,
   'panel-right-open': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="18"/><path d="M10 7l3 3-3 3"/></svg>`,
 
+  // 文档全屏阅读入口：四角外扩箭头（「放大到全屏」而不是「新开窗口」）
+  'maximize': `<svg ${SVG_ATTRS}><path d="M7.5 3H3v4.5"/><path d="M12.5 3H17v4.5"/><path d="M7.5 17H3v-4.5"/><path d="M12.5 17H17v-4.5"/></svg>`,
+
   // 工具行(tool-entry)专用
   'terminal': `<svg ${SVG_ATTRS}><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M6 8l2.5 2.5L6 13"/><path d="M10.5 13H14"/></svg>`,
   'wrench': `<svg ${SVG_ATTRS}><path d="M13.5 6.5a3.5 3.5 0 0 0-4.6 4.6L4 15.9 6.1 18l4.8-4.9a3.5 3.5 0 0 0 4.6-4.6l-2.6 2.6-2.4-2.4 2.6-2.6z"/></svg>`,
@@ -135,7 +138,14 @@ export function setIcon(target: HTMLElement, name: string): void {
 
 /**
  * 把 root 里所有 [data-icon] 占位元素替换为对应 SVG。
- * 占位写法: <span data-icon="search"></span> 或 <button data-icon="plus">click</button> 或 <svg data-icon="x"></svg>
+ * 占位写法: <span data-icon="search"></span> 或 <svg data-icon="x"></svg>
+ *
+ * ⚠ **不要把 data-icon 写在 <button> 上**。这里是把整个元素 replaceWith 成 svg（setIcon），
+ * 只继承 class —— 写在按钮上等于把按钮整颗换成一张图标：id、文字、type 全没了。
+ * 之后任何 `$('#该按钮')` 都会拿到 null，紧跟的 addEventListener 抛 TypeError 并中断
+ * 调用方函数余下的全部接线。previewFile 曾因此出现「点 md 文件面板卡死、按钮全哑」。
+ * 需要图标 + 文字的按钮，把占位放进按钮内部：
+ *   <button id="x"><svg class="icon" data-icon="folder-open"></svg>文字</button>
  */
 export function mountIcons(root: ParentNode = document.body): void {
   root.querySelectorAll<HTMLElement>('[data-icon]').forEach((el) => {

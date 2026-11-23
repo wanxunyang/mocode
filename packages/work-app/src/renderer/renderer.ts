@@ -2,6 +2,8 @@ import { PET_CHARACTERS } from '../pet-characters.js';
 import { renderMarkdown, enhanceCodeBlocks, setMarkdownLabels } from './markdown.js';
 // 正文里的文件路径 → 可点击入口（点击后在本应用的右侧面板里预览，产物去文件夹，目录直接打开）。
 import { isArtifactPath, kindOfPath, linkifyFilePaths } from './file-links.js';
+// 与主进程同一条排序规则：`.xxx` 类工具/状态条目沉底（预算不够时它们本来就不在列表里）。
+import { compareProjectFilePaths } from '../file-priority.js';
 import { buildFileChange, renderFileChangeHtml, summarizeFileChange, type FileChangeLabels } from './diff-view.js';
 import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
@@ -17,6 +19,9 @@ import { initHistory, refreshHistory, closeHistory, repaintHistory } from './his
 import { initBrowserPanel, showBrowserPanel, hideBrowserPanel, rememberDevServerUrl, refreshBrowserPanelProject, refreshBrowserPanelLabels, type BrowserViewState } from './browser-panel.js';
 // 终端面板：PTY 在主进程（node-pty 是原生模块），这里是 xterm 显示层。
 import { initTerminalPanel, showTerminalPanel, hideTerminalPanel, refreshTerminalProject, refreshTerminalTheme, refreshTerminalLabels, fillTerminalCommand } from './terminal-panel.js';
+// 文档全屏阅读（md 预览的第二入口）：正文 + 标题大纲。
+import { initDocView, openDocView, closeDocView, refreshDocViewLabels } from './doc-view.js';
+import { renderMermaidBlocks, refreshMermaidTheme } from './mermaid.js';
 import { t, getLang, setLang, onLangChange, applyStaticI18n, initLangFromConfig, MOD, SUPPORTED_LANGS, LANG_NAMES, type LocaleKey, type SupportedLang } from '../i18n/index.js';
 import type { RecoverySnapshot, StreamNotice } from '../recovery-log.js';
 import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot } from '../change-snapshot.js';
@@ -104,6 +109,7 @@ function applyLanguage(): void {
   scheduleConvRail(true);
   refreshBrowserPanelLabels();
   refreshTerminalLabels();
+  refreshDocViewLabels();
   if (!inspector.classList.contains('hidden')) {
     if (activeInspectorTab === 'source') reopenSourceControl(inspectorContent);
     // 历史视图要原地重绘：refreshInspector 会从仓库列表重来，把用户正在看的
@@ -827,7 +833,8 @@ function syncAttention(): void {
     // 横条 / 「前往处理」的语义就是「现在去回答」：用户可能刚把卡片收起在读正文，
     // 这里必须反向展开，否则点了看起来没反应（卡片只是被重画成收起态）。
     showApproval(viewing, payload, { expand: true });
-    approvalPanel.scrollIntoView({ block: 'nearest' });
+    // 卡片本身就在输入卡上方（占位内容，不再覆盖会话区），不会因切任务/滚动跑出视野，
+    // 所以这里不再 scrollIntoView —— 那会把 .workspace 这个 overflow:hidden 的祖先拽偏。
     approvalPanel.querySelector<HTMLTextAreaElement>('.approval-input')?.focus();
   };
 }
@@ -1892,6 +1899,8 @@ function updateState(next: WorkState): void {
 }
 function clearWorkspace(): void {
   hideExtensionsView();
+  // 换任务 / 清空工作区时收起阅读视图：它读的是「上一个任务空间里」的那份文件。
+  closeDocView();
   hideContextUsageDetails();
   closeConvSearch();
   conversation.innerHTML = '';
@@ -2728,6 +2737,8 @@ function renderMessageBody(body: HTMLElement, text: string): void {
   // 正文里裸写的路径（「文档已写完：docs/xxx.md」）做成可点击入口。
   // 放在 md 渲染之后：代码块 / 行内代码 / 已有链接都在 DOM 里，file-links 才能跳过它们。
   linkifyFilePaths(body);
+  // ```mermaid 围栏画成图。流式中的块由 mermaid.ts 自行跳过，收尾再画 —— 这里不用判。
+  renderMermaidBlocks(body);
 }
 
 /**
@@ -2860,21 +2871,23 @@ function showApproval(taskId: string, payload: Record<string, unknown>, intent?:
       : `<button data-approval="approve" class="approve">${icon('check')}${t('approval.confirm')}</button>`;
   const questionTitle = escapeHtml(String(payload.title ?? t('approval.default')));
   // 卡片分「卡片头」与「卡片体」：收起时只留头部一行，正文、详情、输入框、按钮全藏起来。
-  // 目的是让人工介入不长期压住 agent 输出区底部 —— 用户先读正文做决定，读完再展开回答。
+  // 卡片现在是输入卡上方的占位块（不再覆盖正文），收起态留给「详情很长、想先看清完整上下文」的场合。
   approvalPanel.innerHTML =
     `<div class="approval-head">` +
       `<div class="approval-title">${icon('warn')}<span>${t('approval.title')}</span></div>` +
       `<span class="approval-summary" title="${questionTitle}">${questionTitle}</span>` +
       `<button type="button" class="approval-collapse" data-collapse aria-expanded="true">${icon('chevron-down')}<span>${escapeHtml(t('approval.collapse'))}</span></button>` +
     `</div>` +
+    // 正文与按钮分成两块：问题可能很长（实测好几段），卡片有 max-height，
+    // 正文自己滚，按钮固定在卡底 —— 否则按钮会被推到折叠线以下，得先在卡内滚才点得到。
     `<div class="approval-body">` +
       `<p>${questionTitle}</p>` +
       `<pre>${escapeHtml(String(payload.detail ?? ''))}</pre>` +
       (showInput
         ? `<textarea class="approval-input" rows="1" placeholder="${escapeHtml(t('approval.inputPlaceholder'))}">${escapeHtml(seed)}</textarea>`
         : '') +
-      `<div class="approval-actions">${buttons}<button data-cancel>${icon('close')}${t('approval.reject')}</button></div>` +
-    `</div>`;
+    `</div>` +
+    `<div class="approval-actions">${buttons}<button data-cancel>${icon('close')}${t('approval.reject')}</button></div>`;
   const resolve = (value: Record<string, unknown>): void => {
     window.mocodeWork.send({ type: 'approval', id: taskId, approvalId, ...value });
     approvalPanel.classList.add('hidden');
@@ -4813,7 +4826,10 @@ function renderFileTree(files: string[], openPaths: Set<string>, baseRoot: strin
       node = next;
     });
   }
-  const byName = (left: TreeNode, right: TreeNode): number => left.name.localeCompare(right.name);
+  // 每一层内部：非 `.xxx` 在前，`.xxx`（`.env`、`.github`、`.idea`…）统一沉到本层末尾，
+  // 而不是把 `.github` 整个目录拖到根目录底部。同级节点共享父路径前缀，所以直接拿
+  // 完整路径比就够了。
+  const byName = (left: TreeNode, right: TreeNode): number => compareProjectFilePaths(left.path, right.path);
   /** 沿「唯一子目录且自身无文件」的链一路下潜，返回链条末端与合并后的显示名。 */
   const compress = (node: TreeNode): { head: TreeNode; label: string } => {
     let head = node; let label = node.name;
@@ -5153,16 +5169,26 @@ async function previewFile(file: string): Promise<void> {
   const pathAttrs = ` data-path="${escapeHtml(file)}" data-path-base="${escapeHtml(selectedProject()?.root ?? '')}" data-path-kind="file"`;
   const body = asDoc ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>` : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`;
   // 第三个按钮：在文件管理器里定位。预览是「读」，定位是「我要拿去用」—— 读完想拷/双击运行时不必手点目录。
-  inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-files">${t('inspector.backToFiles')}</button><button id="show-diff">${t('inspector.gitDiff')}</button><button id="reveal-file" data-icon="folder-open" title="${escapeHtml(t('fileLink.reveal', { path: file }))}">${t('inspector.reveal')}</button></div>${body}`;
+  // 文档多一个「全屏阅读」：检查器最宽也就半个窗口，读长文档要的是没有别的东西（见 doc-view.ts）。
+  // ⚠ 图标占位必须是按钮**内部**的 `<svg class="icon" data-icon>`，绝不能写在 `<button>` 上。
+  // mountIcons → setIcon 是「把整个元素换成 svg」并只继承 class，写在 button 上等于把这个
+  // 按钮整个换成一张图标：id 没了、文字没了。previewFile 后面 `$('#reveal-file').addEventListener`
+  // 随之抛 TypeError，中断这条函数余下的全部接线（back-to-files / show-diff / 代码块增强 /
+  // 路径链接化），表现为「点 md 就卡住、面板点不动」。
+  const readButton = asDoc ? `<button id="read-doc" title="${escapeHtml(t('doc.read'))}"><svg class="icon" data-icon="maximize"></svg>${t('doc.read')}</button>` : '';
+  inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-files">${t('inspector.backToFiles')}</button><button id="show-diff">${t('inspector.gitDiff')}</button>${readButton}<button id="reveal-file" title="${escapeHtml(t('fileLink.reveal', { path: file }))}"><svg class="icon" data-icon="folder-open"></svg>${t('inspector.reveal')}</button></div>${body}`;
   mountIcons(inspectorContent);
   // 带上预览的基准根：预览读的是「选中空间」下的相对路径，不能让它落回任务工作区去猜。
   $('#reveal-file').addEventListener('click', () => void revealFileInFolder(file, selectedProject()?.root ?? ''));
+  $('#read-doc')?.addEventListener('click', () => void openDocView(file));
   if (asDoc) {
     enhanceCodeBlocks(inspectorContent);
     // 文档里引用的其它文件（例如方案里提到的 `src/...`）也能继续点开，形成一条链路。
     const doc = inspectorContent.querySelector<HTMLElement>('.file-doc');
     if (doc) {
       linkifyFilePaths(doc);
+      // 预览里的 ```mermaid 也画成图：与全屏阅读、会话流同一套实现。
+      renderMermaidBlocks(doc);
       // 面板内的路径链接不走会话流的代理（那块 DOM 在 .thread 里，不在 inspector 里）。
       doc.addEventListener('click', (event) => {
         const link = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-file-path]');
@@ -5667,6 +5693,15 @@ initTerminalPanel($('#terminal-panel'), {
   insertPrompt: (text) => insertIntoPrompt(text),
   toast: (level, text) => showToast(level, text, 2200),
 });
+// 文档全屏阅读：正文渲染、大纲与滚动高亮都在 doc-view.ts 里，这里只给它四条外部能力。
+initDocView($('#doc-view'), {
+  t: (key, vars) => t(key as LocaleKey, vars),
+  readFile: (file) => window.mocodeWork.readFile(file),
+  // 文档里写的其它路径仍走统一分流：产物进文件夹、文本进右侧预览 —— 与检查器里一致。
+  // 必须先收起阅读视图：它是覆盖整窗的浮层，右侧预览会开在它后面，用户会以为「点了没反应」。
+  openFilePath: (file, kind) => { closeDocView(); openFilePath(file, kind); },
+  baseRoot: () => selectedProject()?.root ?? '',
+});
 initSourceControl({
   t,
   icon,
@@ -5759,6 +5794,8 @@ function applyTheme(saved: 'light' | 'dark' | 'system'): void {
   syncTitleBarOverlay();
   // xterm 只在创建时吃 theme；换主题必须显式重设，否则终端永远停在旧配色。
   refreshTerminalTheme();
+  // mermaid 图的配色同样只在 initialize 时固定；不重画就会在深色窗口里留着白底图。
+  refreshMermaidTheme();
   refreshThemeSegmented();
 }
 

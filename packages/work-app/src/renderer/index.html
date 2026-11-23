@@ -70,17 +70,14 @@
              JS 测量输入卡高度写 CSS 变量），后者以同一槽位为定位祖先，天然不会钻进输入卡。 -->
         <div class="thread">
           <!-- 需要人工介入横条：当前任务卡在审批 / ask_human 时出现在会话区顶部。
-               审批卡本身是浮在会话底部的浮层，用户往上翻历史时就看不见了；
-               这条横条负责「不管滚到哪儿都知道 agent 停在这儿等人」。 -->
+               审批卡本体贴在输入卡上方（见 .composer-area 里的 #approval-panel），
+               这条横条给的是「会话区顶部也能看到停在这儿等人」的全局提示。 -->
           <section id="attention-bar" class="attention-bar hidden"></section>
           <section id="conversation" class="conversation" aria-live="polite" tabindex="-1"></section>
           <button id="jump-to-latest" class="jump-to-latest hidden" type="button"><svg class="icon" data-icon="arrow-down"></svg><span data-i18n="msg.jumpLatest">回到最新</span></button>
           <!-- 消息导航轨:一个用户消息一个点,点击跳到那条消息(见 renderer.ts 的 syncConvRail)。
                挂在 #conversation 之外 —— 它不能随内容滚动。 -->
           <nav id="conv-rail" class="conv-rail hidden" aria-label="消息导航" data-i18n-aria="a11y.convRail"></nav>
-          <!-- 审批卡:覆盖在会话区上的浮层。挂在 .thread 内,于是它的定位基准恒为会话槽位,
-               天然停在输入卡上方,不需要知道输入卡有多高。 -->
-          <section id="approval-panel" class="approval-panel hidden"></section>
         </div>
         <aside id="inspector" class="inspector hidden">
           <!-- 左沿拖拽手柄：与侧栏 #sidebar-resize 同一套交互（拖拽改宽 / 双击复位 / 宽度持久化）。 -->
@@ -97,6 +94,9 @@
                重建等于换一个 shell，正在跑的东西（dev server / 测试）会一起没。 -->
           <div id="terminal-panel" class="terminal-panel hidden"></div>
         </aside>
+        <!-- 文档全屏阅读视图：打开 .md 后从这里进入，覆盖整个主区（比 inspector 更高一层）。
+             内容由 doc-view.ts 填，这里只留一个常驻壳 —— 反复卸载重建会丢滚动位置与大纲选中态。 -->
+        <section id="doc-view" class="doc-view hidden" role="region"></section>
         <section id="search-panel" class="search-panel hidden"><div class="search-dialog"><input id="search-input" data-i18n-placeholder="search.placeholder" /><div id="search-results"></div></div></section>
         <!-- 扩展页（Skills / MCP）：覆盖 agent 输出区的整页视图，不是弹窗。
              点击侧栏「Skill 市场」「MCP 接入」切换进来，返回按钮或选择任务时退出。 -->
@@ -113,6 +113,11 @@
                计划是「当前做到哪一步」的全局状态，跟着消息一起滚走就等于没有。
                这里不进滚动盒，切任务/续聊、输入框长高都跟着走。
                全部完成自动关闭（见 renderer.ts 的 syncPlanPanel）。 -->
+          <!-- 人工介入卡：贴在输入卡正上方的一块占位内容（不是浮层）。
+               放在这里而不是盖在会话区上，是因为它一出现会话滚动盒就少掉这块高度，
+               agent 输出被整体往上顶 —— 最后一段正文始终完整露在卡片上方。
+               背景保持 --surface-raised 实色，透明度与工具箱同一档。 -->
+          <section id="approval-panel" class="approval-panel hidden"></section>
           <section id="plan-panel" class="plan-panel hidden" role="status" aria-live="polite"></section>
           <div id="composer-plan" class="composer-mode-row hidden" role="status">
             <span class="composer-mode-badge"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="composer.planMode">计划模式</span></span>

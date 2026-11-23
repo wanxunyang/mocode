@@ -509,7 +509,10 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  * backdrop 模糊。30% 时：深色主题下弹层合成 ≈ 0.256、背后 ≈ 0.273，浅色主题下
  * 两者同样齐平 —— 于是看到的是一块磨砂玻璃，而不是一块暗板，壁纸细节仍透出七成。
  *
- * 下限 30% 是兜底：浏览器不支持 backdrop-filter 时，靠它把文字从壁纸上托起来。 */
+ * 下限 30% 是兜底：浏览器不支持 backdrop-filter 时，靠它把文字从壁纸上托起来。
+ *
+ * ⚠ 这一档是定稿，用户明确要求「这个弹层不用再改」——「再实一点」指的是点进六个
+ * 模块后的检查器面板（下文的 .inspector），不是这块弹层。改档前先看清对象。 */
 :root[data-wallpaper="on"] .tools-menu {
   background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 42%)), transparent);
   backdrop-filter: blur(16px) saturate(1.15);
@@ -728,14 +731,22 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .message.user .message-body {
   background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
-/* 「本轮改动」卡、计划卡、跳转胶囊、审批卡，以及输入卡附近的几块实心面。 */
+/* 人工介入卡：与工具箱（.tools-menu）**同一档** —— 壁纸态 30% raised + 模糊。
+ * 它可以跟着透，因为卡片占位在输入卡上方、背后只有壁纸：agent 正文已经被顶到卡片上方，
+ * 不会再从卡面下透出一层重影（这正是它以前读不清的原因）。 */
+:root[data-wallpaper="on"] .approval-panel {
+  background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 42%)), transparent);
+  backdrop-filter: blur(16px) saturate(1.15);
+  border-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
+}
+/* 「本轮改动」卡、计划卡、跳转胶囊，以及输入卡附近的几块实心面。
+ * 审批卡的按钮**不**跟着透：.approve 是 accent 实心按钮，一旦被降成半透明 raised，
+ * 白字落在浅底上就直接消失（实测壁纸态下按钮文字读不出来）。 */
 :root[data-wallpaper="on"] .changes-bar-card,
 :root[data-wallpaper="on"] .plan-card,
 :root[data-wallpaper="on"] .jump-to-latest,
-:root[data-wallpaper="on"] .approval-panel,
 :root[data-wallpaper="on"] .empty-chip,
-:root[data-wallpaper="on"] .message-editor-actions button,
-:root[data-wallpaper="on"] .approval-actions button {
+:root[data-wallpaper="on"] .message-editor-actions button {
   background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
 /* 用户气泡里的「编辑」态输入框与审批卡里的文本框：与气泡同面，跟随同一档。 */
@@ -813,7 +824,6 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .workspace .md-code-expand:hover,
 :root[data-wallpaper="on"] .workspace .md-code-collapse:hover,
 :root[data-wallpaper="on"] .workspace .tool-fill:hover,
-:root[data-wallpaper="on"] .workspace .approval-actions button:hover,
 :root[data-wallpaper="on"] .workspace .message-actions button:hover {
   background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
 }
@@ -838,14 +848,34 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
   background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
 }
 /* ── 壁纸态：检查器（九宫格里六个视图都落在这个面板里）────────────
- * 面板本体按「阅读面」给一档：比会话浮块的 60% 略低，因为文件树 / 改动列表是长时间
- * 扫读的表格，需要一块稳定的底；但也明显低于实色，壁纸能从右侧透出来。
+ * 面板本体给一档**比侧栏更实**的底：这里四面都是要读的字（文件树、改动列表、diff、
+ * 检查清单、代码预览），而它就开在会话流右侧 —— 透出太多时下面的正文会和面板内容
+ * 叠在一起，两套字互相干扰，那是真的看不清。稳定可读优先于「透出壁纸」的观感。
  *
- * 浏览器与终端两页**不在透明名单里**：浏览器 stage 上盖的是主进程的原生
- * WebContentsView，终端 stage 由 xterm 自己往 canvas 刷底色（terminal-panel.ts 的
- * themeFromCss）—— 改这两处的 CSS 背景不会有任何视觉变化。它们的框架（标题、
- * 工具条、页签、状态行）仍然跟着透，因为那些是普通 DOM。 */
+ * 档位以侧栏为参照系：侧栏 = --wallpaper-alpha-frame（alpha + 12），面板取
+ * alpha + 18，比框架再高 6 个点。层次仍是「输出区最透 → 侧栏/页眉 → 面板最实」，
+ * 拖滑块时两档同步平移，不会翻过来。min(100%, …) 兜住滑块拉满。
+ *
+ * 终端页是唯一例外（见本段末尾那条 :has 规则）：它的透明是用户点名要的，而
+ * xterm 在 allowTransparency 下不再画 canvas 底，.terminal-stage 就是唯一的墙纸窗口 ——
+ * 面板一实，终端就没得透了，所以终端可见时回落到旧的低档位。
+ *
+ * 浏览器页**做不到**：它的 stage 上盖的是主进程的原生 WebContentsView，
+ * 由窗口系统直接合成，CSS 背景被完全遮住；就算把 view 底色设成透明，
+ * 里面加载的是任意网页，站点自己的不透明背景也挡在那里。只有它的框架
+ * （标题、工具条、状态行）跟着透，因为那些是普通 DOM。
+ *
+ * 终端页**可以**：xterm 的底色来自 canvas，`allowTransparency: true` + 透明
+ * theme.background（terminal-panel.ts 的 themeFromCss）之后 canvas 不再作底，
+ * 下面这层 .terminal-stage 就是唯一的底，于是它能跟壁纸一起透。 */
 :root[data-wallpaper="on"] .inspector {
+  background: color-mix(in oklab, var(--surface-raised) min(100%, calc(var(--wallpaper-alpha, 72%) + 18%)), transparent);
+  border-left-color: color-mix(in oklab, var(--border-subtle) 55%, transparent);
+}
+/* 终端可见 → 回落到旧的低档位。这两条必须同时成立才有效果：面板托底 + stage 半透。
+ * 用 :has 而不是给 #inspector 加类：视图切换本来就在这个元素上做 hidden，
+ * 没有现成的 tab 类可依赖，而 :has 与本文件已有的 `.workspace:has(.inspector…)` 同源。 */
+:root[data-wallpaper="on"] .inspector:has(.terminal-panel:not(.hidden)) {
   background: color-mix(in oklab, var(--surface-raised) max(45%, calc(var(--wallpaper-alpha, 72%) - 20%)), transparent);
   border-left-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
 }
@@ -873,6 +903,13 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 ):hover,
 :root[data-wallpaper="on"] .inspector .inspector-tab.active {
   background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
+}
+/* 终端底：这是终端页唯一的底。xterm 在 allowTransparency 下不再画 canvas 底
+ * （terminal-panel.ts 的 theme.background 是透明），所以壁纸从这里透出来。
+ * 给它一档偏高的不透明度（下限 42%）而不是全透 —— 终端里全是等宽小字与细线条，
+ * 壁纸的花纹会直接破坏字符轮廓。这一档与检查器面板体同量级，读作同一层。 */
+:root[data-wallpaper="on"] .terminal-stage {
+  background: color-mix(in oklab, var(--surface-content) max(42%, calc(var(--wallpaper-alpha, 72%) - 24%)), transparent);
 }
 /* min-height = 空态时也留出「两行正文」的高度: 2 行 × (1em × line-height 1.6) + 上/下 padding。
    用 em 而非写死 px,改 font-size 时不用重算。JS 的 resizePrompt() 只管往上长,
@@ -1709,15 +1746,20 @@ textarea::placeholder { color: var(--text-subtle); }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ── Approval ─────────────────────────────────────────── */
-/* 审批卡是覆盖在会话区上的浮层(absolute),会压住会话底部的内容。为了让人工介入不长期
- * 挡住 agent 输出区底部那段「做决定要用的正文」,卡片头部自带收起按钮:
- *   · 展开态 = 完整现场(问题 / 详情 / 回答框 / 选项按钮);
- *   · 收起态 = 只剩一条 30px 的头(标题 + 单行问题 + 展开按钮),正文完全露出来。
- * 收起仍保留「谁在等你」,不是把卡片藏掉 —— 藏掉就和 attention-bar 重复了。
- * 定位祖先仍是 .thread(会话槽位),所以 bottom 只需一个呼吸位 —— 不必知道输入卡多高。 */
-.approval-panel { position: absolute; z-index: var(--z-modal); width: calc(100% - var(--gutter-x) * 2); bottom: var(--space-md); left: 50%; transform: translateX(-50%) translateY(0); padding: var(--space-2xs) var(--space-md) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); animation: approval-in var(--dur-short) var(--ease-out) both; }
-@keyframes approval-in { from { opacity: 0; transform: translateX(-50%) translateY(8px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
+/* 人工介入卡贴在输入卡正上方，是一块**占位**内容，不是浮层：
+ * 它挂在 .composer-area 里（与计划卡同一个槽位），一出现 .thread 就少掉这块高度，
+ * agent 输出被整体往上顶 —— 最后一段正文始终完整露在卡片上方。
+ * 历史教训（别再改回 absolute 浮层）：浮层压住会话底部时，用户正好看不见「做决定要用的正文」，
+ * 只能先把卡片缩成一行才读得到。
+ * 透明度：与工具箱（.tools-menu）同一档 —— 默认 --surface-raised 实色，壁纸态 30% + 模糊。
+ * 以前它读不清不是因为透明度低，而是半透明卡面直接压在 agent 正文上；
+ * 现在卡面背后只有壁纸，透出的不再是文字。
+ * 头部仍保留收起按钮：详情很长时可以缩成一行，先读正文再展开回答。 */
+.approval-panel { flex: 0 0 auto; width: var(--composer-width); max-height: min(46vh, 440px); margin-bottom: var(--space-2xs); display: flex; flex-direction: column; pointer-events: auto; padding: var(--space-2xs) var(--space-md) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); animation: approval-in var(--dur-short) var(--ease-out) both; }
+@keyframes approval-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .approval-panel.hidden { display: none; }
+/* 空态（还没有会话）不会有审批：别让它占着输入卡上方。与 .plan-panel 同一口径。 */
+.workspace:has(> #empty-state:not(.hidden)) .approval-panel { display: none; }
 /* 头部一行永远可见:它是收起态的**全部**内容,也是展开态的标题栏。 */
 /* 整条头部都是开关（监听在 renderer.ts 的 .approval-head）：收起态这一行就是卡片的全部内容，
    而「展开回答」只是最右边一个胶囊 —— 只让它可点，用户得矄准才点得开。
@@ -1739,11 +1781,14 @@ textarea::placeholder { color: var(--text-subtle); }
 .approval-panel:not(.is-collapsed) .approval-collapse .icon { transform: rotate(180deg); }
 /* 收起态:正文(问题/详情/输入框/按钮)整块撤掉,只留头部那一条 —— 会话底部随之露出来。 */
 .approval-panel.is-collapsed { padding-bottom: var(--space-2xs); }
-.approval-panel.is-collapsed .approval-body { display: none; }
-.approval-body { display: flex; flex-direction: column; }
+.approval-panel.is-collapsed .approval-body,
+.approval-panel.is-collapsed .approval-actions { display: none; }
+/* 卡片自己有 max-height：正文超高时在卡内滚，不再把整块会话区挤没。
+   按钮行留在 .approval-body 之外并且 flex:0 0 auto —— 问题很长时按钮永远贴在卡底可见。 */
+.approval-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .approval-panel p { margin: var(--space-2xs) 0 0; color: var(--color-ink-soft); font-size: var(--text-sm); line-height: 1.55; }
 .approval-panel pre { margin: var(--space-xs) 0 var(--space-sm); max-height: 100px; overflow: auto; color: var(--color-neutral); white-space: pre-wrap; word-break: break-word; font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.5; background: var(--surface-sunken); padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); }
-.approval-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.approval-actions { flex: 0 0 auto; margin-top: var(--space-xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 .approval-actions button { display: inline-flex; align-items: center; gap: 5px; padding: var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-muted); font-size: var(--text-xs); transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
 .approval-actions button .icon { width: 13px; height: 13px; }
 .approval-actions button:hover { background: var(--color-paper-3); color: var(--color-ink); border-color: var(--color-rule); }
@@ -1847,6 +1892,10 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 /* xterm 的容器默认按 100% 宽高填充；显式给足，避免 fit 在首帧拿到 0。 */
 .terminal-stage .xterm { height: 100%; }
 .terminal-stage .xterm-viewport { background: transparent !important; }
+/* xterm 铺开时自己会在 .xterm 上画一块背景（xterm.css 里写的是 #000），
+ * 只把 viewport 置透明不够 —— canvas 之外那圈仍是黑的。 */
+.terminal-stage .xterm,
+.terminal-stage .xterm-screen { background: transparent !important; }
 .terminal-status { flex: 0 0 auto; padding: 3px var(--space-xs); overflow: hidden; border-top: var(--rule-soft); color: var(--color-subtle); font-size: var(--text-2xs); text-overflow: ellipsis; white-space: nowrap; }
 .inspector-content::-webkit-scrollbar { width: 6px; }
 .inspector-content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
@@ -1870,7 +1919,10 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .tree-file { min-height: 24px; justify-content: flex-start; padding-right: var(--space-xs); border-radius: var(--radius-sm); font-size: var(--text-xs); }
 .tree-file::before { content: ''; flex: 0 0 0; align-self: center; width: 5px; height: 5px; margin-right: 7px; margin-left: 2px; border-radius: 1.5px; background: var(--color-subtle); opacity: 0.6; }
 .file-actions { display: flex; gap: var(--space-2xs); margin-bottom: var(--space-2xs); }
-.file-actions button { padding: var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-2xs); font-family: var(--font-outlier); transition: background var(--dur-micro) var(--ease-out); }
+/* inline-flex + gap：部分按钮带图标（定位 / 全屏阅读），图标在按钮内部，文字与图标要居中对齐；
+   没有图标的按钮（返回 / Git Diff）布局不受影响。图标从默认 16px 收到 12px —— 这一排是 text-2xs 的小按钮。 */
+.file-actions button { display: inline-flex; align-items: center; gap: 4px; padding: var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-2xs); font-family: var(--font-outlier); transition: background var(--dur-micro) var(--ease-out); }
+.file-actions button .icon { width: 12px; height: 12px; }
 .file-actions button:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .file-preview { max-height: calc(100vh - 150px); color: var(--color-ink-soft); }
 .diff-preview { color: var(--color-ink-soft); }
@@ -2254,6 +2306,23 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .message-body.md-rendered .md-code-expand:hover, .message-body.md-rendered .md-code-collapse:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .message-body.md-rendered .md-code-expand.hidden, .message-body.md-rendered .md-code-collapse.hidden { display: none; }
 
+/* ── mermaid 图（mermaid.ts）────────────────────────────────
+ * 容器沿用 .md-code 的卡面（边框 / 圆角 / 头部 copy 按钮），只把正文换掉：
+ * 源码 <pre> 始终在 DOM 里兜底，画成功后由下面的规则收起。
+ * 三态由 data-mermaid-state 表达：pending（还没画，显示源码）/
+ * rendering（画图中，源码留着当占位）/ rendered（显示图）/ failed（源码 + 错误行）。 */
+.message-body.md-rendered .md-mermaid[data-mermaid-state="rendered"] > .md-mermaid-source { display: none; }
+.message-body.md-rendered .md-mermaid-svg { padding: var(--space-sm) var(--space-md); overflow-x: auto; }
+/* mermaid 输出的是 <svg height="..." style="max-width:...">，宽度交给容器，
+ * 高度按比例走 —— 否则宽图会被压成一条或溢出卡片。 */
+.message-body.md-rendered .md-mermaid-svg svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+.message-body.md-rendered .md-mermaid-svg::-webkit-scrollbar { height: 6px; }
+.message-body.md-rendered .md-mermaid-svg::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+/* 错误行：语法错时源码下面直接跟一句为什么，而不是让用户对着一块没画出来的图猜。 */
+.message-body.md-rendered .md-mermaid-error { padding: 4px var(--space-md) var(--space-xs); border-top: var(--rule-soft); color: var(--color-fail); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.5; white-space: pre-wrap; }
+/* 画图中：源码先压暗一点，读得出「这是过渡态」而不是最终样子。 */
+.message-body.md-rendered .md-mermaid[data-mermaid-state="rendering"] > .md-mermaid-source { opacity: 0.55; }
+
 /* Code highlight tokens —— 跟主品牌色一致,亮色用 ink-soft 文字,深色提亮 */
 .message-body.md-rendered .hl-k { color: var(--color-accent-ink); font-weight: 500; }
 .message-body.md-rendered .hl-s { color: oklch(50% 0.12 30); }
@@ -2454,6 +2523,73 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 
 /* z-index 用 --z-page(300)：必须压过 .composer-area 的 --z-sticky(200)，否则输入框浮在页面上；
    又要低于 --z-modal(400)，让 MCP 表单 / 市场弹窗能正常盖在扩展页上。 */
+/* ── 文档全屏阅读（doc-view.ts）──────────────────────────────
+ * 定位照抄 .image-viewer：fixed + `inset: 37px 0 0`。
+ *
+ * 为什么不写成 absolute inset:0 跟着 .workspace 走：那样只能盖住内容区，侧栏还露着，
+ * 就不叫全屏了。改成 fixed 之后它连侧栏一起盖住。
+ *
+ * 为什么从 37px 开始而不是 0：37px 是标题栏高度，那一条里有窗口的拖拽区与最小化 /
+ * 最大化 / 关闭按钮，压上去它们就点不到了。这跟 .image-viewer 用的是同一个偏移。
+ *
+ * z-index 取 z-modal（400）：必须高于 .inspector（z-page 300），否则右侧面板会浮在上面。 */
+.doc-view { position: fixed; z-index: var(--z-modal); inset: 37px 0 0; display: flex; flex-direction: column; background: var(--surface-content); animation: fade-in var(--dur-short) var(--ease-out) both; }
+.doc-view.hidden { display: none; }
+
+.doc-view-head { height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-xs); padding: 0 var(--space-md); border-bottom: var(--rule-soft); }
+/* 文件标记与标题同一行：标记是「这是份文档」的锚点，不是装饰。 */
+.doc-view-mark { flex: 0 0 auto; display: grid; place-items: center; color: var(--color-subtle); }
+.doc-view-mark .icon { width: 15px; height: 15px; }
+/* 标题可能是一条很长的工作区相对路径 —— 单行省略，完整值在 title 属性里。 */
+.doc-view-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-strong); font-family: var(--font-outlier); font-size: var(--text-sm); font-weight: 500; }
+.doc-view-actions { flex: 0 0 auto; display: flex; gap: 2px; }
+.doc-view-action { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-subtle); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.doc-view-action:hover { background: var(--surface-hover); color: var(--text-strong); }
+.doc-view-action .icon { width: 15px; height: 15px; }
+
+/* 主体 = 大纲 + 正文。滚动条只挂在正文那一栏：大纲是固定的目录，
+   跟着正文一起滚会让「我在第几章」这个信息消失。 */
+.doc-view-body { flex: 1; min-height: 0; display: flex; }
+.doc-view.is-outline-hidden .doc-view-outline { display: none; }
+
+/* 大纲：240px 固定宽 + 自己一条竖向滚动。层级只影响缩进，不影响跳转。 */
+.doc-view-outline { flex: 0 0 240px; min-width: 0; display: flex; flex-direction: column; border-right: var(--rule-soft); }
+.doc-view-outline-head { flex: 0 0 auto; padding: var(--space-sm) var(--space-sm) var(--space-2xs); color: var(--color-subtle); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0.02em; }
+.doc-view-outline-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-2xs) var(--space-lg); display: flex; flex-direction: column; gap: 1px; }
+/* `flex: 0 0 auto` 不能省：list 是纵向 flex 容器且 overflow-y:auto，条目一多就
+ * 会被纵向压缩（实测 45 条时每项 25.4px → 15.55px），文字互相压在一起、整栏糊成一片。
+ * 目录条目的高度由自身行高决定，永远不该跟着可用空间缩。 */
+.doc-outline-item { flex: 0 0 auto; width: 100%; padding: 4px var(--space-2xs); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-xs); line-height: 1.45; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.doc-outline-item:hover { background: var(--surface-hover); color: var(--text-strong); }
+/* 当前小节：与侧栏选中条同一套语义（accent 色 + 更实的字），左侧一条短竖线做定位锚。 */
+.doc-outline-item.is-current { color: var(--color-accent-ink); background: var(--color-accent-soft); box-shadow: inset 2px 0 0 var(--color-accent); font-weight: 500; }
+/* 缩进按层级阶梯：h1 顶格、h2 +10px……到 h6 为止（再深就读不出层级了）。 */
+.doc-outline-item[data-level="2"] { padding-left: calc(var(--space-2xs) + 10px); }
+.doc-outline-item[data-level="3"] { padding-left: calc(var(--space-2xs) + 20px); }
+.doc-outline-item[data-level="4"] { padding-left: calc(var(--space-2xs) + 30px); }
+.doc-outline-item[data-level="5"] { padding-left: calc(var(--space-2xs) + 38px); }
+.doc-outline-item[data-level="6"] { padding-left: calc(var(--space-2xs) + 44px); }
+.doc-outline-empty { margin: 0; padding: var(--space-2xs) var(--space-2xs); color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.5; }
+
+/* 正文栏：这一栏才是滚动容器。左右留白给到 48px，让行宽落在约 90 字符以内。 */
+.doc-view-main { flex: 1; min-width: 0; overflow-y: auto; padding: var(--space-xl) var(--space-xl) calc(var(--space-xl) * 2); scroll-behavior: smooth; }
+.doc-view-doc { max-width: 780px; margin: 0 auto; }
+/* 大纲跳转的落点：标题不能被容器上沿切掉一截（JS 只负责 scrollIntoView）。 */
+.doc-view-doc :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: var(--space-md); }
+/* 阅读视图里的正文比会话流松一档：会话要在一屏里塞更多信息，文档是长时间读的。 */
+.doc-view-doc p { line-height: 1.75; }
+.doc-view-doc .md-code-body { max-height: none; }
+.doc-view-main::-webkit-scrollbar { width: 10px; }
+.doc-view-main::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+.doc-view-outline-list::-webkit-scrollbar { width: 6px; }
+.doc-view-outline-list::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+
+/* 窄窗：大纲挤掉正文就不值得了 —— 直接收起，用户仍可用头部按钮临时打开。 */
+@media (max-width: 60rem) {
+  .doc-view-outline { display: none; }
+  .doc-view-main { padding: var(--space-lg) var(--space-lg) calc(var(--space-lg) * 2); }
+}
+
 .extensions-view { position: absolute; z-index: var(--z-page); inset: 0; display: flex; flex-direction: column; background: var(--surface-content); animation: fade-in var(--dur-short) var(--ease-out) both; }
 .extensions-view.hidden { display: none; }
 

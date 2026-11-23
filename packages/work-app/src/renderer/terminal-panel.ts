@@ -80,7 +80,15 @@ function themeFromCss(): ITheme {
     return value || fallback;
   };
   return {
-    background: pick('--surface-content', '#1b1c1f'),
+    // 底色交给 CSS（.terminal-stage），这里永远画透明。
+    //
+    // 两个理由：
+    //  1. 这是唯一能让终端跟着壁纸透的做法 —— xterm 把底色刷在自己的 canvas 上，
+    //     CSS 的 background 根本盖不过它，只有 allowTransparency + 透明底色才看得见后面；
+    //  2. xterm 的颜色解析器不认 oklch()，而 --surface-content 在 tokens.css 里就是 oklch 值。
+    //     以前把变量原文塞给它是靠猜的；改成固定透明后，真实底色由 .terminal-stage
+    //     的 CSS 决定，主题/壁纸/令牌三者只有一条事实源。
+    background: 'rgba(0, 0, 0, 0)',
     foreground: pick('--text-default', '#e8e8e8'),
     cursor: pick('--color-accent', '#8ab4a0'),
     selectionBackground: pick('--surface-hover', '#3a3d42'),
@@ -242,6 +250,9 @@ export function initTerminalPanel(container: HTMLElement, terminalApi: TerminalP
   }
   term = new globals.Terminal({
     allowProposedApi: true,
+    // 必须在 open() 之前定：允许非不透明底色，壁纸才能从终端后面透出来。
+    // xterm 自己也标注了它会牺牲一点性能（每帧按 alpha 混），终端面板不属于高频重绘场景。
+    allowTransparency: true,
     convertEol: true,
     cursorBlink: true,
     fontFamily: '"JetBrains Mono", "Cascadia Mono", Consolas, "Microsoft YaHei Mono", monospace',
