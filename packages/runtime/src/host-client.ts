@@ -205,7 +205,7 @@ export class AgentHostClient {
 
   start(spec: HostLaunchSpec, options: HostStartOptions): Promise<void> {
     const generation = ++this.generation;
-    this.interruptCurrentChild();
+    if (this.child) this.requestStop(this.child);
     return this.enqueue(() => this.startChild(generation, spec, options));
   }
 
@@ -254,6 +254,9 @@ export class AgentHostClient {
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => this.emit(this.diagnosticListeners, chunk));
+    child.stdin.on('error', (cause) => {
+      if (!this.expectedChildren.has(child)) this.emit(this.diagnosticListeners, cause.message);
+    });
     child.once('error', (cause) => {
       const error = cause instanceof Error ? cause : new Error(String(cause));
       failReady(error);
@@ -314,7 +317,7 @@ export class AgentHostClient {
 
   stop(): Promise<void> {
     this.generation += 1;
-    this.interruptCurrentChild();
+    if (this.child) this.requestStop(this.child);
     return this.enqueue(() => this.stopCurrentChild());
   }
 
@@ -324,15 +327,19 @@ export class AgentHostClient {
     return result;
   }
 
-  private interruptCurrentChild(): void {
-    const child = this.child;
-    if (!child || child.exitCode !== null || child.pid === undefined) return;
+  private requestStop(child: ChildProcessWithoutNullStreams): void {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined || this.expectedChildren.has(child)) return;
     this.expectedChildren.add(child);
-    try {
-      child.kill();
-    } catch (cause) {
-      this.emit(this.diagnosticListeners, cause instanceof Error ? cause.message : String(cause));
-    }
+    // EOF 让 host 先结算会话；Windows 的 kill 无法执行进程内清理。
+    child.stdin.end();
+    const deadline = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch (cause) {
+        this.emit(this.diagnosticListeners, cause instanceof Error ? cause.message : String(cause));
+      }
+    }, 3_000);
+    child.once('close', () => clearTimeout(deadline));
   }
 
   private async stopCurrentChild(): Promise<void> {
@@ -341,11 +348,9 @@ export class AgentHostClient {
   }
 
   private async stopChild(child: ChildProcessWithoutNullStreams): Promise<void> {
-    this.expectedChildren.add(child);
-    if (child.exitCode === null && child.pid !== undefined) {
-      let finish!: () => void;
-      const exited = new Promise<void>((resolve) => {
-        finish = (): void => {
+    if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      await new Promise<void>((resolve) => {
+        const finish = (): void => {
           child.off('exit', finish);
           child.off('close', finish);
           child.off('error', finish);
@@ -354,14 +359,8 @@ export class AgentHostClient {
         child.once('exit', finish);
         child.once('close', finish);
         child.once('error', finish);
+        this.requestStop(child);
       });
-      if (!child.killed && !child.kill()) {
-        child.off('exit', finish);
-        child.off('close', finish);
-        child.off('error', finish);
-        throw new Error(`Unable to stop MoCode Agent Host process ${child.pid}.`);
-      }
-      await exited;
     }
     if (this.child === child) {
       this.child = null;

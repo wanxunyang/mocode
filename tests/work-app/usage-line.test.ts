@@ -74,6 +74,7 @@ test('用量面板首屏查近一年并把按天图画成可横向滚动的折�
     currentTaskId: () => undefined,
     currentSessionId: () => undefined,
     reloadTask: () => {},
+    openAnchorPath: () => {},
     send: async (command) => {
       const typed = command as unknown as SentCommand;
       sent.push(typed);

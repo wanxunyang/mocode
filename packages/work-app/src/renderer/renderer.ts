@@ -5412,6 +5412,7 @@ initPanels({
   currentSessionId: () => selectedTask()?.sessionId,
   // 会话恢复 / 回滚之后历史变了：按磁盘重新回放这个任务，界面不能停在旧对话上。
   reloadTask: (taskId) => void openTask(taskId),
+  openAnchorPath: openFilePath,
   send: (command) => window.mocodeWork.panel(command),
 });
 // 记忆仍必须有任务：它的命令打到「当前选中任务」的 host 上，没有任务就是空列表，

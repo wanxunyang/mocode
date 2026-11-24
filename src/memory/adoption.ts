@@ -307,16 +307,16 @@ function bucketEvents(): AdoptionEvent[] {
  * (session, memoryId, channel, reason) 去重决定,不会无限增长。
  */
 export function flushAdoptionSuppressions(): void {
-  if (suppressionBuckets.size === 0) return;
   if (memoryWriteBlockReason()) return;
   const rows = bucketEvents();
-  if (rows.length === 0) return;
   const p = ledgerPath();
   try {
-    mkdirSync(path.dirname(p), { recursive: true });
-    appendFileSync(p, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
-    // 只清当前账本的桶:其它工作区的未落盘次数要在它自己的目录里落盘。
-    for (const [key, bucket] of suppressionBuckets) if (bucket.ledger === p) suppressionBuckets.delete(key);
+    if (rows.length > 0) {
+      mkdirSync(path.dirname(p), { recursive: true });
+      appendFileSync(p, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      // 只清当前账本的桶:其它工作区的未落盘次数要在它自己的目录里落盘。
+      for (const [key, bucket] of suppressionBuckets) if (bucket.ledger === p) suppressionBuckets.delete(key);
+    }
     // 见 AUTO_COMPACT_BYTES:聚合行本身也可能被重复追加,不能让账本无界增长。
     if (ledgerBytes(p) > AUTO_COMPACT_BYTES) pruneAdoptionLedger();
   } catch {
@@ -546,6 +546,7 @@ function compactSuppressions(events: readonly AdoptionEvent[]): AdoptionEvent[] 
  * 升级后第一次 `/memory health` 或退出就会把历史账本从几十 MB 降到 KB 级,不需要手工清理。
  */
 export function pruneAdoptionLedger(now = Date.now()): void {
+  if (memoryWriteBlockReason()) return;
   const all = readLedger();
   if (all.length === 0) return;
   const cutoff = now - RETAIN_DAYS * 24 * 60 * 60 * 1000;

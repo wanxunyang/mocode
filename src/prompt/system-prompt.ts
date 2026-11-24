@@ -45,7 +45,7 @@ export function buildSystemMessage(options: SystemPromptOptions = {}): string {
     (options.planMode ? getPlanModeSuffix() : '') +
     buildMemoryIndexSection(memoryOn) +
     // R6.3:情节走独立小节（不进 Memory Index / 不进 About you，理由见 memory/episodic.ts）。
-    buildEpisodeSection(memoryOn) +
+    buildEpisodeSection(memoryOn, options.sessionId) +
     buildProjectGraphHint(memoryOn)
   );
 }

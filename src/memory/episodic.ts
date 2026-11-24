@@ -235,6 +235,11 @@ export function recordSessionEpisode(input: EpisodeInput, opts: { memoryEnabled?
 
   // 已存在(同一会话再次 finalize):刷新内容而非报错。会话在 /resume 之后可能又聊了几轮,
   // 旧情节里的「请求数」已经不准,不刷新就等于把过期数据当"最近发生了什么"喂给下一会话。
+  const previous = loadAll().find((entry) => entry.id === r.exists);
+  if (previous?.type !== 'episode' || previous.scope !== 'project') return { ok: false, reason: 'duplicate' };
+  if (previous.summary === draft.summary && previous.body === draft.body) {
+    return { ok: true, id: r.exists, updated: false };
+  }
   const up = updateEntry(r.exists, {
     summary: draft.summary,
     body: draft.body,
@@ -256,9 +261,10 @@ function stampOf(iso: string): string {
 }
 
 /** 活跃情节,按创建时间降序(最新在前)。 */
-export function listEpisodes(limit = EPISODE_INJECT_LIMIT): MemoryEntry[] {
+export function listEpisodes(limit = EPISODE_INJECT_LIMIT, excludeSessionId?: string): MemoryEntry[] {
   return loadAll()
     .filter((e) => e.type === 'episode' && e.status === 'active')
+    .filter((e) => !excludeSessionId || e.source?.session !== excludeSessionId)
     .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
     .slice(0, Math.max(1, limit));
 }
@@ -272,10 +278,10 @@ export function listEpisodes(limit = EPISODE_INJECT_LIMIT): MemoryEntry[] {
  *    这句话不断被"你昨天改了 3 个文件"污染。
  * 与 `session_search` 的分工(R6.4):这里只有摘要索引,正文(完整转录)去 `session_search`。
  */
-export function buildEpisodeSection(memoryEnabled: boolean = true): string {
+export function buildEpisodeSection(memoryEnabled: boolean = true, excludeSessionId?: string): string {
   if (!memoryEnabled) return '';
   if (!isEpisodicEnabled()) return '';
-  const episodes = listEpisodes(EPISODE_INJECT_LIMIT);
+  const episodes = listEpisodes(EPISODE_INJECT_LIMIT, excludeSessionId);
   if (episodes.length === 0) return '';
 
   const lines: string[] = [];

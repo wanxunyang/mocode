@@ -67,18 +67,9 @@ body { font-size: var(--text-md); overflow: hidden; }
 :root[data-wallpaper="on"] .workspace {
   background: color-mix(in oklab, var(--surface-content) var(--wallpaper-alpha, 72%), transparent);
 }
-/* 壁纸态：把侧栏右沿、页眉下沿那两条 1px 线换成「上面／左面压在主区上」的投影。
- *
- * 为什么保留 border 只把颜色置透明：border 参与盒模型，删掉会让主区平白多出 1px，
- * 侧栏折叠再展开时内容会跟着抖一下；置透明则几何不变。
- *
- * 投影用 inset 而不是伪元素：box-shadow inset 画在自身背景之上、子元素之下，
- * 不需要额外的 DOM/层，也不会盖住会话正文（这里 offset 与 blur 同值、spread 取负，
- * 效果就是贴着边缘 10px 内渐隐的一条暗带）。方向按「光从左上来」统一：
- * 侧栏往右投影、页眉往下投影，于是主区读作凹在框架里，而不是被两条线切成三块。 */
-:root[data-wallpaper="on"] .sidebar { border-right-color: transparent; }
+/* 壁纸态将主区上沿和左沿的描边换成随圆角弯曲的内阴影，透明描边维持原有尺寸。 */
 :root[data-wallpaper="on"] .workspace {
-  border-top-color: transparent;
+  border-color: transparent;
   box-shadow: inset 10px 0 10px -10px oklch(0% 0 0 / 0.22), inset 0 10px 10px -10px oklch(0% 0 0 / 0.22);
 }
 /* 侧栏与页眉比输出区**再实一点**：这三块原本共用一个 --wallpaper-alpha，
@@ -94,7 +85,7 @@ body { font-size: var(--text-md); overflow: hidden; }
   --wallpaper-alpha-frame: min(100%, calc(var(--wallpaper-alpha, 72%) + 12%));
 }
 :root[data-wallpaper="on"] .sidebar {
-  background: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha-frame), transparent);
+  background-color: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha-frame), transparent);
 }
 :root[data-wallpaper="on"] .titlebar {
   background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha-frame), transparent);
@@ -206,7 +197,20 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* ── Sidebar ─────────────────────────────────────────── */
 /* 侧栏 = 框架面(--surface-app),主区 = 纸面(--surface-content)。
    两者必须能一眼分开:这是"有设计的 app"和"一堆白块"的分界线。 */
-.sidebar { width: var(--sidebar-width, 260px); flex: 0 0 var(--sidebar-width, 260px); display: flex; flex-direction: column; background: var(--surface-app); border-right: var(--rule-hair); padding: var(--space-xs) var(--space-xs) var(--space-xs); gap: var(--space-2xs); color: var(--text-default); position: relative; }
+.sidebar { width: var(--sidebar-width, 260px); flex: 0 0 var(--sidebar-width, 260px); display: flex; flex-direction: column; background: var(--surface-app); background-clip: padding-box; border-right: 1px solid transparent; padding: var(--space-xs) var(--space-xs) var(--space-xs); gap: var(--space-2xs); color: var(--text-default); position: relative; }
+/* 从侧栏延伸出与主区左侧圆角吻合的框架底色，壁纸态下也保持同一透明度。 */
+.sidebar::before, .sidebar::after {
+  content: "";
+  position: absolute;
+  left: 100%;
+  width: var(--radius-md);
+  height: var(--radius-md);
+  background-color: inherit;
+  mask-image: radial-gradient(circle at var(--corner-center), transparent calc(var(--radius-md) - 0.5px), #000 calc(var(--radius-md) + 0.5px));
+  pointer-events: none;
+}
+.sidebar::before { top: 0; --corner-center: bottom right; }
+.sidebar::after { bottom: 0; --corner-center: top right; }
 /* 侧栏右沿的拖拽手柄:跨在 sidebar 边界,鼠标变 ew-resize。
    手柄本身**不可见**：hover / 拖动时都不再冒出一条高亮竖条(以前 hover 变亮、active 变粗,
    看着像边界在闪)；唯一的反馈就是光标变成 ew-resize。 */
@@ -238,7 +242,10 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .nav-item.active .icon { color: var(--color-accent); }
 .sidebar-section { padding: 0 0 var(--space-md); }
 .tasks-section { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; }
-.task-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; align-content: start; gap: var(--space-2xs); padding: var(--space-2xs) 0 var(--space-md); min-height: 42px; }
+/* 滚动条向分界线挪 4px，等量的右内边距维持任务行宽度。 */
+.task-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; align-content: start; gap: var(--space-2xs); margin-right: calc(-1 * var(--space-2xs)); padding: var(--space-2xs) var(--space-2xs) var(--space-md) 0; min-height: 42px; }
+/* 滑块贴向轨道右侧，轨道与侧栏调宽手柄之间保留间距。 */
+.task-list::-webkit-scrollbar-thumb:vertical { border-left-width: 6px; border-right-width: 0; border-radius: 8px 2px 2px 8px / 5px; background-clip: content-box; }
 .empty-tasks { margin: var(--space-2xs) 10px; color: var(--text-subtle); font-size: var(--text-xs); }
 /* 侧栏两大分组：任务（普通任务平铺）/ 空间（项目文件夹 + 组内任务） */
 .sidebar-group { display: flex; flex-direction: column; }
@@ -466,9 +473,14 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *   共用它,与会话态那条"尽可能宽"的输入卡解耦 —— 空态只有输入框,铺满整宽太散。
  *   想让空态更瘦/更宽只改这一处:660px(固定) / min(660px, 100%)(宽窗固定、窄窗跟着收) 都行。
  *   ⚠ min() 取的是两者中**较小**的那个:若百分比项一直小于像素项,像素值永远不会生效 */
-/* border-top 是顶栏那条分隔线的**唯一**来源(见 .titlebar 的注释):它只横跨主区,
- * 于是侧栏顶上没有线、agent 输出区顶上仍有线;侧栏折叠后主区撑满整宽,线自然变成通长。 */
-.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; background: var(--surface-content); border-top: var(--rule-hair); overflow: hidden; display: flex; flex-direction: column; }
+/* 主区统一绘制上沿和左沿，侧栏右缘保留的 1px 让出描边位置。 */
+.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; background: var(--surface-content); border: var(--rule-hair); border-width: 1px 0 0; overflow: hidden; display: flex; flex-direction: column; }
+.app-body:not(.sidebar-collapsed) .workspace {
+  margin-left: -1px;
+  border-left-width: 1px;
+  border-top-left-radius: var(--radius-md);
+  border-bottom-left-radius: var(--radius-md);
+}
 /* 右上角视图操作:做成实底小按钮(面 + 细边 + 微阴影)。
    以前是"裸图标 hover 才出一块灰",在纸面上像没画完的草稿。 */
 .workspace-actions { position: absolute; z-index: var(--z-raised); top: var(--space-md); right: var(--space-md); display: flex; gap: var(--space-2xs); }

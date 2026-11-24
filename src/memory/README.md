@@ -15,6 +15,7 @@
 |---|---|
 | `store.ts` | JSONL 条目库:CRUD、BM25 检索、衰减 GC、启动索引段;条目含 `trigger`/`action` 条件-动作字段(R1.5)、`derivedFrom` 派生来源(R14)与 `anchors` 代码锚点(R2);`stale`/`anchorStale` 都不落盘,分别由 `loadStalenessMap()`(按源条目当前状态)与 `loadAnchorStaleMap()`(读文件重算 hash)现算 |
 | `anchor.ts` | 代码锚点通道(R2):`{path, symbol?, contentHash, normHash?}` 的构建与判定。写入时用 `changeset/hash.ts` 的 `contentHash` 现算(与 `read_file` 的 artifact hash 同口径);判定分 fresh/stale/missing/unknown,`normHash` 兜住「只改了缩进与注释」;`extractSymbolFragment` 用大括号配平 + 同缩进声明 + 分号截断圈出符号片段 |
+| `anchor-review.ts` | Work App 健康页的锚点复核。列出活跃条目的变更和缺失锚点。写入前核对用户看到的条目、锚点和文件版本，只更新选中的锚点并写审计。 |
 | `graph.ts` | 时序属性图:实体/边、双时间轴失效、边级 `prov/confidence/evidence`、身份归一 |
 | `persona.ts` | 全局画像:β 后验、L2 内化判定、`## About you` 渲染、启动归一 |
 | `relation-vocab.ts` | 软关系词表(项目轨/画像轨)+ 画像单值关系约束 |

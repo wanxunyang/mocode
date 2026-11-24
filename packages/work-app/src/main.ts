@@ -1541,7 +1541,7 @@ class LocalAgent {
     return this.client.isRunning;
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     this.stopped = true;
     this.currentProject = null;
     this.starting = null;
@@ -1549,7 +1549,7 @@ class LocalAgent {
       if (pending.agent === this) pendingCommitMessages.delete(id);
     }
     failPendingForks(this, tMain('main.fork.hostGone'));
-    void this.client.stop();
+    return this.client.stop();
   }
 
   /** 实例是否已被 stop() 报废(ensureAgent 据此丢弃旧实例,绝不复用)。 */
@@ -1787,6 +1787,11 @@ function createWindow(): void {
   // 免得 agent 打开一个页面就顺带获得系统级能力。各个分区在 BrowserHost 建视图时还会装一次。
   denyPanelPermissions(state.selectedProjectId);
   installContextMenu(windowRef);
+  // Chromium 提交导航时会恢复已保存的页面缩放。主界面按 100% 布局，才能与原生控件的坐标对齐。
+  const contents = windowRef.webContents;
+  contents.on('did-navigate', () => {
+    if (contents.getZoomFactor() !== 1) contents.setZoomFactor(1);
+  });
   void windowRef.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // 窗口关掉立刻清掉引用,免得 agent 后续 stdout 还往里塞 → "Object has been destroyed"。
   windowRef.on('closed', () => { if (windowRef) windowRef = null; });
@@ -3311,7 +3316,19 @@ app.whenReady().then(async () => {
   }).catch(() => { /* 清理失败不影响任何功能 */ });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
+let hostsStoppedForQuit = false;
+let stoppingHostsForQuit = false;
+app.on('before-quit', (event) => {
+  if (hostsStoppedForQuit || agents.size === 0) return;
+  event.preventDefault();
+  if (stoppingHostsForQuit) return;
+  stoppingHostsForQuit = true;
+  void Promise.allSettled([...agents.values()].map((agent) => agent.stop())).then(() => {
+    hostsStoppedForQuit = true;
+    app.quit();
+  });
+});
 app.on('window-all-closed', () => {
-  for (const agent of agents.values()) agent.stop();
   if (process.platform !== 'darwin') app.quit();
+  else for (const agent of agents.values()) void agent.stop();
 });

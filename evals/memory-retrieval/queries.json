@@ -75,6 +75,18 @@
     { "id": "neg-3", "kind": "negative", "query": "kubernetes pod 一直重启怎么排查", "expect": [] },
     { "id": "neg-4", "kind": "negative", "query": "Photoshop 图层蒙版怎么用", "expect": [] },
     { "id": "neg-5", "kind": "negative", "query": "lighthouse 性能评分怎么提高", "expect": [] },
-    { "id": "neg-6", "kind": "negative", "query": "如何给猫剪指甲", "expect": [] }
+    { "id": "neg-6", "kind": "negative", "query": "如何给猫剪指甲", "expect": [] },
+    { "id": "neg-7", "kind": "negative", "query": "Node.js 的 DNS 缓存怎样设置 TTL", "expect": [] },
+    { "id": "neg-8", "kind": "negative", "query": "Redis Stream 的 pending 消息如何转交给新消费者", "expect": [] },
+    { "id": "neg-9", "kind": "negative", "query": "怎么在 Excel 里把两列日期合并成周报", "expect": [] },
+    { "id": "neg-10", "kind": "negative", "query": "Playwright 怎样模拟慢网速来测页面加载时间", "expect": [] },
+    { "id": "neg-11", "kind": "negative", "query": "Python 批量压缩 PNG 图片时怎么保留透明背景", "expect": [] },
+    { "id": "neg-12", "kind": "negative", "query": "Postgres 查询慢，怎么用 EXPLAIN 判断索引有没有用上", "expect": [] },
+    { "id": "neg-13", "kind": "negative", "query": "给 GitHub Actions 配 npm 缓存以后为什么仍然每次下载", "expect": [] },
+    { "id": "neg-14", "kind": "negative", "query": "Windows 下用 PowerShell 设置计划任务每天导出报表", "expect": [] },
+    { "id": "neg-15", "kind": "negative", "query": "nginx 反代 WebSocket 时握手返回 400 怎么查", "expect": [] },
+    { "id": "neg-16", "kind": "negative", "query": "Vite 开发服务器怎么配置 HTTPS 自签证书", "expect": [] },
+    { "id": "neg-17", "kind": "negative", "query": "OpenAI 的语音转写如何指定输出字幕时间轴", "expect": [] },
+    { "id": "neg-18", "kind": "negative", "query": "VS Code 怎么让不同文件夹分别使用不同的格式化规则", "expect": [] }
   ]
 }

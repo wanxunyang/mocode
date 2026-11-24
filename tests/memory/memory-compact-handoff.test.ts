@@ -271,7 +271,7 @@ function runtimeFor(transport: ChatTransport, window = 100): CompactionRuntime {
 }
 
 test(
-  'compact: 走默认摘要器时把候选段切走并入库,摘要里不留候选',
+  'compact: 桌面主会话走默认摘要器时把候选段切走并入库',
   isolated(async () => {
     process.env.MEMORY_ENABLED = 'true';
     const history = compactableHistory();
@@ -280,7 +280,7 @@ test(
       window: 100,
       threshold: 0.0,
       tools: [],
-      contextState: contextState, // 主 agent 状态 = 入队前提
+      contextState: createContextState({ archiveHistory: true }),
       runtime: runtimeFor(transport),
     });
     assert.equal(result.reason, 'summarize');

@@ -356,14 +356,15 @@ export function flushRecallStats(): number {
   // 写入被拦时不落盘也**不清**脏集:清掉就丢了召回计数(R0.2 的统计口径),而刷新
   // 计数不是用户可见的内容写入,恢复后仍应补上。返回 0 让调用方知道没写。
   if (memoryWriteBlockReason()) return 0;
-  const entries = applyPendingRecall(loadAllRaw());
+  const entries = loadAllRaw();
   const touched = new Set<MemoryScope>();
   for (const p of pendingRecall.values()) touched.add(p.scope);
-  // 送达时刻不带 scope(热路径上不做文件读),这里从已加载条目反查。
-  for (const id of pendingDelivery.keys()) {
-    const e = entries.find((x) => x.id === id);
-    if (e) touched.add(e.scope);
+  for (const entry of entries) {
+    const at = pendingDelivery.get(entry.id);
+    if (at && (!entry.lastDeliveredAt || at > entry.lastDeliveredAt)) touched.add(entry.scope);
   }
+  const n = pendingRecall.size + pendingDelivery.size;
+  applyPendingRecall(entries);
   for (const scope of touched) {
     const p = pathForScope(scope);
     ensureDir(p);
@@ -371,8 +372,8 @@ export function flushRecallStats(): number {
       p,
       entries.filter((e) => e.scope === scope),
     );
+    clearPendingScope(scope);
   }
-  const n = pendingRecall.size + pendingDelivery.size;
   pendingRecall.clear();
   pendingDelivery.clear();
   return n;
@@ -389,10 +390,7 @@ function clearPendingScope(scope: MemoryScope): void {
   for (const [id, p] of pendingRecall) {
     if (p.scope === scope) pendingRecall.delete(id);
   }
-  // 送达脏集没有 scope 字段,反查成本高且调用方刚写完整个 scope 的文件——
-  // 这里保守地整体清空:漏清会让下次读把旧时刻再应用一遍(幂等,取较晚者),
-  // 而清空只可能丢掉「另一个 scope 尚未落盘的一次时刻」,下一次投递会补上。
-  pendingDelivery.clear();
+  // 送达时间按 id 暂存，等完整 flush 再清。重读时取最大值，单一 scope 的写入不会丢掉另一侧。
 }
 
 /** 待落盘增量条数(超过阈值时 searchEntries 自动 flush,给非 REPL 入口兜底)。 */
@@ -681,7 +679,11 @@ export function saveEntry(input: SaveInput): SaveResult {
   // 两边口径必须一致,否则长正文条目每次都算作"新内容"。
   const body = truncateBody(input.body);
   const dedupKey = computeDedupKey(input.summary, body);
-  const dup = all.find((e) => e.scope === scope && dedupKeyOf(e) === dedupKey);
+  // 情节按会话 id 去重。不同会话可能提交同一句请求，仍应保留独立的事件。
+  const dup =
+    input.type === 'episode'
+      ? undefined
+      : all.find((e) => e.scope === scope && e.type !== 'episode' && dedupKeyOf(e) === dedupKey);
   if (dup) return { ok: false, exists: dup.id };
   const now = nowIso();
   // R1.5:trigger/action 归一为空串即视为"未填",不写空字段(避免 JSONL 里全是空键)。
@@ -943,11 +945,16 @@ export function updateEntry(id: string, patch: UpdatePatch): UpdateResult {
  * 会被静默洗成 fresh —— 等于未经核对就宣称「这条记忆讲的还是现在的代码」。
  * 所以调用方自己组装好锚点对象（未变的原样保留、搬家的重新 build），这里只负责落盘。
  */
-export function replaceAnchors(id: string, anchors: readonly MemoryAnchor[], reason?: string): UpdateResult {
+export function replaceAnchors(
+  id: string,
+  anchors: readonly MemoryAnchor[],
+  reason?: string,
+  scope?: MemoryScope,
+): UpdateResult {
   const blocked = memoryWriteBlockReason();
   if (blocked) return { ok: false, blocked };
   const all = loadAll();
-  const e = all.find((x) => x.id === id);
+  const e = all.find((x) => x.id === id && (scope === undefined || x.scope === scope));
   if (!e) return { ok: false, notFound: true };
   if (anchors.length > 0) e.anchors = [...anchors];
   else delete e.anchors;

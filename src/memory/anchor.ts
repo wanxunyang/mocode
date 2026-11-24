@@ -247,7 +247,7 @@ function readCached(abs: string): CachedFile {
   try {
     const s = statSync(abs);
     if (!s.isFile()) return { stamp: 'notfile', text: null, oversized: false };
-    stamp = `${s.mtimeMs}:${s.size}`;
+    stamp = `${s.mtimeMs}:${s.ctimeMs}:${s.size}`;
     size = s.size;
   } catch {
     const cached = fileCache.get(abs);

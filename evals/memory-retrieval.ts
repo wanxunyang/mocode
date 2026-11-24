@@ -39,6 +39,7 @@ interface CorpusEntry {
   name: string;
   summary: string;
   body: string;
+  status?: 'active' | 'archived' | 'superseded';
 }
 
 interface Probe {
@@ -71,9 +72,7 @@ function loadJsonl(p: string, scope: string): CorpusEntry[] {
   for (const line of readFileSync(p, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
-      const e = JSON.parse(line) as CorpusEntry & { status?: string };
-      // 与生产默认检索池一致:只看 active。
-      if (e.status && e.status !== 'active') continue;
+      const e = JSON.parse(line) as CorpusEntry;
       out.push({ ...e, scope: e.scope ?? scope });
     } catch {
       /* 单行坏掉不该让整次评测失败 */
@@ -188,10 +187,11 @@ function byKind(results: RunResult[]): string {
 }
 
 const live = process.argv.includes('--live');
-const entries = live ? loadLive() : loadFixture();
+const allEntries = live ? loadLive() : loadFixture();
+const entries = allEntries.filter((e) => !e.status || e.status === 'active');
 const probes = readJson<{ queries: Probe[] }>(QUERIES_PATH).queries;
 
-if (entries.length === 0) {
+if (allEntries.length === 0) {
   console.log(live ? 'skip: 真实记忆库为空' : `skip: 找不到语料 ${CORPUS_PATH}`);
   process.exit(0);
 }
@@ -281,6 +281,34 @@ for (const m of miss1) {
   );
 }
 
+if (live) {
+  const positive = prod.results.filter(({ probe }) => probe.expect.length > 0);
+  const unavailable = positive.flatMap(({ probe }) => probe.expect.filter((id) => !ids.has(id)));
+  const archived = new Set(allEntries.filter((e) => e.status === 'archived').map((e) => e.id));
+  const superseded = new Set(allEntries.filter((e) => e.status === 'superseded').map((e) => e.id));
+  const inactive = unavailable.filter((id) => archived.has(id)).length;
+  const replaced = unavailable.filter((id) => !archived.has(id) && superseded.has(id)).length;
+  const searchable = positive
+    .map((result) => ({
+      ...result,
+      probe: { ...result.probe, expect: result.probe.expect.filter((id) => ids.has(id)) },
+    }))
+    .filter(({ probe }) => probe.expect.length > 0);
+  const full = positive.filter(({ probe }) => probe.expect.every((id) => ids.has(id))).length;
+  console.log('');
+  console.log('## 实库目标可用性与排名');
+  console.log(
+    `正例 ${positive.length} 条：目标齐全 ${full} · 部分可用 ${searchable.length - full} · 全部不可用 ${positive.length - searchable.length}`,
+  );
+  console.log(
+    `不可用目标 ${unavailable.length} 次：已归档 ${inactive} · 已取代 ${replaced} · 库中找不到 ${unavailable.length - inactive - replaced}`,
+  );
+  const conditional = KS.map((k) => `recall@${k}=${searchable.length ? pct(recallAt(searchable, k)) : 'N/A'}`).join(
+    ' ',
+  );
+  console.log(`仅按活跃目标计排名（${searchable.length} 条探针）：${conditional}`);
+}
+
 if (prod.fp.hits.length > 0) {
   console.log('');
   console.log('负例被误召回(这些查询本不该匹配任何记忆):');
@@ -301,6 +329,7 @@ if (prod.fp.hits.length > 0) {
 // 从 recall@3 掉出,已如实记在该表的数字里。
 
 console.log('');
+const negativeCount = probes.filter((p) => p.kind === 'negative').length;
 console.log(
-  `结论: recall@1=${pct(prod.r[1])} recall@3=${pct(prod.r[3])} recall@5=${pct(prod.r[5])} MRR=${prod.m.toFixed(3)} 负例误报=${pct(prod.fp.rate)}`,
+  `结论: recall@1=${pct(prod.r[1])} recall@3=${pct(prod.r[3])} recall@5=${pct(prod.r[5])} MRR=${prod.m.toFixed(3)} 负例误报=${pct(prod.fp.rate)} (${prod.fp.hits.length}/${negativeCount})`,
 );

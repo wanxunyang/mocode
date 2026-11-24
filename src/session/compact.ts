@@ -1188,13 +1188,13 @@ async function compactHistoryInner(history: ChatMessage[], opts: CompactOptions)
   }
   // R13.4:交接开关。三条件必须是「与」——
   //  - memory 总开关关掉时不该再往库里送料(否则"关闭记忆"只关了一半);
-  //  - `state === contextState` 是主 agent 判据:子 agent 的压缩不入队,理由同
+  //  - `state.archiveHistory` 标识持久化主会话（TUI、stdio host 和 runtime 都显式开启）；子 agent 不入队，理由同
   //    archive/snapshot(子 agent 的中间推理不属于项目级知识);
   //  - 独立开关让它能单独关(压缩是高频路径,出问题要能立刻止血而不连带关记忆)。
-  const captureCandidates = state === contextState && isMemoryEnabled() && isCompactHandoffEnabled();
+  const captureCandidates = state.archiveHistory === true && isMemoryEnabled() && isCompactHandoffEnabled();
   // R19 与 R13 是独立供给：即使关闭压缩候选交接，只要主 agent 的既有压缩调用发生，
   // 仍可评估已经送达的记忆；子 agent 不可写入主会话观测账本。
-  const captureAdoptions = state === contextState && isMemoryEnabled();
+  const captureAdoptions = state.archiveHistory === true && isMemoryEnabled();
   const summarizeFn =
     opts.summarize ??
     (async (older: ChatMessage[], focus?: string, signal?: AbortSignal): Promise<string | null> => {

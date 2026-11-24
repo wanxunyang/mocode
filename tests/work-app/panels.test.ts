@@ -14,6 +14,7 @@ test('关闭面板会取消对应 AI 请求，迟到回执不再进入 pending �
     currentTaskId: () => undefined,
     currentSessionId: () => undefined,
     reloadTask: () => {},
+    openAnchorPath: () => {},
     send: async (command) => {
       sent.push(command);
       return { ok: true };

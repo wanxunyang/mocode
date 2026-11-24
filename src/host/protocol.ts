@@ -51,6 +51,8 @@ const SESSION_SCOPES: readonly HostSessionScope[] = ['current', 'all'];
 const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
   'overview',
   'health',
+  'anchor_detail',
+  'refresh_anchor',
   'audit',
   'profile',
   'graph',
@@ -213,6 +215,12 @@ export function parseCommand(value: unknown): HostCommand | null {
       action,
       query: optionalString(input.query, 200),
       entryId: optionalString(input.entryId, 200),
+      ...(action === 'anchor_detail' || action === 'refresh_anchor'
+        ? {
+            entryScope: oneOf(input.entryScope, ['global', 'project'] as const) ?? undefined,
+            anchorToken: optionalString(input.anchorToken, 71),
+          }
+        : {}),
       limit: positiveInt(input.limit, 200),
       confirm: input.confirm === true,
     };

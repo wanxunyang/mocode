@@ -52,6 +52,7 @@ export interface PanelDeps {
   currentSessionId: () => string | undefined;
   /** 会话被恢复/回滚后，让 renderer 重新按磁盘回放这个任务。 */
   reloadTask: (taskId: string) => void;
+  openAnchorPath: (path: string, kind: 'file' | 'directory') => void;
   /** 把命令发到主进程（main 负责补 host 侧需要的路由，见 work:panel）。 */
   send: (command: Record<string, unknown>) => Promise<{ ok: boolean; message?: string }>;
 }
@@ -1032,6 +1033,68 @@ async function openMemoryGraph(): Promise<void> {
   // 点一次把历史 view 全部重置一遍。统一在 ensureGraphModal 里挂一次。
 }
 
+const ANCHOR_STATUS: Record<string, LocaleKey> = {
+  fresh: 'memory.anchorFresh', stale: 'memory.anchorStale', missing: 'memory.anchorMissing', unknown: 'memory.anchorUnknown',
+};
+
+function anchorIssueRows(issues: unknown[]): string {
+  const { t, escapeHtml } = need();
+  return issues.map((item) => {
+    const issue = item as Record<string, unknown>;
+    return `<details data-anchor-entry="${escapeHtml(str(issue.id))}" data-anchor-scope="${escapeHtml(str(issue.scope))}">
+      <summary>${escapeHtml(str(issue.name))} · ${escapeHtml(memoryScopeLabel(str(issue.scope)))} · ${escapeHtml(t('memory.anchorCounts', { changed: num(issue.changed), missing: num(issue.missing) }))}</summary>
+      <div data-anchor-detail></div>
+    </details>`;
+  }).join('');
+}
+
+async function loadAnchorDetail(details: HTMLDetailsElement, canWrite: boolean, onUpdated: () => void): Promise<void> {
+  const { t, escapeHtml, toast, openAnchorPath } = need();
+  const target = details.querySelector<HTMLElement>('[data-anchor-detail]');
+  if (!target) return;
+  const entryId = details.dataset.anchorEntry;
+  const entryScope = details.dataset.anchorScope;
+  target.innerHTML = loading();
+  const result = await request({ type: 'memory', action: 'anchor_detail', entryId, entryScope });
+  if (!details.isConnected || !details.open) return;
+  const failure = errorOf(result);
+  if (failure) { target.innerHTML = errorBlock(failure); return; }
+  const entry = (payloadOf(result).entry ?? {}) as Record<string, unknown>;
+  const anchors = Array.isArray(entry.anchors) ? entry.anchors as Record<string, unknown>[] : [];
+  target.innerHTML = `<p>${escapeHtml(str(entry.summary))}</p><pre class="status-output">${escapeHtml(str(entry.body))}</pre>` +
+    anchors.map((anchor, index) => {
+      const status = t(ANCHOR_STATUS[str(anchor.status)] ?? 'memory.anchorUnknown');
+      const showTarget = anchor.kind === 'file' || anchor.kind === 'dir';
+      return `<div class="panel-row"><div class="panel-row-body">
+        <span class="panel-row-title">${escapeHtml(str(anchor.label))}</span>
+        <span class="panel-row-sub" title="${escapeHtml(str(anchor.detail))}">${escapeHtml(status)}</span>
+        </div><div class="panel-row-actions">
+        ${showTarget ? `<button class="btn-ghost" data-open-anchor="${index}">${escapeHtml(t('memory.openAnchor'))}</button>` : ''}
+        ${canWrite && anchor.token ? `<button class="btn-ghost" data-refresh-anchor="${index}">${escapeHtml(t('memory.refreshAnchor'))}</button>` : ''}
+        </div></div>`;
+    }).join('');
+  target.querySelectorAll<HTMLButtonElement>('[data-open-anchor]').forEach((button) => {
+    const anchor = anchors[Number(button.dataset.openAnchor)];
+    button.onclick = () => openAnchorPath(str(anchor.path), anchor.kind === 'dir' ? 'directory' : 'file');
+  });
+  target.querySelectorAll<HTMLButtonElement>('[data-refresh-anchor]').forEach((button) => {
+    const anchor = anchors[Number(button.dataset.refreshAnchor)];
+    button.onclick = async () => {
+      if (!window.confirm(t('memory.confirmAnchor', { path: str(anchor.label) }))) return;
+      button.disabled = true;
+      const update = await request({ type: 'memory', action: 'refresh_anchor', entryId, entryScope, anchorToken: anchor.token, confirm: true });
+      const failure = errorOf(update);
+      if (failure) {
+        toast('error', failure, 6000);
+        if (details.isConnected && details.open) void loadAnchorDetail(details, canWrite, onUpdated);
+        return;
+      }
+      toast('success', t('memory.anchorUpdated'));
+      if (details.isConnected) onUpdated();
+    };
+  });
+}
+
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
   type MemoryTab = 'overview' | 'profile' | 'health' | 'audit';
@@ -1092,6 +1155,8 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     } else if (tab === 'health') {
       const lines = Array.isArray(payload.lines) ? (payload.lines as string[]) : [];
       body = `<div class="settings-block"><pre class="status-output">${api.escapeHtml(lines.join('\n'))}</pre></div>`;
+      const issues = Array.isArray(payload.anchorIssues) ? payload.anchorIssues : [];
+      if (issues.length) body += `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.anchorReview')}</b></div>${anchorIssueRows(issues)}</div>`;
     } else {
       const records = Array.isArray(payload.records) ? (payload.records as Array<Record<string, unknown>>) : [];
       body = `<div class="settings-block">${
@@ -1102,6 +1167,11 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     }
 
     container.innerHTML = head + banner + body;
+    container.querySelectorAll<HTMLDetailsElement>('[data-anchor-entry]').forEach((details) => {
+      details.ontoggle = () => {
+        if (details.open) void loadAnchorDetail(details, enabled && !paused, () => void draw('health', query));
+      };
+    });
 
     // 图谱是弹窗入口：面板里的任何位置（tab 头与概览卡片）都能打开它。
     container.querySelectorAll<HTMLButtonElement>('[data-open-graph], #panel-memory-graph').forEach((button) =>

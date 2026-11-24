@@ -14,7 +14,7 @@ import path from 'node:path';
 import { chat, type ChatMessage } from '../llm/index.js';
 // R20:反思产出的条目必须带来源会话。session/state.ts 只依赖 async_hooks(叶子),
 // 不会把 config/store 拉进 memory 的依赖图。
-import { getCurrentSessionId } from '../session/state.js';
+import { getCurrentSessionId, withCurrentSessionIdProvider } from '../session/state.js';
 import { config, isMemoryEnabled } from '../config/index.js';
 import {
   saveEntry,
@@ -973,21 +973,25 @@ export function kickoffReflection(transcript: string, manual: boolean = false): 
  */
 function startReflection(transcript: string, signal?: AbortSignal): void {
   anyReflectionStarted = true;
-  inflight = (async () => {
-    try {
-      const r = await runReflection(transcript, signal);
-      lastReflectResult = r;
-      appendLog(`[${r.ts}] ${formatReflectResult(r)}`);
-      if (r.error === 'parse-failed' && r.rawParseFailure) {
-        // 留证:旧版 parse-failed 无声丢弃,无法排查(实测约三成反思命中)。
-        appendLog(`  ↳ parse-failed 原始返回: ${r.rawParseFailure.replace(/\s+/g, ' ').slice(0, 500)}`);
+  const sessionId = getCurrentSessionId();
+  inflight = withCurrentSessionIdProvider(
+    () => sessionId,
+    async () => {
+      try {
+        const r = await runReflection(transcript, signal);
+        lastReflectResult = r;
+        appendLog(`[${r.ts}] ${formatReflectResult(r)}`);
+        if (r.error === 'parse-failed' && r.rawParseFailure) {
+          // 留证:旧版 parse-failed 无声丢弃,无法排查(实测约三成反思命中)。
+          appendLog(`  ↳ parse-failed 原始返回: ${r.rawParseFailure.replace(/\s+/g, ' ').slice(0, 500)}`);
+        }
+      } catch (e) {
+        appendLog(`[${new Date().toISOString()}] 反思异常: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        inflight = null;
       }
-    } catch (e) {
-      appendLog(`[${new Date().toISOString()}] 反思异常: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      inflight = null;
-    }
-  })();
+    },
+  );
 }
 
 /**
@@ -1020,7 +1024,7 @@ export async function drainMemoryBackground(): Promise<void> {
  *
  * 必须 await:进程退出会砍掉未完成的请求。失败静默(记忆是增强,不能影响退出)。
  */
-export async function reflectOnExit(transcript: string): Promise<void> {
+export async function reflectOnExit(transcript: string, waitMs = exitReflectWaitMs()): Promise<void> {
   if (!isMemoryEnabled()) return;
   if (!config.autoReflect) return;
   const shouldStart = hasSubstantialUserContent(transcript) && !anyReflectionStarted;
@@ -1028,7 +1032,7 @@ export async function reflectOnExit(transcript: string): Promise<void> {
   // 用被引用的 timer + AbortController,而不是 AbortSignal.timeout——后者底层定时器是
   // unref() 的,事件循环空闲时可能永不触发(见 memory 里那条 abort-signal-timeout-is-unref)。
   const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), exitReflectWaitMs());
+  const timer = setTimeout(() => ac.abort(), waitMs);
   try {
     if (shouldStart) {
       autoReflectCount++;

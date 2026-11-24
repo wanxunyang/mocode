@@ -15,6 +15,7 @@ import {
   SessionStore,
   type SessionMeta,
 } from '../session/index.js';
+import { withCurrentSessionIdProvider } from '../session/state.js';
 import { registerWorkspace, readWorkspaceRegistry } from '../workspace/registry.js';
 import { clearSkillActivation } from '../skills/activation.js';
 import { listSkills } from '../skills/index.js';
@@ -24,10 +25,20 @@ import {
   buildMemoryTailSnapshot,
   buildTurnRecallSection,
   captureMemoryBaseline,
+  flushAdoptionSuppressions,
+  flushProactiveStats,
+  flushRecallStats,
+  flushTurnRecallStats,
   gcMemories,
   initPersona,
   isTurnRecallEnabled,
+  kickoffConsolidation,
+  reflectOnExit,
+  resetProactiveTurn,
+  writeMemoryHealth,
 } from '../memory/index.js';
+import { finalizeCurrentEpisode } from '../repl/episode-finalize.js';
+import { inspectAnchorIssue, listAnchorIssues, refreshReviewedAnchor } from '../memory/anchor-review.js';
 import { ToolPolicyController } from '../tools/policy.js';
 import { routeToolGroups } from '../tools/router.js';
 import { getToolRouteGroupNames, type ToolRouteGroupName } from '../config/profiles.js';
@@ -97,6 +108,7 @@ let closing = false;
 const hostClosedReason = new DOMException('Host input closed.', 'AbortError');
 const shutdownController = new AbortController();
 let sessionId = '';
+let memoryTurns = 0;
 let history: ChatMessage[] = [];
 let queryHistory: string[] = [];
 let lastToolGroups: ToolRouteGroupName[] = [];
@@ -274,6 +286,7 @@ function restoreSession(id: string): boolean {
   const activeRuntime = runtime();
   const loaded = activeRuntime.session.resume(id);
   if (!loaded?.history.length) return false;
+  finalizeMemoryEpisode();
   sessionId = loaded.id;
   activeRuntime.context.setAgentMode('auto');
   history = [...loaded.history];
@@ -284,6 +297,25 @@ function restoreSession(id: string): boolean {
   contextState = createContextState({ archiveHistory: true });
   captureMemoryBaseline();
   return true;
+}
+
+function finalizeMemoryEpisode(): void {
+  try {
+    finalizeCurrentEpisode(sessionId, history, queryHistory);
+  } catch {
+    // 记忆写盘失败不能阻断切换会话或关闭 host。
+  }
+}
+
+function flushMemoryTurn(): void {
+  try {
+    flushRecallStats();
+  } catch {
+    // 保留待落盘的增量，下一轮重试。
+  }
+  flushProactiveStats();
+  flushTurnRecallStats();
+  flushAdoptionSuppressions();
 }
 
 function persistSession(): void {
@@ -485,6 +517,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     if (command.mode && command.mode !== runtime().context.getAgentMode()) applyAgentMode(command.mode);
     // 每个被接受的 stdio run 都是真实用户 turn；在路由与 Agent 执行前清除上一轮 skill deny。
     clearSkillActivation();
+    resetProactiveTurn();
     const controller = new AbortController();
     activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
     queryHistory.push(command.prompt);
@@ -580,6 +613,15 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     });
     lastToolGroups = toolPolicy.groupNames;
     persistSession();
+    // Work App 每个聊天可有独立 host；另开聊天时旧 host 可能仍在运行。
+    // 轮末先保存情节，让同一工作区的新聊天可以立即召回。
+    finalizeMemoryEpisode();
+    flushMemoryTurn();
+    if (++memoryTurns % config.reflectEveryN === 0) {
+      kickoffReflection(snapshotTranscript(history, 20));
+    } else {
+      kickoffConsolidation();
+    }
     const contextUsage = contextUsageSnapshot();
     emit(
       'run_completed',
@@ -605,6 +647,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
     try {
       if (sessionId) persistSession();
+      flushMemoryTurn();
     } catch {
       /* Preserve the runtime error. */
     }
@@ -1205,12 +1248,16 @@ function memoryEntryPayload(entry: ReturnType<typeof loadAll>[number]): Record<s
 /**
  * 记忆面板：对齐终端 /memory 全家桶。
  *
- * 写操作（confirm / drop / forget / reflect）一律要求 `confirm: true`：
+ * 直接修改记忆条目或边的操作要求 `confirm: true`：
  * 协议层不信任客户端「已经问过用户了」，GUI 忘了弹确认就是静默改用户记忆库。
  */
 async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>): Promise<void> {
   if (!(await withRuntime(command.id, true))) return;
-  const needsConfirm = command.action === 'confirm' || command.action === 'drop' || command.action === 'forget';
+  const needsConfirm =
+    command.action === 'confirm' ||
+    command.action === 'drop' ||
+    command.action === 'forget' ||
+    command.action === 'refresh_anchor';
   if (needsConfirm && command.confirm !== true) {
     return error('该操作会修改记忆库，需要客户端二次确认后再带 confirm:true 重发。', command.id);
   }
@@ -1244,7 +1291,40 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
       return;
     }
     if (command.action === 'health') {
-      emit('memory_report', { action: 'health', health: buildMemoryHealth(), lines: formatMemoryHealth() }, command.id);
+      const health = buildMemoryHealth();
+      emit(
+        'memory_report',
+        {
+          action: 'health',
+          health,
+          lines: formatMemoryHealth(health),
+          anchorIssues: listAnchorIssues(),
+          enabled: isMemoryEnabled(),
+          paused: isMemoryWritesPaused(),
+        },
+        command.id,
+      );
+      return;
+    }
+    if (command.action === 'anchor_detail' || command.action === 'refresh_anchor') {
+      const { entryId, entryScope, anchorToken } = command;
+      if (!entryId || !entryScope) return error('缺少记忆条目或作用域。', command.id);
+      if (command.action === 'anchor_detail') {
+        const entry = inspectAnchorIssue(entryId, entryScope);
+        if (!entry) return error('记忆条目已变更，请刷新健康页。', command.id);
+        emit('memory_report', { action: 'anchor_detail', entry }, command.id);
+        return;
+      }
+      if (activeRun) return error('请在当前轮次结束后更新锚点。', command.id);
+      if (!anchorToken) return error('请先查看要复核的锚点。', command.id);
+      const result = refreshReviewedAnchor(entryId, entryScope, anchorToken);
+      if (!result.ok) {
+        return error(
+          'blocked' in result ? '记忆写入已暂停或关闭。' : '记忆条目或锚点内容已变更，请重新复核。',
+          command.id,
+        );
+      }
+      emit('memory_report', { action: 'refresh_anchor', ok: true }, command.id);
       return;
     }
     if (command.action === 'graph') {
@@ -1649,7 +1729,10 @@ for await (const line of input) {
     if (!command) {
       error('Invalid MoCode Work host command.');
     } else {
-      const pending = Promise.resolve(handle(command));
+      const pending = withCurrentSessionIdProvider(
+        () => sessionId || undefined,
+        async () => handle(command),
+      );
       pendingCommands.add(pending);
       void pending.then(
         () => pendingCommands.delete(pending),
@@ -1666,6 +1749,16 @@ requestShutdownCancellation();
 await startupPromise.catch(() => undefined);
 requestShutdownCancellation();
 await Promise.allSettled([...pendingCommands]);
+finalizeMemoryEpisode();
+flushMemoryTurn();
+if (sessionId) {
+  const closedSessionId = sessionId;
+  await withCurrentSessionIdProvider(
+    () => closedSessionId,
+    () => reflectOnExit(snapshotTranscript(history, 20), 1_500),
+  );
+  writeMemoryHealth(isMemoryEnabled());
+}
 const runtimeAtShutdown = runtimeFacade as Runtime | null;
 await runtimeAtShutdown?.close().catch(() => undefined);
 await closeAllMcp().catch(() => undefined);
