@@ -39,6 +39,7 @@ import {
 } from '../memory/index.js';
 import { finalizeCurrentEpisode } from '../repl/episode-finalize.js';
 import { inspectAnchorIssue, listAnchorIssues, refreshReviewedAnchor } from '../memory/anchor-review.js';
+import { applyReviewedOrphan, orphanReviewReport } from '../memory/graph-review.js';
 import { ToolPolicyController } from '../tools/policy.js';
 import { routeToolGroups } from '../tools/router.js';
 import { getToolRouteGroupNames, type ToolRouteGroupName } from '../config/profiles.js';
@@ -109,6 +110,7 @@ const hostClosedReason = new DOMException('Host input closed.', 'AbortError');
 const shutdownController = new AbortController();
 let sessionId = '';
 let memoryTurns = 0;
+let lastMemoryReflectionTurn: number | undefined;
 let history: ChatMessage[] = [];
 let queryHistory: string[] = [];
 let lastToolGroups: ToolRouteGroupName[] = [];
@@ -275,6 +277,7 @@ function createSession(): void {
   // 首次启动的 auto 由 createRuntime({ initialMode: 'auto' }) 保证。
   history = [{ role: 'system', content: currentSystemMessage() }];
   queryHistory = [];
+  lastMemoryReflectionTurn = undefined;
   lastToolGroups = [];
   contextState = createContextState({ archiveHistory: true });
   // R17 基线必须跟着「会话真正开始」这一刻拍：/clear、resume 之后旧基线作废，
@@ -293,6 +296,7 @@ function restoreSession(id: string): boolean {
   if (history[0]?.role === 'system') syncSystemMessage(history, currentSystemMessage());
   else history.unshift({ role: 'system', content: currentSystemMessage() });
   queryHistory = [...(loaded.queryHistory ?? [])];
+  lastMemoryReflectionTurn = undefined;
   lastToolGroups = [...(loaded.lastToolGroups ?? [])];
   contextState = createContextState({ archiveHistory: true });
   captureMemoryBaseline();
@@ -617,8 +621,12 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     // 轮末先保存情节，让同一工作区的新聊天可以立即召回。
     finalizeMemoryEpisode();
     flushMemoryTurn();
-    if (++memoryTurns % config.reflectEveryN === 0) {
-      kickoffReflection(snapshotTranscript(history, 20));
+    memoryTurns++;
+    // 桌面短聊也在首个达到转录门槛的轮次后台反思，无需等应用退出。
+    const reflectionDue =
+      lastMemoryReflectionTurn === undefined || memoryTurns - lastMemoryReflectionTurn >= config.reflectEveryN;
+    if (reflectionDue && kickoffReflection(snapshotTranscript(history, 20))) {
+      lastMemoryReflectionTurn = memoryTurns;
     } else {
       kickoffConsolidation();
     }
@@ -1257,7 +1265,8 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
     command.action === 'confirm' ||
     command.action === 'drop' ||
     command.action === 'forget' ||
-    command.action === 'refresh_anchor';
+    command.action === 'refresh_anchor' ||
+    command.action === 'resolve_graph_orphan';
   if (needsConfirm && command.confirm !== true) {
     return error('该操作会修改记忆库，需要客户端二次确认后再带 confirm:true 重发。', command.id);
   }
@@ -1325,6 +1334,27 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
         );
       }
       emit('memory_report', { action: 'refresh_anchor', ok: true }, command.id);
+      return;
+    }
+    if (command.action === 'graph_orphans') {
+      emit(
+        'memory_report',
+        {
+          action: 'graph_orphans',
+          ...orphanReviewReport(),
+          enabled: isMemoryEnabled(),
+          paused: isMemoryWritesPaused(),
+        },
+        command.id,
+      );
+      return;
+    }
+    if (command.action === 'resolve_graph_orphan') {
+      if (activeRun) return error('请在当前轮次结束后更新图谱。', command.id);
+      if (!command.entryId || !command.reviewToken) return error('请先查看并复核孤岛边建议。', command.id);
+      const result = applyReviewedOrphan(command.entryId, command.reviewToken);
+      if (!result.ok) return error(result.reason, command.id);
+      emit('memory_report', { action: 'resolve_graph_orphan', ok: true, detail: result.detail }, command.id);
       return;
     }
     if (command.action === 'graph') {

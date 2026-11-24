@@ -24,8 +24,7 @@
 
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { TextSearchIndex } from '../context/text-search.js';
-import { MEMORY_SEARCH_MIN_EVIDENCE } from '../tools/constants.js';
+import { buildMemorySearchIndex } from './search-index.js';
 import { evaluateAnchors } from './anchor.js';
 import { recordMemoryDelivery } from './adoption.js';
 import { loadAll, type MemoryEntry } from './store.js';
@@ -81,21 +80,7 @@ export function buildTurnRecallSection(query: string, opts: TurnRecallOptions = 
   // 真正想知道的是"每轮召回到底有多少轮能拿东西",所以两者必须分开计。
   countTurn();
 
-  // 字段权重必须与 store.ts:searchEntries 逐字一致(name 10 / id 8 / summary 5 / body 1)。
-  // 两处各写一份是刻意的:任何一方漂移都会让「静默召回」与「显式 memory_search」
-  // 排出不同顺序,而模型会以为其中一个是坏的。
-  const index = new TextSearchIndex(
-    pool.map((e) => ({
-      id: e.id,
-      fields: [
-        { text: e.name, weight: 10 },
-        { text: e.id, weight: 8 },
-        { text: e.summary, weight: 5 },
-        { text: e.body, weight: 1 },
-      ],
-    })),
-    { minEvidenceMatched: MEMORY_SEARCH_MIN_EVIDENCE },
-  );
+  const index = buildMemorySearchIndex(pool);
   const byId = new Map(pool.map((e) => [e.id, e]));
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_TURN_RECALL, MAX_TURN_RECALL));
   const hits = index

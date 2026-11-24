@@ -52,8 +52,9 @@ buildProjectGraphHint()     → Project knowledge graph(主题实体地图)
 - **叶子依赖**:`store.ts` / `recall.ts` 不反向依赖 `agent` / `llm` / `tools` / `config` / `ui`;需要调 LLM 的反思单独放 `reflect.ts`。
 - **同步原子写**:整文件读改写 + tmp/rename;单进程单 tick 内无并发。
 - **旧数据惰性迁移**:新增字段一律可选,读入缺省,首次写入时补算。
-- **检索质量有基线,改动必须复跑**:`npm run eval:memory-retrieval`(冻结语料,秒级,零 LLM)与 `:live`(真实库漂移)。改 `text-search.ts` 的分词或 `store.ts` 的字段权重后,必须附前后对照数字——这是 R15 存在的唯一理由。评测脚本刻意不复用 `searchEntries()`(它会 bump `recallCount`),改在内存建索引;两边权重因此是重复的,漂移时数字会立刻变化。
-- **检索有相关性下限,它不是分数阈值**(R15.5):`searchEntries` 传 `MEMORY_SEARCH_MIN_EVIDENCE=2`,要求命中至少 2 个"证据词元"(长度 ≥ 2 的 token,即 ASCII 词或 CJK bigram;单个汉字不算),否则该条不进结果。**别改成分数阈值**:BM25 分数随语料规模与 idf 漂移,同一份探针在 17 条语料的最优阈值是 31.94、31 条真实库是 40.60,写死哪个都会在另一套数据上失效。两个必须保留的边界:查询自身的证据词元不足 2 个时按实际数量降级(否则「pruner」「压」这类短查询全废),过滤发生在 `limit` 截断**之前**(否则被滤掉的条目会白占名额)。- **写入只有一个总闸,且它在独立叶子里**(R8.3/R8.5):所有写入出口(`store.ts` 的 6 个写函数、`graph.ts` 的 7 个变更函数 + `writeGraphForScope`、`pending.ts` 的 `appendPendingCandidates`)在入口就判 `memoryWriteBlockReason()`。两个判据:**暂停**(`/memory pause`,进程内变量,退出即失效)与**关闭**(`MEMORY_ENABLED=false`,配置)。闸门放在 `write-gate.ts` 而不是 `store.ts` 是硬约束——`graph.ts` 已 `import type` 自 `store.ts`,闸门留在 store 会让运行时成环;`store.ts` 再 re-export 一份以保调用方兼容。`/memory pause` 只停写,检索/注入/画像读取全部照常。`flushRecallStats` 被拦时**不落盘也不清脏集**(清掉就丢召回计数,而计数不是用户可见内容)。
+- **检索质量有基线,改动必须复跑**。`npm run eval:memory-retrieval` 使用冻结语料，`:live` 检查本机真实库。`search-index.ts` 为手动搜索、静默召回和评测提供同一个内存索引，评测可绕开 `searchEntries()` 的计数更新。
+- **检索在排序截断前检查相关性**。命中词元数需达到最少 2 个和查询证据覆盖率 24% 两项门槛。带 ASCII 证据词元的查询还需命中至少一个 ASCII 证据词元。证据词元指长度至少为 2 的 CJK bigram 或 ASCII 词。短查询按实际词元数调整门槛。
+- **写入总闸在独立的 `write-gate.ts`**。条目库、图谱和压缩候选写入统一检查 `memoryWriteBlockReason()`。`/memory pause` 暂停进程内写入，读取仍可用。`MEMORY_ENABLED=false` 关闭记忆功能。召回与送达时间在暂停期间保留待写增量。
 - **写入被拦必须与"已存在/未找到"分开报**(R8.3):`SaveResult`/`UpdateResult`/`ForgetResult`/`PurgeResult` 都有 `{ok:false, blocked:'paused'|'disabled'}` 分支。别把它并进 `exists`——`memory_save` 会把"被拦"报成"已存在同名记忆",模型于是换个名字无限重试一条永远写不进去的路径。
 - **审计只记 id,不记正文**(R8):`memory-audit.jsonl` 里存 `{at, action, detail, ids?, scope?}`,`detail` 也严禁复制记忆摘要或正文。审计文件同样在磁盘上,把刚删掉的隐私换个文件继续存等于没删(测试直接断言正文不出现在 audit 里)。`appendAudit` **静默失败**:观测是可观测性产物,不该因为磁盘满就变成"删不掉"。
 - **批量删除的三条护栏**(R8.2):pinned 永不删(pinned 的语义就是"用户要长期留着");**无任何条件时返回空名单而不是清库**(要清就 `--all`);`--dry-run` 与真删走同一段筛选,且 dry-run **不受暂停闸限制**(被封口时更需要先看看会删什么)。审计行写在落盘**之后**——先记后删会让日志撒谎。

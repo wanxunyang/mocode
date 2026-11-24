@@ -94,6 +94,10 @@ export interface TextSearchOptions {
    * 查询本身没有证据词元时(如单字查询「画」)**不过滤**,否则短查询会整片变空。
    */
   minEvidenceMatched?: number;
+  /** 长查询同时要求覆盖一定比例的独立证据词元。 */
+  minEvidenceCoverage?: number;
+  /** 混合语言查询要求至少命中一个 ASCII 证据词元。 */
+  requireAsciiEvidence?: boolean;
 }
 
 /** BM25 多字段索引。文档量小(memory ≤百条、archive 索引),构建成本可忽略。 */
@@ -105,6 +109,8 @@ export class TextSearchIndex {
   private readonly fieldWeights: number[];
   private readonly mode: TokenizeMode;
   private readonly minEvidence: number;
+  private readonly minCoverage: number;
+  private readonly requireAsciiEvidence: boolean;
 
   constructor(docs: IndexableDoc[], k1?: number, b?: number);
   constructor(docs: IndexableDoc[], opts?: TextSearchOptions);
@@ -114,6 +120,8 @@ export class TextSearchIndex {
     this.b = opts.b ?? 0.75;
     this.mode = opts.tokenizeMode ?? 'both';
     this.minEvidence = Math.max(0, opts.minEvidenceMatched ?? 0);
+    this.minCoverage = Math.max(0, Math.min(1, opts.minEvidenceCoverage ?? 0));
+    this.requireAsciiEvidence = opts.requireAsciiEvidence ?? false;
     this.ids = docs.map((d) => d.id);
     const fieldCount = Math.max(1, ...docs.map((d) => d.fields.length));
     this.fieldWeights = Array.from({ length: fieldCount }, (_, f) => docs[0]?.fields[f]?.weight ?? 1);
@@ -158,12 +166,17 @@ export class TextSearchIndex {
     const n = this.ids.length;
     // 下限的分子:查询里有多少「证据词元」(长度 ≥ 2)。分母与文档无关,先算一次。
     // 查询没有证据词元时(如单字「画」)整条规则退化为不过滤——短查询不该被误杀。
-    const evidenceTerms = this.minEvidence > 0 ? [...new Set(terms.filter((t) => t.length >= 2))] : [];
-    const needEvidence = evidenceTerms.length === 0 ? 0 : Math.min(this.minEvidence, evidenceTerms.length);
+    const useEvidence = this.minEvidence > 0 || this.minCoverage > 0 || this.requireAsciiEvidence;
+    const evidenceTerms = useEvidence ? new Set(terms.filter((t) => t.length >= 2)) : new Set<string>();
+    const needEvidence = Math.min(
+      evidenceTerms.size,
+      Math.max(this.minEvidence, Math.ceil(evidenceTerms.size * this.minCoverage)),
+    );
+    const asciiTerms = this.requireAsciiEvidence ? [...evidenceTerms].filter((term) => /^[a-z0-9]+$/.test(term)) : [];
     const hits: SearchHit[] = [];
     for (let docId = 0; docId < n; docId++) {
       let score = 0;
-      const matchedEvidence = needEvidence > 0 ? new Set<string>() : null;
+      const matchedEvidence = needEvidence > 0 || asciiTerms.length > 0 ? new Set<string>() : null;
       this.fieldStats.forEach((stats, f) => {
         const dl = stats.dl.get(docId);
         if (dl === undefined) return;
@@ -181,6 +194,7 @@ export class TextSearchIndex {
       // 相关性下限:命中证据词元数不够就不算「相关」,无论分数多高。
       // 放在排序前而不是截断后:被过滤的文档不该占 limit 的名额。
       if (needEvidence > 0 && (matchedEvidence?.size ?? 0) < needEvidence) continue;
+      if (asciiTerms.length > 0 && !asciiTerms.some((term) => matchedEvidence?.has(term))) continue;
       hits.push({ id: this.ids[docId], score });
     }
     hits.sort((a, b) => b.score - a.score);

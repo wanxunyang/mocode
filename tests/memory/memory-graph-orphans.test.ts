@@ -28,6 +28,7 @@ import {
   resolveOrphanEdge,
   upsertEntity,
 } from '../../src/memory/graph.js';
+import { applyReviewedOrphan, orphanReviewReport } from '../../src/memory/graph-review.js';
 
 function isolated(fn: () => void | Promise<void>): () => Promise<void> {
   return async () => {
@@ -108,6 +109,27 @@ function seedSpine(): void {
   addTriple({ src: 'hub', relation: 'uses', dst: 'leaf', scope: 'project' });
   addTriple({ src: 'leaf', relation: 'reads', dst: 'hub-config', scope: 'project' });
 }
+
+test(
+  '桌面图谱复核只接受当前建议，复核后已连接的边不会被失效',
+  isolated(() => {
+    seedSpine();
+    const first = addTriple({ src: 'instructions', relation: 'related_to', dst: 'state', scope: 'project' });
+    const second = addTriple({ src: 'questions', relation: 'related_to', dst: 'notes', scope: 'project' });
+    assert.ok(first.ok && second.ok);
+    const edges = orphanReviewReport().edges;
+    const changed = edges.find((edge) => edge.edgeId === first.edgeId);
+    const approved = edges.find((edge) => edge.edgeId === second.edgeId);
+    assert.ok(changed?.token && approved?.token);
+    addTriple({ src: 'instructions', relation: 'uses', dst: 'other-entity', scope: 'project' });
+    assert.equal(applyReviewedOrphan(changed.edgeId, changed.token).ok, false);
+    assert.equal(applyReviewedOrphan(approved.edgeId, approved.token).ok, true);
+    assert.equal(applyReviewedOrphan(approved.edgeId, approved.token).ok, false);
+    const graph = loadScopeGraph('project');
+    assert.equal(graph.edges.find((edge) => edge.id === first.edgeId)?.invalidAt, null);
+    assert.ok(graph.edges.find((edge) => edge.id === second.edgeId)?.invalidAt);
+  }),
+);
 
 test('isGenericEntityName: 只有单个通用词才算,多词一律不算', () => {
   for (const name of ['instructions', 'State', 'questions', 'readme', 'tools', 'notes']) {

@@ -11,25 +11,20 @@
 //                 数字因人而异,故不入库、不进 CI。
 //
 // 为什么不用 searchEntries():它会 bump recallCount 并写脏集,等于评测顺手改了
-// 被评测的数据。这里只复用 TextSearchIndex 与完全相同的字段权重,在内存里建索引。
+// 被评测的数据。这里直接复用生产索引的纯构建函数。
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TextSearchIndex, type TokenizeMode } from '../src/context/text-search.js';
+import type { TextSearchIndex, TextSearchOptions, TokenizeMode } from '../src/context/text-search.js';
+import { buildMemorySearchIndex } from '../src/memory/search-index.js';
 import { MEMORY_SEARCH_MIN_EVIDENCE } from '../src/tools/constants.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS_PATH = path.join(HERE, 'memory-retrieval', 'corpus.json');
 const QUERIES_PATH = path.join(HERE, 'memory-retrieval', 'queries.json');
 
-/**
- * 字段权重必须与 store.ts:searchEntries 一致,否则测的不是生产排序。
- * 改那边就要同步这里——这是刻意的重复:让不一致当场表现为数字变化,
- * 而不是让评测悄悄漂移成另一个系统。
- */
-const FIELD_WEIGHTS = { name: 10, id: 8, summary: 5, body: 1 };
 const KS = [1, 3, 5] as const;
 
 interface CorpusEntry {
@@ -89,21 +84,6 @@ function loadLive(): CorpusEntry[] {
   ];
 }
 
-function buildIndex(entries: CorpusEntry[], mode: TokenizeMode, minEvidence = 0): TextSearchIndex {
-  return new TextSearchIndex(
-    entries.map((e) => ({
-      id: e.id,
-      fields: [
-        { text: e.name, weight: FIELD_WEIGHTS.name },
-        { text: e.id, weight: FIELD_WEIGHTS.id },
-        { text: e.summary, weight: FIELD_WEIGHTS.summary },
-        { text: e.body ?? '', weight: FIELD_WEIGHTS.body },
-      ],
-    })),
-    { tokenizeMode: mode, minEvidenceMatched: minEvidence },
-  );
-}
-
 function run(probes: Probe[], index: TextSearchIndex, poolSize: number): RunResult[] {
   const limit = Math.max(poolSize, 20);
   return probes.map((probe) => {
@@ -157,15 +137,14 @@ const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
 function evaluate(
   entries: CorpusEntry[],
   probes: Probe[],
-  mode: TokenizeMode,
-  minEvidence = 0,
+  options?: TextSearchOptions,
 ): {
   results: RunResult[];
   r: Record<number, number>;
   m: number;
   fp: { rate: number; hits: string[] };
 } {
-  const index = buildIndex(entries, mode, minEvidence);
+  const index = buildMemorySearchIndex(entries, options);
   const results = run(probes, index, entries.length);
   const r = Object.fromEntries(KS.map((k) => [k, recallAt(results, k)])) as Record<number, number>;
   return { results, r, m: mrr(results), fp: falsePositiveRate(results) };
@@ -216,7 +195,7 @@ console.log('');
 const modes: TokenizeMode[] = ['both', 'bigram', 'unigram'];
 const table: { mode: TokenizeMode; r: Record<number, number>; m: number; fp: number }[] = [];
 for (const mode of modes) {
-  const { r, m, fp } = evaluate(entries, probes, mode);
+  const { r, m, fp } = evaluate(entries, probes, { tokenizeMode: mode });
   table.push({ mode, r, m, fp: fp.rate });
 }
 
@@ -230,7 +209,7 @@ for (const row of table) {
   );
 }
 console.log('');
-console.log('注:本表刻意不加下限,以便单独观察分词本身的影响。生产跑的是下面 R15.5 那一组。');
+console.log('本表单独衡量分词，生产结果列在证据下限对照表之后。');
 console.log('');
 
 // ── R15.5 相关性下限对照 ───────────────────────────────────────────────────
@@ -241,16 +220,16 @@ console.log('## R15.5 相关性下限对照(unigram+bigram,扫证据词元下限
 console.log('| E | recall@1 | recall@3 | recall@5 | MRR | 负例误报 |');
 console.log('|---|---|---|---|---|---|');
 for (const e of floors) {
-  const r = evaluate(entries, probes, 'both', e);
-  const mark = e === MEMORY_SEARCH_MIN_EVIDENCE ? ' **←生产**' : '';
+  const r = evaluate(entries, probes, { minEvidenceMatched: e });
+  const mark = e === MEMORY_SEARCH_MIN_EVIDENCE ? ' **←旧基线**' : '';
   console.log(
     `| ${e}${mark} | ${pct(r.r[1])} | ${pct(r.r[3])} | ${pct(r.r[5])} | ${r.m.toFixed(3)} | ${pct(r.fp.rate)} |`,
   );
 }
 console.log('');
 
-const prod = evaluate(entries, probes, 'both', MEMORY_SEARCH_MIN_EVIDENCE);
-console.log(`## R15.1 生产配置(both + 下限 E=${MEMORY_SEARCH_MIN_EVIDENCE})的分项`);
+const prod = evaluate(entries, probes);
+console.log('## 生产配置（含查询证据覆盖率与 ASCII 证据）');
 console.log(`有效探针(排除负例): ${probes.filter((p) => p.kind !== 'negative').length} 条`);
 console.log(`按类型 recall@1: ${byKind(prod.results)}`);
 

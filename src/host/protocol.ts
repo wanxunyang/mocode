@@ -53,6 +53,8 @@ const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
   'health',
   'anchor_detail',
   'refresh_anchor',
+  'graph_orphans',
+  'resolve_graph_orphan',
   'audit',
   'profile',
   'graph',
@@ -221,6 +223,7 @@ export function parseCommand(value: unknown): HostCommand | null {
             anchorToken: optionalString(input.anchorToken, 71),
           }
         : {}),
+      ...(action === 'resolve_graph_orphan' ? { reviewToken: optionalString(input.reviewToken, 71) } : {}),
       limit: positiveInt(input.limit, 200),
       confirm: input.confirm === true,
     };

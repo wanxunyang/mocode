@@ -18,6 +18,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TextSearchIndex, tokenize, type TokenizeMode } from '../../src/context/text-search.js';
+import { buildMemorySearchIndex } from '../../src/memory/search-index.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -53,6 +54,17 @@ interface Probe {
 
 const corpus = (JSON.parse(readFileSync(CORPUS_PATH, 'utf8')) as { entries: CorpusEntry[] }).entries;
 const probes = (JSON.parse(readFileSync(QUERIES_PATH, 'utf8')) as { queries: Probe[] }).queries;
+
+test('生产索引拦截低覆盖率和混合查询的泛化命中，短查询仍可召回', () => {
+  const index = buildMemorySearchIndex([
+    { id: 'backup', name: '备份设置', summary: '如何设置备份频率与压缩策略' },
+    { id: 'ttl-dns', name: 'DNS TTL', summary: '如何设置缓存有效期与查询策略' },
+  ]);
+  assert.deepEqual(index.search('Windows 如何设置备份频率'), []);
+  assert.deepEqual(index.search('神经网络量化部署性能分析如何设置'), []);
+  assert.equal(index.search('如何设置 DNS 缓存')[0]?.id, 'ttl-dns');
+  assert.equal(index.search('备份')[0]?.id, 'backup');
+});
 
 // ── 1. fixture 完整性 ───────────────────────────────────────────────────────
 

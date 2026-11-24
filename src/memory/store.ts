@@ -22,9 +22,8 @@ import {
   EPISODE_DECAY_DAYS,
   EPISODE_GC_DAYS,
   EPISODE_CONSOLIDATED_DECAY_DAYS,
-  MEMORY_SEARCH_MIN_EVIDENCE,
 } from '../tools/constants.js';
-import { TextSearchIndex } from '../context/text-search.js';
+import { buildMemorySearchIndex } from './search-index.js';
 import { buildAnchors, evaluateAnchors, type AnchorInput, type EntryAnchorState, type MemoryAnchor } from './anchor.js';
 import { memoryWriteBlockReason, type MemoryWriteBlocked } from './write-gate.js';
 import { appendAudit } from './audit.js';
@@ -766,23 +765,7 @@ export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry
   if (terms.length === 0) {
     top.push(...pool.slice(0, searchN));
   } else {
-    const index = new TextSearchIndex(
-      pool.map((e) => ({
-        id: e.id,
-        fields: [
-          { text: e.name, weight: 10 },
-          { text: e.id, weight: 8 },
-          { text: e.summary, weight: 5 },
-          { text: e.body, weight: 1 },
-        ],
-      })),
-      // R15.5:相关性下限。BM25 只排序、不判「相关与否」,任何 token 重合都返回;
-      // 实测 6 条无关查询(红烧肉/签证/kubernetes…)全部被召回,误报率 100%。
-      // 加下限后误报 0、正例 recall@1 仍 98%(代价见 constants.ts 该常量注释)。
-      // 用「证据词元命中数」而非分数阈值:分数随 N/idf 漂移(同一份探针在
-      // fixture 最优 31.94、真实库 40.60),写死哪个都会在另一套数据上失效。
-      { minEvidenceMatched: MEMORY_SEARCH_MIN_EVIDENCE },
-    );
+    const index = buildMemorySearchIndex(pool);
     const byId = new Map(pool.map((e) => [e.id, e]));
     for (const hit of index.search(query, searchN)) {
       const e = byId.get(hit.id);

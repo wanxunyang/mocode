@@ -35,7 +35,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { getSandboxRoot } from '../sandbox/root.js';
 import { buildAnchor, evaluateAnchor, resolveAnchorPath } from './anchor.js';
-import { loadAll, replaceAnchors } from './store.js';
+import { loadAll, replaceAnchors, type MemoryEntry } from './store.js';
 
 /**
  * 扫描时跳过的目录。
@@ -155,7 +155,7 @@ export interface RelocateScan {
  * 符号级 missing（文件还在、符号没了）刻意不处理：那不是搬家，改名后的符号与新语义
  * 无法从路径推断，只能人工改记忆。
  */
-export function collectRelocationProposals(root?: string): RelocateScan {
+export function collectRelocationProposals(root?: string, entries: readonly MemoryEntry[] = loadAll()): RelocateScan {
   const base = workspaceRoot(root);
   const index = indexWorkspace(base);
   const scan: RelocateScan = {
@@ -167,7 +167,7 @@ export function collectRelocationProposals(root?: string): RelocateScan {
     truncated: index.truncated,
   };
 
-  for (const e of loadAll()) {
+  for (const e of entries) {
     if (e.status !== 'active' || !e.anchors || e.anchors.length === 0) continue;
     for (const anchor of e.anchors) {
       if ((anchor.kind ?? 'file') !== 'file') continue;

@@ -956,16 +956,17 @@ export function formatReflectResult(r: ReflectResult): string {
  * 记忆关闭时反思毫无意义(没有可存的地方),且会误打日志、误弹摘要,故一并短路。
  * repl 轮末调:与下一轮 agent 并发跑,不阻塞。
  */
-export function kickoffReflection(transcript: string, manual: boolean = false): void {
-  if (inflight) return;
-  if (!isMemoryEnabled()) return;
+export function kickoffReflection(transcript: string, manual: boolean = false): boolean {
+  if (inflight) return false;
+  if (!isMemoryEnabled()) return false;
   if (!manual) {
-    if (!config.autoReflect) return;
-    if (autoReflectCount >= MAX_AUTO_REFLECTS) return;
-    if (!hasSubstantialUserContent(transcript)) return;
+    if (!config.autoReflect) return false;
+    if (autoReflectCount >= MAX_AUTO_REFLECTS) return false;
+    if (!hasSubstantialUserContent(transcript)) return false;
     autoReflectCount++;
   }
   startReflection(transcript);
+  return true;
 }
 
 /** 真正发起一次后台反思,占用在飞槽位。kickoff 与退出兜底共用同一份落地逻辑。

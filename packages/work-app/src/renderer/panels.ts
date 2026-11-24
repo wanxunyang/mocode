@@ -1064,23 +1064,28 @@ async function loadAnchorDetail(details: HTMLDetailsElement, canWrite: boolean, 
   target.innerHTML = `<p>${escapeHtml(str(entry.summary))}</p><pre class="status-output">${escapeHtml(str(entry.body))}</pre>` +
     anchors.map((anchor, index) => {
       const status = t(ANCHOR_STATUS[str(anchor.status)] ?? 'memory.anchorUnknown');
-      const showTarget = anchor.kind === 'file' || anchor.kind === 'dir';
+      const movedTo = str(anchor.movedTo);
+      const showTarget = Boolean(movedTo) || (anchor.status !== 'missing' && (anchor.kind === 'file' || anchor.kind === 'dir'));
       return `<div class="panel-row"><div class="panel-row-body">
         <span class="panel-row-title">${escapeHtml(str(anchor.label))}</span>
         <span class="panel-row-sub" title="${escapeHtml(str(anchor.detail))}">${escapeHtml(status)}</span>
+        ${movedTo ? `<span class="panel-row-sub">${escapeHtml(t('memory.anchorMovedTo', { path: movedTo }))}</span>` : ''}
         </div><div class="panel-row-actions">
         ${showTarget ? `<button class="btn-ghost" data-open-anchor="${index}">${escapeHtml(t('memory.openAnchor'))}</button>` : ''}
-        ${canWrite && anchor.token ? `<button class="btn-ghost" data-refresh-anchor="${index}">${escapeHtml(t('memory.refreshAnchor'))}</button>` : ''}
+        ${canWrite && anchor.token ? `<button class="btn-ghost" data-refresh-anchor="${index}">${escapeHtml(t(movedTo ? 'memory.relocateAnchor' : 'memory.refreshAnchor'))}</button>` : ''}
         </div></div>`;
     }).join('');
   target.querySelectorAll<HTMLButtonElement>('[data-open-anchor]').forEach((button) => {
     const anchor = anchors[Number(button.dataset.openAnchor)];
-    button.onclick = () => openAnchorPath(str(anchor.path), anchor.kind === 'dir' ? 'directory' : 'file');
+    button.onclick = () => openAnchorPath(str(anchor.movedTo) || str(anchor.path), anchor.kind === 'dir' ? 'directory' : 'file');
   });
   target.querySelectorAll<HTMLButtonElement>('[data-refresh-anchor]').forEach((button) => {
     const anchor = anchors[Number(button.dataset.refreshAnchor)];
     button.onclick = async () => {
-      if (!window.confirm(t('memory.confirmAnchor', { path: str(anchor.label) }))) return;
+      const movedTo = str(anchor.movedTo);
+      const label = str(anchor.label);
+      const confirmation = movedTo ? t('memory.confirmRelocate', { from: label, to: movedTo }) : t('memory.confirmAnchor', { path: label });
+      if (!window.confirm(confirmation)) return;
       button.disabled = true;
       const update = await request({ type: 'memory', action: 'refresh_anchor', entryId, entryScope, anchorToken: anchor.token, confirm: true });
       const failure = errorOf(update);
@@ -1095,9 +1100,30 @@ async function loadAnchorDetail(details: HTMLDetailsElement, canWrite: boolean, 
   });
 }
 
+const ORPHAN_ACTION: Record<string, LocaleKey> = {
+  drop: 'memory.orphanDrop', merge: 'memory.orphanMerge', anchor: 'memory.orphanAttach', review: 'memory.orphanManual',
+};
+
+function graphOrphanRows(edges: Record<string, unknown>[], canWrite: boolean): string {
+  const { t, escapeHtml } = need();
+  return edges.map((edge, index) => {
+    const src = (edge.src ?? {}) as Record<string, unknown>;
+    const dst = (edge.dst ?? {}) as Record<string, unknown>;
+    const title = `${str(src.name)} → ${str(edge.relation)} → ${str(dst.name)}`;
+    const verb = t(ORPHAN_ACTION[str(edge.verdict)] ?? 'memory.orphanManual');
+    const candidates = Array.isArray(edge.candidates) ? edge.candidates as Record<string, unknown>[] : [];
+    return `<details><summary>${escapeHtml(title)} · ${escapeHtml(memoryScopeLabel(str(edge.scope)))}</summary>
+      <div class="panel-row"><div class="panel-row-body">
+      ${edge.fact ? `<span class="panel-row-title">${escapeHtml(str(edge.fact))}</span>` : ''}
+      <span class="panel-row-sub">${escapeHtml(str(edge.reason))}</span>
+      ${candidates.length ? `<span class="panel-row-sub">${escapeHtml(t('memory.orphanCandidates', { names: candidates.map((item) => str(item.name)).join(', ') }))}</span>` : ''}
+      </div>${canWrite && edge.token ? `<div class="panel-row-actions"><button type="button" class="btn-ghost" data-resolve-orphan="${index}">${escapeHtml(verb)}</button></div>` : ''}</div></details>`;
+  }).join('');
+}
+
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
-  type MemoryTab = 'overview' | 'profile' | 'health' | 'audit';
+  type MemoryTab = 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit';
   /** 类型过滤只影响概览的客户端展示，切 tab 仍然保留。 */
   let typeFilter = 'all';
 
@@ -1116,6 +1142,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
         <button class="${tab === 'overview' ? 'active' : ''}" data-tab="overview">${api.t('memory.overview')}</button>
         <button class="${tab === 'profile' ? 'active' : ''}" data-tab="profile">${api.t('memory.profile')}</button>
         <button class="${tab === 'health' ? 'active' : ''}" data-tab="health">${api.t('memory.health')}</button>
+        <button class="${tab === 'graph_orphans' ? 'active' : ''}" data-tab="graph_orphans">${api.t('memory.orphanReview')}</button>
         <button class="${tab === 'audit' ? 'active' : ''}" data-tab="audit">${api.t('memory.audit')}</button>
       </div>` +
           `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-graph">${api.t('memory.openGraph')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
@@ -1131,6 +1158,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     }
 
     let body = '';
+    const orphans = tab === 'graph_orphans' && Array.isArray(payload.edges) ? payload.edges as Record<string, unknown>[] : [];
     if (tab === 'overview') {
       const counts = (payload.counts ?? {}) as Record<string, unknown>;
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
@@ -1157,16 +1185,36 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       body = `<div class="settings-block"><pre class="status-output">${api.escapeHtml(lines.join('\n'))}</pre></div>`;
       const issues = Array.isArray(payload.anchorIssues) ? payload.anchorIssues : [];
       if (issues.length) body += `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.anchorReview')}</b></div>${anchorIssueRows(issues)}</div>`;
+    } else if (tab === 'graph_orphans') {
+      body = `<div class="settings-block">${orphans.length
+        ? `<p class="panel-note">${api.escapeHtml(api.t('memory.orphansShown', { shown: orphans.length, total: num(payload.total) }))}</p>${graphOrphanRows(orphans, enabled && !paused)}`
+        : emptyBlock(api.t('memory.noOrphans'))}</div>`;
     } else {
       const records = Array.isArray(payload.records) ? (payload.records as Array<Record<string, unknown>>) : [];
       body = `<div class="settings-block">${
         records.length
-          ? records.map((record) => `<div class="panel-row"><div class="panel-row-body"><span class="panel-row-title">${api.escapeHtml(str(record.action) || str(record.op))}</span><span class="panel-row-sub">${api.escapeHtml(str(record.entryId ?? record.id))} · ${api.escapeHtml(whenText(str(record.at ?? record.ts)))}</span></div></div>`).join('')
+          ? records.map((record) => {
+            const ids = Array.isArray(record.ids) ? record.ids.map(str).join(', ') : str(record.entryId ?? record.id);
+            const meta = [ids, whenText(str(record.at ?? record.ts)), str(record.detail)].filter(Boolean).join(' · ');
+            return `<div class="panel-row"><div class="panel-row-body"><span class="panel-row-title">${api.escapeHtml(str(record.action) || str(record.op))}</span><span class="panel-row-sub">${api.escapeHtml(meta)}</span></div></div>`;
+          }).join('')
           : emptyBlock(api.t('memory.noAudit'))
       }</div>`;
     }
 
     container.innerHTML = head + banner + body;
+    container.querySelectorAll<HTMLButtonElement>('[data-resolve-orphan]').forEach((button) => {
+      const edge = orphans[Number(button.dataset.resolveOrphan)];
+      button.onclick = async () => {
+        if (!window.confirm(api.t('memory.confirmOrphan', { reason: str(edge.reason) }))) return;
+        button.disabled = true;
+        const result = await request({ type: 'memory', action: 'resolve_graph_orphan', entryId: edge.edgeId, reviewToken: edge.token, confirm: true });
+        const error = errorOf(result);
+        if (error) api.toast('error', error, 6000);
+        else api.toast('success', api.t('memory.orphanResolved'));
+        if (button.isConnected) void draw('graph_orphans', query);
+      };
+    });
     container.querySelectorAll<HTMLDetailsElement>('[data-anchor-entry]').forEach((details) => {
       details.ontoggle = () => {
         if (details.open) void loadAnchorDetail(details, enabled && !paused, () => void draw('health', query));

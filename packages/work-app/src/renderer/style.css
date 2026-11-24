@@ -57,10 +57,7 @@ body { font-size: var(--text-md); overflow: hidden; }
 /* app-shell 必须盖在壁纸层之上（见下方 .app-shell 规则里的 z-index）；它本身没有背景色，
  * 所以这里的层级只影响命中顺序，不影响哪块面透出。 */
 
-/* 透出壁纸的只有三处“框架面”：主区、侧栏、顶栏，加上主区里的正文表面（见下方
- * 「输出区 markdown 表面」）。其余承载阅读/操作的面（.composer 以外的弹窗、
- * .inspector、.extensions-view、终端）一律保持实色 —— xterm 自己拿 --surface-content
- * 画底，开了半透明会直接不可读。 */
+/* 主区、侧栏、顶栏是壁纸上的框架面。各面板的壁纸态样式见对应组件。 */
 /* 三个框架面统一带走时过渡：壁纸图是异步到的，dataset 翻到 on 的瞬间如果背景色硬跳，
  * 画面会先白一下再淡入图片。 */
 .workspace, .sidebar, .titlebar { transition: background-color var(--dur-long) var(--ease-out); }
@@ -525,9 +522,11 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *
  * ⚠ 这一档是定稿，用户明确要求「这个弹层不用再改」——「再实一点」指的是点进六个
  * 模块后的检查器面板（下文的 .inspector），不是这块弹层。改档前先看清对象。 */
-:root[data-wallpaper="on"] .tools-menu {
+:root[data-wallpaper="on"] :is(.tools-menu, .extensions-view) {
   background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 42%)), transparent);
   backdrop-filter: blur(16px) saturate(1.15);
+}
+:root[data-wallpaper="on"] .tools-menu {
   border-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
   box-shadow: 0 8px 28px oklch(0% 0 0 / 0.22);
 }
@@ -2610,6 +2609,20 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 
 .extensions-view { position: absolute; z-index: var(--z-page); inset: 0; display: flex; flex-direction: column; background: var(--surface-content); animation: fade-in var(--dur-short) var(--ease-out) both; }
 .extensions-view.hidden { display: none; }
+
+/* 扩展页与工具箱共用磨砂底。隐藏被覆盖的内容，同时保留会话区尺寸和滚动位置。 */
+:root[data-wallpaper="on"] .workspace:has(> .extensions-view:not(.hidden)) > :is(.workspace-actions, .sidebar-floating-toggle, .empty-state, .thread, .inspector, .composer-area) {
+  visibility: hidden;
+}
+:root[data-wallpaper="on"] .extensions-view :is(.settings-row:not(.active), .memory-card, .panel-tabs button.active, .btn-ghost) {
+  background-color: color-mix(in oklab, var(--surface-raised) 40%, transparent);
+}
+:root[data-wallpaper="on"] .extensions-view :is(.field-input, .settings-empty, .panel-tabs, .memory-stat, .memory-filter:not(.active)) {
+  background-color: color-mix(in oklab, var(--surface-sunken) 40%, transparent);
+}
+:root[data-wallpaper="on"] .extensions-view :is(.settings-row:not(.active), .settings-add, .btn-ghost, .extensions-header .icon-button):hover {
+  background-color: color-mix(in oklab, var(--surface-hover) 55%, transparent);
+}
 
 .extensions-header { height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-sm); padding: 0 var(--space-md); border-bottom: var(--rule-soft); }
 .extensions-header .icon-button { width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
