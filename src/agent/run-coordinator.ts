@@ -15,8 +15,9 @@ import { isMemoryEnabled } from '../config/index.js';
 import { isProactiveEnabled, proactiveHint } from '../memory/proactive.js';
 import { ADD_TOOL_GROUPS_TOOL_NAME } from '../config/profiles.js';
 import { defaultAgentRuntimeContext, type AgentRuntimeContext } from './runtime-context.js';
-import type { AgentRunOptions, AgentRunResult } from './run-contracts.js';
+import type { AgentRunOptions, AgentRunResult, ContentPart } from './run-contracts.js';
 import { buildMentionedFilesReminder } from './mentioned-files.js';
+import { composeTaskContract } from './task-contract.js';
 import { runModelTurn } from './model-turn.js';
 import { runToolTurn } from './tool-turn.js';
 import { createShortPathCompletion } from './short-path-completion.js';
@@ -219,17 +220,35 @@ export async function runAgentCoreLegacy(
   cancellationLifecycle.checkpoint();
   let hasLiveUserUpdates = false;
   let steeringOpeningPending = false;
+  // 任务契约:原始需求 A + 运行中收到的补充 B/C/…。**只活在 ephemeral 段**,不改写 history、
+  // 不合并 user 轮——A 在会话里永远是用户当初写的那一句，回滚按 userIndex 计数才不会错位。
+  // 组合规则集中在 task-contract.ts（压成一行、条数上限、后到覆盖先到），这里只管收集。
+  // 动机:2026-11-25 用户反馈「引导应该和最初那条一起起作用,不该像新起一个任务」。
+  const contractUpdates: string[] = [];
+  const textOfTurn = (content: string | ContentPart[]): string =>
+    typeof content === 'string'
+      ? content
+      : content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
+  const originalRequest = opts.continueFromHistory ? '' : textOfTurn(opts.userInput);
+  /** 契约段每次现拼：清单变长、超上限时自动跟着变，不缓存。 */
+  const buildTaskContract = (): string => composeTaskContract({ original: originalRequest, updates: contractUpdates });
   const liveUpdateReminder =
     '## Live user updates — continue the current task\n' +
     'The user sent additional messages while this task was running. Treat these messages as updates to the same ongoing task. ' +
     'Consider the original request and all subsequent user updates together, preserving earlier requirements that were not changed. ' +
+    'Where a newer update conflicts with an earlier requirement, the newer one supersedes it; the earlier one is void, so do not satisfy both. ' +
     'Use the existing conversation, completed work, and tool results to continue from the current progress. ' +
-    'Apply newer corrections where they conflict with earlier requirements. Do not abandon unfinished work or restart from scratch merely because a new message arrived. ' +
+    'Do not abandon unfinished work or restart from scratch merely because a new message arrived. ' +
     'Only stop or replace the original task when the user explicitly asks to cancel, stop, or switch tasks. ' +
     'Before the final response, check that both the original request and the applicable updates have been addressed.';
   const acceptUserMessages = (): boolean => {
     const messages = opts.drainUserMessages?.() ?? [];
-    for (const content of messages) historyManager.appendUserTurn(content);
+    for (const content of messages) {
+      historyManager.appendUserTurn(content);
+      // 收集原文，压行与条数上限由 composeTaskContract 统一处理（规则集中在一处）。
+      const clause = textOfTurn(content).trim();
+      if (clause) contractUpdates.push(clause);
+    }
     if (messages.length > 0) {
       hasLiveUserUpdates = true;
       steeringOpeningPending = true;
@@ -337,6 +356,7 @@ export async function runAgentCoreLegacy(
           memoryRecall,
           mentionedFilesReminder,
           liveUpdateReminder: hasLiveUserUpdates ? liveUpdateReminder : undefined,
+          taskContract: buildTaskContract() || undefined,
           // #convergence A:一次性提醒,取走即清空;未踩线时是 undefined。
           noProgressReminder: progressGuard.takeReminder(),
           cacheState: modelCacheState,

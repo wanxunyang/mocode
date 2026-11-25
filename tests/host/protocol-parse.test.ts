@@ -84,6 +84,21 @@ test('桌面运行保留本轮模式与自动批准选项，压缩保留会话�
   assert.deepEqual(parseCommand(compact), compact);
 });
 
+test('run 的 delivery 只认白名单，缺省不带字段', () => {
+  const run = { id: 'task', type: 'run', prompt: 'review', sessionId: 'saved' };
+  assert.deepEqual(parseCommand({ ...run, delivery: 'steer' }), { ...run, attachments: undefined, delivery: 'steer' });
+  assert.deepEqual(parseCommand({ ...run, delivery: 'next-turn' }), {
+    ...run,
+    attachments: undefined,
+    delivery: 'next-turn',
+  });
+  // 缺省 = steer，不在命令里造字段（旧客户端与旧 host 的线上形状保持一致）。
+  assert.deepEqual(parseCommand(run), { ...run, attachments: undefined });
+  // 拼错的值必须 fail-closed，不能悄悄退化成 steer（那会让「排到下一轮」变成「打断本轮」）。
+  assert.equal(parseCommand({ ...run, delivery: 'queue' }), null);
+  assert.equal(parseCommand({ ...run, delivery: 1 }), null);
+});
+
 test('sessions：action 白名单 + limit 上限钳制', () => {
   const list = parseCommand({ id: 's1', type: 'sessions', action: 'list', limit: 20 });
   assert.deepEqual(list, {

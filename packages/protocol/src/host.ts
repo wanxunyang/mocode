@@ -43,6 +43,13 @@ export interface HostAttachment {
 export type HostMode = 'auto' | 'plan';
 
 /**
+ * 运行中追加消息的投递方式（见 HostCommand 的 run.delivery）。
+ * 与 Codex 的两档同义：steer 并入本轮，next-turn 排到下一轮。
+ * 没有在跑的 run 时两者等价 —— 直接开一轮。
+ */
+export type HostRunDelivery = 'steer' | 'next-turn';
+
+/**
  * 会话面板动作。list/search 只读；resume 切换当前会话；fork 不改当前会话。
  * workspaces 列出 mocode 用过的全部工作空间（~/.mocode/workspaces.jsonl），
  * 供 GUI 选择「看哪个工作空间的会话」——终端每进一个目录就登记一次，这份登记是跨端共享的。
@@ -103,6 +110,13 @@ export type HostCommand =
       /** 本轮自动批准常规工具操作。 */
       autoApprove?: boolean;
       memorySemantic?: boolean;
+      /**
+       * 本轮已在运行时，这条消息怎么投递（缺省 steer，旧客户端行为不变）：
+       *   steer     = 并入当前 run，在下一个 step 边界被消费（Codex 的运行中 Enter）。
+       *   next-turn = 排到当前 run 之后，本轮收尾后自动开下一轮（Codex 的运行中 Tab）。
+       * 没有在跑的 run 时两者等价：直接开一轮。
+       */
+      delivery?: HostRunDelivery;
     }
   | { id: string; type: 'cancel' }
   | { id: string; type: 'memory_semantic_result'; hits: string[] }

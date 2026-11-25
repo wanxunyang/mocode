@@ -131,6 +131,9 @@
           <div id="composer-plan" class="composer-mode-row hidden" role="status">
             <span class="composer-mode-badge"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="composer.planMode">计划模式</span></span>
           </div>
+          <!-- 运行中追加消息的去向：并入本轮几条、排到下一轮几条。没有内容时整行隐藏。
+               放在输入卡正上方与计划模式同一条视觉带，因为它是「我这条发出去会怎样」的即时回答。 -->
+          <div id="composer-queue" class="composer-mode-row composer-queue-row hidden" role="status" aria-live="polite"></div>
           <div class="composer">
             <div id="attachment-list" class="attachment-list"></div>
             <div id="composer-text-list" class="attachment-list composer-text-list"></div>

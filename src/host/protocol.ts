@@ -3,6 +3,7 @@ import type {
   HostCommand,
   HostMemoryAction,
   HostMode,
+  HostRunDelivery,
   HostSessionAction,
   HostSessionScope,
   HostSettingValue,
@@ -65,6 +66,8 @@ const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
   'reflect',
 ];
 const MODES: readonly HostMode[] = ['auto', 'plan'];
+/** 运行中追加消息的投递方式白名单：拼错/未知取值一律 fail-closed（parseCommand 返回 null）。 */
+const RUN_DELIVERIES: readonly HostRunDelivery[] = ['steer', 'next-turn'];
 
 /** 正整数上限解析：非法/负数一律 undefined，交给 host 侧用默认值。 */
 function positiveInt(value: unknown, max = 10_000): number | undefined {
@@ -124,6 +127,8 @@ export function parseCommand(value: unknown): HostCommand | null {
   if (input.type === 'run' && typeof input.prompt === 'string') {
     const mode = oneOf(input.mode, MODES);
     if (input.mode !== undefined && !mode) return null;
+    const delivery = oneOf(input.delivery, RUN_DELIVERIES);
+    if (input.delivery !== undefined && !delivery) return null;
     return {
       id,
       type: 'run',
@@ -131,6 +136,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
       attachments: parseAttachments(input.attachments),
       ...(mode ? { mode } : {}),
+      ...(delivery ? { delivery } : {}),
       ...(typeof input.autoApprove === 'boolean' ? { autoApprove: input.autoApprove } : {}),
       ...(input.memorySemantic === true ? { memorySemantic: true } : {}),
     };

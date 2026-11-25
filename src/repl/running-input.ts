@@ -22,6 +22,12 @@ let currentAbort: AbortController | null = null;
 let listening = false; // onRunningKey 是否处于挂载期(start → stop 之间)
 /** Submitted updates waiting for the next safe boundary of the current run. */
 const steeringMessages: string[] = [];
+/**
+ * delivery=next-turn 的提交：不进当前轮的 steering 队列（那会在下一个 step 边界被消费，
+ * 等于本轮立刻受益），而是在本轮结束后由主循环当成下一轮输入取走。
+ * 与 host 侧 nextTurnQueue 同一语义，只是这里排的是终端这一侧。
+ */
+const queuedTurns: string[] = [];
 
 export function submitSteeringMessage(text: string): void {
   if (text.trim() && !text.trimStart().startsWith('/')) steeringMessages.push(text);
@@ -29,6 +35,16 @@ export function submitSteeringMessage(text: string): void {
 
 export function drainSteeringMessages(): string[] {
   return steeringMessages.splice(0);
+}
+
+/** 运行中按 Tab 提交：排到本轮之后。空内容 / 斜杠命令不入队（斜杠命令要显式确认）。 */
+export function submitQueuedTurn(text: string): void {
+  if (text.trim() && !text.trimStart().startsWith('/')) queuedTurns.push(text);
+}
+
+/** 主循环在进入 INPUT 态之前取一条排队轮次；没有就返回 undefined。 */
+export function takeQueuedTurn(): string | undefined {
+  return queuedTurns.shift();
 }
 
 /** 运行态打开的输入面板(Ctrl+G);非 null = 面板仍开着。主循环进 INPUT 态前须等它关闭,否则两个 keypress 监听抢键。 */
@@ -208,6 +224,18 @@ function onRunningKey(_str: string, key?: Key): void {
     runningInput = '';
     runningCursor = 0;
     paint(); // 清空已提交的运行态输入
+    return;
+  }
+  // Tab:排到下一轮（与本轮 steer 分开）。与 Codex 的「Enter 并入本轮 / Tab 排队」同义：
+  // 只是记下来下一轮做，不该打断当前这轮。
+  if (key.name === 'tab') {
+    const text = runningInput.trim();
+    if (!text) return;
+    if (runningInput.trimStart().startsWith('/')) return;
+    submitQueuedTurn(runningInput);
+    runningInput = '';
+    runningCursor = 0;
+    paint();
     return;
   }
   // 可打印字符(>= 空格,非 ctrl/meta)→ 光标处插入 + 非 dim 回显(与空闲态一致)

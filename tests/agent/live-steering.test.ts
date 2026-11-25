@@ -129,6 +129,17 @@ for (const pipeline of ['legacy', 'staged'] as const) {
         assert.match(tail, /## Steering opening/);
         assert.match(tail, /## Live user updates/);
         assert.doesNotMatch(tail, /## Silent work|## Opening analysis/);
+        // 每批引导必须要求一句可见回应，且不得退回「需要工具才说」的条件句。
+        assert.match(tail, /MUST begin/);
+        assert.doesNotMatch(tail, /If you need tools/);
+        // 提示词里不出现任何示范句式（用户给的例句只是举例，不能当模板）。
+        assert.doesNotMatch(tail, /收到|I received your update\./);
+        // 任务契约：原始目标 + 编号修正清单，且排在 Live user updates 之前。
+        assert.match(tail, /## Current task contract/);
+        assert.match(tail, /Original request: original/);
+        assert.match(tail, /\[1\] 要能交互/);
+        assert.match(tail, /\[2\] 用户能点/);
+        assert.ok(tail.indexOf('## Current task contract') < tail.indexOf('## Live user updates'));
         assert.deepEqual(
           history.filter((message) => message.role === 'user').map((message) => message.content),
           ['original', '要能交互', '用户能点'],
@@ -249,6 +260,24 @@ test('TUI accepts live updates and never submits slash commands to the agent', a
   submitSteeringMessage('add captcha');
   assert.deepEqual(drainSteeringMessages(), ['use Chinese', 'add captcha']);
   assert.deepEqual(drainSteeringMessages(), []);
+});
+
+test('TUI 的 Tab 队列与 Enter 并入是两条独立通道', async () => {
+  const { submitSteeringMessage, submitQueuedTurn, drainSteeringMessages, takeQueuedTurn } = await import(
+    '../../src/repl/running-input.js'
+  );
+  drainSteeringMessages();
+  while (takeQueuedTurn()) {
+    /* 清空上一次测试可能残留的队列 */
+  }
+  submitSteeringMessage('join this run');
+  submitQueuedTurn('run after this one');
+  submitQueuedTurn('/clear'); // 斜杠命令不入队：它需要空闲态显式确认
+  // Enter 通道拿到的只有并入本轮的那条，排队那条不能混进来。
+  assert.deepEqual(drainSteeringMessages(), ['join this run']);
+  // 排队通道按 FIFO 一条条取出，且只在主循环里被消费。
+  assert.equal(takeQueuedTurn(), 'run after this one');
+  assert.equal(takeQueuedTurn(), undefined);
 });
 
 test('unconsumed TUI updates become a draft on stop instead of starting another turn', async () => {

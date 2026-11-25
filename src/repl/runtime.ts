@@ -75,6 +75,7 @@ import {
   clearRunningInput,
   waitForRunningComposer,
   drainSteeringMessages,
+  takeQueuedTurn,
 } from './running-input.js';
 
 // ── 斜杠命令树已移到 ./commands.ts ──
@@ -1013,36 +1014,42 @@ export async function startRepl(
     // 后下一条 ❯ 气泡紧贴确认文案；已有多余空行也会收敛为恰好一行。
     if (hasSubmittedInput) layout.normalizeInputBoundary();
     layout.enterInputMode(t('repl.idle'));
-    try {
-      const picked = await promptWithSlashMenu({
-        prompt: PROMPT,
-        commands: buildSlashCommands(),
-        onCycleMode: cycleMode,
-        onPasteImage: pasteImageFromClipboard,
-        hasPendingAttachments: () => pendingAttachments.length > 0,
-        clearPendingAttachments: () => {
-          pendingAttachments = [];
-          syncPendingAttachChips();
-        },
-        // 第二输入源（supervise 派活 / 插话）：只在空闲输入框里取，人正在打字时不抢。
-        // 不传就是零行为变化——手敲 mocode 永远走不到这支分支。
-        ...(hooks.takeExternalTurn ? { takeExternalTurn: hooks.takeExternalTurn } : {}),
-        ...(hooks.externalExitRequested ? { externalExitRequested: hooks.externalExitRequested } : {}),
-        // Ctrl+R / Ctrl+P 历史搜索候选源:惰性工厂——当前会话内存 queryHistory + 最近落盘会话,
-        // 聚合要读盘,只有面板真正打开(Ctrl+R/P)才求值,平常轮次零开销
-        history: () => collectQueryHistory(queryHistory).map((e) => e.text),
-        // /rollback 预填优先;否则上一轮运行中 typeahead 打的字 → 预填进输入框,用户可改可发
-        ...(pendingPrefill
-          ? { initialLines: pendingPrefill }
-          : getRunningInput()
-            ? { initialLines: [getRunningInput()] }
-            : {}),
-      });
-      if (picked === null) break; // 空 prompt Ctrl+D
-      input = picked;
-    } catch {
-      break; // Ctrl+C(SIGINT)/ 异常 → 退出
-    }
+    // 运行中按 Tab 排队的轮次排在最前：它就是「下一轮」，不该再等用户敲一遍。
+    // 取走即消费（takeQueuedTurn 是 shift），本轮结束前用户再按 Tab 排的会排到下下轮。
+    const queuedTurn = takeQueuedTurn();
+    if (queuedTurn) {
+      input = [queuedTurn];
+    } else
+      try {
+        const picked = await promptWithSlashMenu({
+          prompt: PROMPT,
+          commands: buildSlashCommands(),
+          onCycleMode: cycleMode,
+          onPasteImage: pasteImageFromClipboard,
+          hasPendingAttachments: () => pendingAttachments.length > 0,
+          clearPendingAttachments: () => {
+            pendingAttachments = [];
+            syncPendingAttachChips();
+          },
+          // 第二输入源（supervise 派活 / 插话）：只在空闲输入框里取，人正在打字时不抢。
+          // 不传就是零行为变化——手敲 mocode 永远走不到这支分支。
+          ...(hooks.takeExternalTurn ? { takeExternalTurn: hooks.takeExternalTurn } : {}),
+          ...(hooks.externalExitRequested ? { externalExitRequested: hooks.externalExitRequested } : {}),
+          // Ctrl+R / Ctrl+P 历史搜索候选源:惰性工厂——当前会话内存 queryHistory + 最近落盘会话,
+          // 聚合要读盘,只有面板真正打开(Ctrl+R/P)才求值,平常轮次零开销
+          history: () => collectQueryHistory(queryHistory).map((e) => e.text),
+          // /rollback 预填优先;否则上一轮运行中 typeahead 打的字 → 预填进输入框,用户可改可发
+          ...(pendingPrefill
+            ? { initialLines: pendingPrefill }
+            : getRunningInput()
+              ? { initialLines: [getRunningInput()] }
+              : {}),
+        });
+        if (picked === null) break; // 空 prompt Ctrl+D
+        input = picked;
+      } catch {
+        break; // Ctrl+C(SIGINT)/ 异常 → 退出
+      }
     pendingPrefill = null; // 预填已消费,清空
     clearRunningInput(); // 预填已消费,清空(下轮运行态从空开始)
 

@@ -105,6 +105,12 @@ let activeRun: {
   pending: Array<string | ContentPart[]>;
   autoApprove: boolean;
 } | null = null;
+/**
+ * delivery:'next-turn' 的指令在本轮结束后才跑，所以不能进 activeRun.pending（那会在下一个
+ * step 边界被消费，等于 steer）。这里按到达顺序排队，run() 的 finally 收尾后依次起下一轮。
+ * 存原始 prompt/attachments 而不是 ContentPart[]：下一轮要当一次真实的 run 重新走路由。
+ */
+const nextTurnQueue: Array<Extract<HostCommand, { type: 'run' }>> = [];
 let manualCompacting = false;
 let closing = false;
 const hostClosedReason = new DOMException('Host input closed.', 'AbortError');
@@ -527,9 +533,22 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
   if (activeRun) {
     if (activeRun.id !== command.id || activeRun.controller.signal.aborted)
       return error('The active run cannot accept this message.', command.id);
+    // next-turn：本轮不消费，排到本轮收尾之后。其余（含缺省 steer）进 pending，
+    // 由 run-coordinator 在下一个 step 边界取走 —— 这是「并入本轮」与「排到下一轮」的分界线。
+    if (command.delivery === 'next-turn') {
+      // 这里**不** push queryHistory：排队的那一轮真正开跑时 run() 会 push 一次，
+      // 提前记一遍会让搜索历史里出现两条同样的查询。
+      nextTurnQueue.push(command);
+      emit(
+        'message_received',
+        { pending: activeRun.pending.length, queued: nextTurnQueue.length, delivery: 'next-turn' },
+        command.id,
+      );
+      return;
+    }
     activeRun.pending.push(inputForRun(command));
     queryHistory.push(command.prompt);
-    emit('message_received', { pending: activeRun.pending.length }, command.id);
+    emit('message_received', { pending: activeRun.pending.length, delivery: 'steer' }, command.id);
     return;
   }
   if (!command.prompt.trim() && !command.attachments?.length) return;
@@ -699,6 +718,11 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       persistSession();
     }
     activeRun = null;
+    // 本轮到这儿才算真的结束：排队等下一条 next-turn 指令。必须放在 activeRun 置空之后，
+    // 否则被排队的指令会被当成「又一个 activeRun」的 steer 消息。
+    // 用户主动 cancel 也照跑：排队时他说的是「这条下一轮再处理」，不是「取消它」。
+    const queued = !closing ? nextTurnQueue.shift() : undefined;
+    if (queued) void run({ ...queued, delivery: 'steer' });
   }
 }
 

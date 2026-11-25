@@ -350,6 +350,7 @@ const inspectorTitle = $('#inspector-title'); const inspectorTabs = $('#inspecto
 const composerArea = $('.composer-area');
 const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
+const composerQueue = $('#composer-queue');
 const permissionButton = $('#permission-button') as HTMLButtonElement;
 const permissionLabel = $('.permission-label');
 const permissionMenu = $('#permission-menu');
@@ -435,6 +436,10 @@ interface TaskStream {
   planExpanded?: boolean;
   /** 完成态的停留计时器：全部完成先展示再收起，不瞬间消失。 */
   planTimer?: ReturnType<typeof setTimeout> | null;
+  /** 运行中按 Tab 排到下一轮的消息条数（host 的 nextTurn 队列在本任务的镜像）。 */
+  queuedTurns?: number;
+  /** 运行中已并入本轮的补充条数（message_received 事件回填，UI 只用于提示行）。 */
+  joinedTurns?: number;
 }
 const streams = new Map<string, TaskStream>();
 
@@ -3876,6 +3881,27 @@ async function rollbackToMessage(message: HTMLElement): Promise<void> {
 }
 
 /**
+ * 运行中点「编辑」时被暂存的消息：停轮之后才真的进入编辑态。
+ *
+ * 为什么不在点的时候就打开编辑框：编辑提交要截断到那条消息之前，而截断会重启该任务的
+ * host（见 main.ts 的 work:rollback）。当前轮还在跑时截断，等于在一轮写到一半时把它的
+ * 会话底稿抽走 —— 所以必须先停下、等 run_aborted 到达，再打开编辑框。
+ */
+let pendingEditMessage: HTMLElement | null = null;
+
+/**
+ * 停下当前轮，为「改这条并重跑」让路。
+ * 用户点编辑表达的是「这条前提错了」，本轮继续跑下去只会用错前提做更多工作，
+ * 所以这里直接 cancel，而不是提示「请先停止」。
+ */
+function stopRunForEdit(taskId: string, message: HTMLElement): void {
+  if (pendingEditMessage) { showToast('info', t('composer.commandBusy')); return; }
+  pendingEditMessage = message;
+  showToast('info', t('toast.editStopsRun'), 3200);
+  window.mocode.send({ type: 'cancel', id: taskId });
+}
+
+/**
  * 原地编辑这条用户消息:气泡换成输入框,Enter 发送、Shift+Enter 换行、Esc 取消。
  * 发送时先截断到这条消息之前(与回滚同一个主进程接口),再用编辑后的文本重跑一轮 ——
  * 所以"改一个字重问"不用再去底部输入框里粘贴一遍。
@@ -3883,7 +3909,13 @@ async function rollbackToMessage(message: HTMLElement): Promise<void> {
  */
 function startMessageEdit(message: HTMLElement): void {
   if (message.classList.contains('is-editing')) return;
-  if (isRunning(viewingTaskId())) { showToast('warn', t('toast.taskRunning')); return; }
+  // 运行中改历史消息 = 作废本轮从头重跑。不能静默改成「稍后再编辑」：用户点编辑的
+  // 意图是「这条前提错了」，那样等于默认他接受继续用错前提跑下去。所以先停下当前轮。
+  const runningTask = viewingTaskId();
+  if (isRunning(runningTask)) {
+    stopRunForEdit(runningTask!, message);
+    return;
+  }
   const wrapper = message.querySelector<HTMLElement>('.message-content');
   if (!wrapper) return;
   const body = wrapper.querySelector<HTMLElement>('.message-body');
@@ -4432,7 +4464,10 @@ function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
   });
 }
 
-async function submit(): Promise<void> {
+/** 运行中追加消息的投递方式；缺省 steer（与 Codex 的 Enter/Tab 同义）。 */
+type RunDelivery = 'steer' | 'next-turn';
+
+async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
   if (submittingPrompt) return;
   const snapshot = snapshotComposer();
   const prompt = mergeComposerText(snapshot.parts, snapshot.text).trim();
@@ -4472,13 +4507,26 @@ async function submit(): Promise<void> {
     if (isRunning(task.id)) {
       const stream = streamFor(task.id);
       stream.items.push({ kind: 'user', text: prompt, attachments: batch });
+      // 两种投递共用同一个气泡外观，但下一轮判定不同：
+      //   steer     → 进本轮 pending，下一个 step 边界被消费；
+      //   next-turn → 排在 host 的 nextTurn 队列，本轮收尾后才跑。
+      // 排队那条也要立刻开助手消息：用户要看见「记下了」，而不是等本轮结束才出现。
       if (viewingTaskId() === task.id) {
         finalizeTurn(activeAssistant);
         activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
         addMessage('user', prompt, batch);
+        if (delivery === 'next-turn') badgeQueuedMessage();
         startAssistantTurn();
       }
-      window.mocode.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
+      if (delivery === 'next-turn') {
+        stream.queuedTurns = (stream.queuedTurns ?? 0) + 1;
+        renderComposerQueue();
+      }
+      window.mocode.send({
+        type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
+        ...composerPreferencesFor(task.id),
+        ...(delivery === 'next-turn' ? { delivery } : {}),
+      });
       return;
     }
     startRun(task, prompt, batch);
@@ -4493,12 +4541,17 @@ async function submit(): Promise<void> {
 function endTaskRun(taskId: string): void {
   clearRunWatchdog(taskId);
   const stream = streams.get(taskId);
-  if (stream) stream.running = false;
+  if (stream) {
+    stream.running = false;
+    // 「已并入本轮 N 条」是本轮的账，本轮结束就翻篇；排队数要留着——
+    // host 收尾会立刻接下一条，那条的 run_started 才负责减一。
+    stream.joinedTurns = 0;
+  }
   if (viewingTaskId() === taskId) {
     setRunning(false);
     slashPicker.refresh();
+    renderComposerQueue();
   }
-
 }
 
 function finish(): void {
@@ -4571,10 +4624,27 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     case 'run_started':
       // 「工具组路由」本身就是一次 LLM 调用 —— 首个 thinking 到来前的空窗必须有人交代。
       applyStatus(stream, viewing, busyStatus('starting', 'status.analyzing'));
+      // 计数按「轮」记账：新的一轮开始，上一轮的并入数归零；若此时队列里还有货，
+      // 说明这一轮正是从队列里取出来的一条（host 收尾时 shift 了一条），队列数减一。
+      stream.joinedTurns = 0;
+      stream.queuedTurns = Math.max(0, (stream.queuedTurns ?? 0) - 1);
+      if (viewing) renderComposerQueue();
       break;
-    case 'message_received':
-      if (viewing) showToast('info', t('toast.steering'), 2600);
+    case 'message_received': {
+      // host 回的是此刻队列的真实长度，渲染层据此显示「并入本轮 N / 排到下一轮 N」。
+      // 不再每次弹 toast：连发几条时 toast 会盖住输入区，而这一行本身已经持续可见。
+      const queued = typeof payload.queued === 'number' ? payload.queued : 0;
+      if (payload.delivery === 'next-turn') {
+        // 队列长度由 host 给，最准。
+        stream.queuedTurns = queued;
+      } else {
+        // 并入本轮是累加的：`pending` 只表示「还没被下一个 step 取走」，
+        // 被取走后归零，用它当计数会让提示行在下一步凭空消失。
+        stream.joinedTurns = (stream.joinedTurns ?? 0) + 1;
+      }
+      if (viewing) renderComposerQueue();
       break;
+    }
     case 'tool_route':
       applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
       break;
@@ -4717,13 +4787,19 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       void jumpToPendingTask(taskId);
       break;
     }
-    case 'run_aborted':
+    case 'run_aborted': {
       // 中止也己经花掉 tokens，同样要收尾（并让会话累计重新读盘）。
       settleTurnUsage(stream, taskId, null);
       applyStatus(stream, viewing, settledStatus('stopped', 'status.cancelled', 'idle'));
       endTaskRun(taskId);
       if (viewing) finish();
+      // 用户是为了「改这条并重跑」才停下这一轮的：现在才轮到开编辑框。
+      // 必须在 endTaskRun 之后（isRunning 还是 true 的话会再次 cancel，形成自锁）。
+      const staged = pendingEditMessage;
+      pendingEditMessage = null;
+      if (staged && viewing && staged.isConnected) startMessageEdit(staged);
       break;
+    }
     case 'run_changed_files': {
       const id = payload.changeSnapshotId;
       if (typeof id !== 'string') break;
@@ -4967,6 +5043,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   // 输入框跟着会话走：切过来只显示这个会话自己的草稿（文本 + 待发送附件），
   // 别把上一个会话敲了一半的话带过来（切回去时它也还在）。
   syncComposerTo(taskId);
+  // 队列提示行跟着任务走：切回来要还原这个任务自己的「并入 N / 排队 N」。
+  renderComposerQueue();
   // 系统提示行（.thread-notice）也算会话内容：只有压缩记录时不该显示空态。
   setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
   setRunning(isRunning(taskId));
@@ -5706,6 +5784,40 @@ function renderComposerPreferences(): void {
 function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
   composerPreferences.set(viewingTaskId() ?? '', { ...composerPreferencesFor(), ...update });
   renderComposerPreferences();
+}
+
+/**
+ * 运行中追加消息的「去向」提示行。
+ *
+ * 为什么需要它：Enter 与 Tab 在运行中都是「发一句」，但对当前轮的影响完全不同——一个并进
+ * 本轮、一个排到下一轮。没有这行提示，用户无法预测按下之后会发生什么，只能靠记忆。
+ * 只显示非零的计数；两个都是 0 时整行隐藏，空闲态不占位。
+ */
+function renderComposerQueue(): void {
+  const viewing = viewingTaskId();
+  const stream = viewing ? streams.get(viewing) : undefined;
+  const joined = stream?.joinedTurns ?? 0;
+  const queued = stream?.queuedTurns ?? 0;
+  const parts: string[] = [];
+  if (joined > 0) parts.push(t('composer.steeringPending', { n: String(joined) }));
+  if (queued > 0) parts.push(t('composer.steeringQueued', { n: String(queued) }));
+  composerQueue.classList.toggle('hidden', parts.length === 0);
+  composerQueue.textContent = parts.join(' · ');
+  composerQueue.title = t('composer.steeringHint');
+}
+
+/** 给刚发的排队消息打一个「下一轮」标记，让它和本轮的气泡区分开。 */
+function badgeQueuedMessage(): void {
+  const messages = conversation.querySelectorAll<HTMLElement>('.message.user');
+  const last = messages[messages.length - 1];
+  if (!last) return;
+  last.classList.add('is-queued');
+  const label = last.querySelector('.message-label');
+  if (!label) return;
+  const badge = document.createElement('span');
+  badge.className = 'message-queued-badge';
+  badge.textContent = t('composer.queuedBadge');
+  label.prepend(badge);
 }
 
 function composerCommandUnavailable(name: ComposerCommand['name']): LocaleKey | undefined {
@@ -9024,7 +9136,13 @@ sendButton.addEventListener('click', () => {
 promptInput.addEventListener('input', resizePrompt);
 promptInput.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229 || slashPicker.handleKeyDown(event)) return;
-  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); }
+  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void submit(); return; }
+  // Tab 只在任务运行中接管：本轮在干活时，Tab 的含义是「这条排到下一轮」，
+  // 而不是把输入框的 Tab（缩进/焦点移动）拿掉。空闲态 Tab 保持原生行为。
+  if (event.key === 'Tab' && !event.shiftKey && isRunning(viewingTaskId()) && composerHasDraft()) {
+    event.preventDefault();
+    void submit('next-turn');
+  }
 });
 window.addEventListener('resize', () => {
   hideModelHover();

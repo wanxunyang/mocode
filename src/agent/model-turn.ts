@@ -8,6 +8,8 @@ import {
 } from '../llm/index.js';
 import { config, imageTurnAgingEnabled, visionBatch, visionKeep } from '../config/index.js';
 import { buildOutputDisciplineSection, buildSilentWorkSection } from './output-discipline.js';
+import { buildOpeningSection } from './opening.js';
+import type { OpeningMode } from './opening-mode.js';
 import { estimateRequestBytes, learnRequestByteLimit, requestByteLimit } from '../context/request-limit.js';
 import { createImageDescriber, relieveRequestBytes } from './request-governor.js';
 import { countOversizedImages } from '../context/vision-window.js';
@@ -36,7 +38,7 @@ export interface ModelStreamState {
   lastChar: string;
 }
 
-export type ModelOpening = 'initial' | 'steering';
+export type ModelOpening = OpeningMode;
 
 export type ModelTurnOutcome =
   | { kind: 'aborted'; result: AgentRunResult }
@@ -68,6 +70,11 @@ export interface ModelTurnInput {
   mentionedFilesReminder?: string;
   /** Run-scoped reminder retained across steps and compaction after live user updates. */
   liveUpdateReminder?: string;
+  /**
+   * 任务契约:原始目标 + 运行中收到的修正清单(run-coordinator 的 buildTaskContract)。
+   * 只进 ephemeral 段,不写回 history —— 它每步都可能变(清单变长),写回会让前缀缓存每步失效。
+   */
+  taskContract?: string;
   /**
    * #convergence A:本 step 要捎给模型的一次性「你在原地打转」提醒。
    * 由 run-coordinator 每步向 TurnProgressGuard 取一次(取走即清空),
@@ -140,6 +147,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       memoryRecallText,
       memoryTailText,
       input.mentionedFilesReminder ?? '',
+      input.taskContract ?? '',
       input.liveUpdateReminder ?? '',
       input.noProgressReminder ?? '',
     ]
@@ -285,21 +293,12 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 于是「清晰的小改动」全被划进「直接调工具」一档，开场白彻底消失——那句原本无条件的
       // 祈使主语在重写时丢了。这里把「先说一句」恢复成无条件的，Answer-first 只决定这一句
       // 之后是回答还是动手，不再决定说不说。
-      input.opening === 'initial'
-        ? '## Opening analysis\n' +
-          'Before your first tool call in every user-facing turn, you MUST output exactly one short visible sentence ' +
-          'telling the user what you will check or change first and what it will help you establish. ' +
-          'Use plain language and put the sentence first in the SAME assistant response as the tool calls. ' +
-          'If no tools are needed, answer directly. ' +
-          'If the task already warrants a new plan and `plan_update` is available, make it your first tool call. ' +
-          'After this opening, work silently.'
-        : '',
-      input.opening === 'steering'
-        ? '## Steering opening\n' +
-          'If you need tools after the latest user updates, start the same response with one short visible sentence ' +
-          'explaining how the update changes what you will do next. Continue from the work already done. ' +
-          'If you can answer directly, do so. After the opening, work silently.'
-        : '',
+      // 「开场第一句」一个机制两种描述(initial / steering)，文案单点在 opening.ts，
+      // 这里只挑 mode。分开写两段文案时曾漂移过：initial 被改成条件句导致开场白消失。
+      buildOpeningSection(input.opening),
+      // 任务契约:原始目标 + 运行中收到的修正清单(见 run-coordinator 的 buildTaskContract)。
+      // 排在 liveUpdateReminder 之前——契约是判断依据,更新是增量;越靠后越显眼,所以契约在前。
+      input.taskContract ?? '',
       // 就近重申 Answer-first。动机(2026-11-18):用户反馈「很简单的问题也要兜一大圈」。
       // history[0] 的 Workflow 里已有 Answer first,但它离当前决策最远,而每轮都在的
       // 具体指令(codegraph 段、知识图谱段、「Do not stop prematurely」)更容易被遵守,
