@@ -119,6 +119,13 @@ export type HostCommand =
       delivery?: HostRunDelivery;
     }
   | { id: string; type: 'cancel' }
+  /**
+   * 撤回一条排到下一轮的消息（`delivery: 'next-turn'`）。
+   *
+   * 这种消息还没被执行过，所以「撤回」只是把它从队列里摘掉 —— 不进 history、不动当前轮。
+   * `index` 是队列下标（0 = 队首，也就是下一条要跑的那条）；越界当无事发生。
+   */
+  | { id: string; type: 'drop_next_turn'; index: number }
   | { id: string; type: 'memory_semantic_result'; hits: string[] }
   | { id: string; type: 'compact'; focus?: string; sessionId?: string }
   /**

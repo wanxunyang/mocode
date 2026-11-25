@@ -99,6 +99,17 @@ test('run 的 delivery 只认白名单，缺省不带字段', () => {
   assert.equal(parseCommand({ ...run, delivery: 1 }), null);
 });
 
+test('drop_next_turn 必须带合法下标，缺了不默认撤回队首', () => {
+  assert.deepEqual(parseCommand({ id: 'd1', type: 'drop_next_turn', index: 0 }), {
+    id: 'd1',
+    type: 'drop_next_turn',
+    index: 0,
+  });
+  assert.equal(parseCommand({ id: 'd2', type: 'drop_next_turn' }), null);
+  assert.equal(parseCommand({ id: 'd3', type: 'drop_next_turn', index: -1 }), null);
+  assert.equal(parseCommand({ id: 'd4', type: 'drop_next_turn', index: '0' }), null);
+});
+
 test('sessions：action 白名单 + limit 上限钳制', () => {
   const list = parseCommand({ id: 's1', type: 'sessions', action: 'list', limit: 20 });
   assert.deepEqual(list, {

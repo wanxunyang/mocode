@@ -216,6 +216,26 @@ test('回滚与重新生成同步裁剪 UI 日志，非法用户序号不清空�
     assert.equal(readRecovery(root, 'task-3')?.items.at(-1)?.kind, 'text');
   }));
 
+test('撤回只摘掉那一条用户消息，后面排队的那些照留', () =>
+  withRoot((root) => {
+    const log = recoveryLog(root, 'task-retract');
+    log.user('第一轮');
+    log.event(event('run_started'));
+    log.event(event('text_delta', { text: '回答' }));
+    log.user('排队一');
+    log.user('排队二');
+    // 撤回「排队一」（第 1 条 user，0 基）：第二轮那条不能被砍掉。
+    log.dropUser(1);
+    const snapshot = readRecovery(root, 'task-retract');
+    assert.deepEqual(
+      snapshot?.items.filter((item) => item.kind === 'user').map((item) => (item.kind === 'user' ? item.text : '')),
+      ['第一轮', '排队二'],
+    );
+    // 越界撤回什么都不做，更不能清空历史。
+    log.dropUser(99);
+    assert.equal(readRecovery(root, 'task-retract')?.items.filter((item) => item.kind === 'user').length, 2);
+  }));
+
 test('拒绝路径逃逸，损坏记录不会混入会话，删除后恢复为空', () =>
   withRoot((root) => {
     recoveryLog(root, '../escape').user('不能落盘');

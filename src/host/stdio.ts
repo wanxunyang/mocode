@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { type AgentHooks, type ContentPart } from '../agent/core.js';
+import { interruptActiveBatches } from '../agent/batch-interrupt.js';
 import { createRuntime, type Runtime } from '../runtime/index.js';
 import { config, isMemoryEnabled } from '../config/index.js';
 import { type ChatMessage } from '../llm/index.js';
@@ -548,6 +549,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     }
     activeRun.pending.push(inputForRun(command));
     queryHistory.push(command.prompt);
+    // 立即打断正在跑的工具批次：这批工具是为旧要求跑的，用户刚改了方向就该让路。
+    // 被打断的工具以 ABORTED 终态回灌（配对不破，本轮不取消），下一步开头取走这条补充。
+    interruptActiveBatches(activeRun.controller.signal);
     emit('message_received', { pending: activeRun.pending.length, delivery: 'steer' }, command.id);
     return;
   }
@@ -737,6 +741,23 @@ function cancel(command: Extract<HostCommand, { type: 'cancel' }>): void {
     }
   }
   emit('cancelling', {}, command.id);
+}
+
+/**
+ * 撤回一条排到下一轮的消息。
+ *
+ * 这类消息还没进 history、也没被打断过任何工具，所以撤回就是「从队列里摘掉」：
+ * 不动当前轮、不写历史。越界（客户端与 host 的账本错位）当无事发生，并把
+ * 真实的队列长度回给客户端，让它自己对齐。
+ */
+function dropNextTurn(command: Extract<HostCommand, { type: 'drop_next_turn' }>): void {
+  if (closing) return;
+  if (command.index < nextTurnQueue.length) nextTurnQueue.splice(command.index, 1);
+  emit(
+    'message_received',
+    { pending: activeRun?.pending.length ?? 0, queued: nextTurnQueue.length, delivery: 'next-turn' },
+    command.id,
+  );
 }
 
 /** 与终端底栏同源：system + 对话 + 实际工具 schema + ephemeral。 */
@@ -1720,6 +1741,8 @@ async function handle(command: HostCommand): Promise<void> {
       return run(command);
     case 'cancel':
       return cancel(command);
+    case 'drop_next_turn':
+      return dropNextTurn(command);
     case 'memory_semantic_result':
       semanticRequests.get(command.id)?.(command.hits);
       return;

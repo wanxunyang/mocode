@@ -31,7 +31,6 @@ import {
   type RawSessionRecord,
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
-import { installWindowsFrameFix } from './windows-window-frame.js';
 import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
@@ -347,7 +346,7 @@ const removeRecovery = (taskId: string): void => {
   const discard = (): void => {};
   // 先收口旧句柄（flush 攒下的 text_delta），再换墓碑，否则删除前那 200ms 的文字会丢。
   recoveryLogs.get(taskId)?.close();
-  recoveryLogs.set(taskId, { user: discard, event: discard, truncate: discard, regenerate: discard, close: discard });
+  recoveryLogs.set(taskId, { user: discard, event: discard, truncate: discard, regenerate: discard, dropUser: discard, close: discard });
   deleteRecoveryLog(recoveryRoot(), taskId);
 };
 const RECOVERED_EVENTS = new Set([
@@ -1917,7 +1916,6 @@ function createWindow(): void {
     width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: systemDark ? '#1b1c1f' : '#ffffff', autoHideMenuBar: true,
     ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
     ...(process.platform === 'win32' ? {
-      show: false,
       titleBarStyle: 'hidden' as const,
       // 37 = titlebar 38px 减去 1px 底边线：overlay 若盖满 38，按钮区那段就缺少
       // .titlebar 的 border-bottom，肉眼可见一条断口。
@@ -1925,12 +1923,6 @@ function createWindow(): void {
     } : {}),
     webPreferences: { preload: path.join(__dirname, 'renderer', 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
-  if (process.platform === 'win32') {
-    // 这个子类回调在原生栈上跑，抛出的异常会以 0xc000041d 直接杀掉整个进程
-    // （见 windows-window-frame.ts 的注释）。装不上或中途降级都要留下现场。
-    installWindowsFrameFix(windowRef, (message) => recordCrash('window-frame-fix', message));
-    windowRef.show();
-  }
   windowRef.setMenuBarVisibility(false);
   // file:// 窗口必须显式放行 media（语音输入）和 clipboard-sanitized-write（复制按钮）。
   // 后者只允许用户主动写入系统剪贴板，不开放 clipboard-read；其它权限仍一律拒绝。
@@ -3128,6 +3120,22 @@ function installIpc(): void {
       saveState();
       broadcastState();
       return;
+    }
+    // 撤回一条排在下一轮的消息：这条从没执行过，所以恢复日志里那条 user 记录也要摘掉 ——
+    // 否则重启后回放会凭空长出一条用户从没让它跑过的话。只摘这一条，不用 truncate：
+    // 后面还排着别的消息时，截断会把它们一起砍掉。
+    if (value.type === 'drop_next_turn') {
+      // 没有实例 = 那个 host 的排队队列本来就是空的，没有可摘的；不能为一次撤回冷启动一个 host。
+      const live = agents.get(id);
+      if (!live) {
+        // 恢复日志仍要摘：界面上的那条已经撤掉了，别让它重启后诈尸。
+        const retracted = Number(value.userIndex);
+        if (Number.isInteger(retracted) && retracted >= 0) taskRecovery(id).dropUser(retracted);
+        return;
+      }
+      const retracted = Number(value.userIndex);
+      if (Number.isInteger(retracted) && retracted >= 0) taskRecovery(id).dropUser(retracted);
+      return void live.send({ type: 'drop_next_turn', id, index: Number(value.index) || 0 });
     }
     if (value.type === 'run') {
       const regenerate = value.regenerate === true;

@@ -142,6 +142,11 @@ export function parseCommand(value: unknown): HostCommand | null {
     };
   }
   if (input.type === 'cancel') return { id, type: 'cancel' };
+  if (input.type === 'drop_next_turn') {
+    // 下标必须显式给：缺了就当非法命令，不给「默认撤回队首」留口子。
+    const index = nonNegativeInt(input.index);
+    return index === undefined ? null : { id, type: 'drop_next_turn', index };
+  }
   if (input.type === 'memory_semantic_result') {
     if (!Array.isArray(input.hits)) return null;
     const hits = input.hits.slice(0, 20).filter((hit): hit is string => typeof hit === 'string' && hit.length <= 300);

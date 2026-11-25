@@ -4640,7 +4640,8 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       // 新的一轮开跑 = host 刚把队首那条取出来，排队行同步弹掉它。
       if (stream.queuedMessages.length) {
         stream.queuedMessages.shift();
-        if (viewing) renderComposerQueue();
+        // 队首那条已经从「排队」变成「在跑」：摘掉角标，否则撤回会错位到它身上。
+        if (viewing) { consumeQueuedBubble(); renderComposerQueue(); }
       }
       break;
     case 'message_received': {
@@ -5799,8 +5800,8 @@ function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
 /**
  * 运行中的排队行：Tab 发的那条会在本轮收尾后再跑。
  *
- * 只回答一件事——「排在后面的是哪句话」。整行显示「下一轮」标签 + 消息原文（单行截断），
- * 多条时右侧补 +N；没有排队时整行隐藏，空闲态不占位。
+ * 整行卡片回答两件事——「排在后面的是哪句话」（原文最多两行）和「我不想发了」（撤回，
+ * 原文回到输入框）。多条时右侧补 +N；没有排队时整行隐藏，空闲态不占位。
  */
 function renderComposerQueue(): void {
   const viewing = viewingTaskId();
@@ -5815,6 +5816,15 @@ function renderComposerQueue(): void {
   text.className = 'composer-queue-text';
   text.textContent = first || t('composer.queueUnknown');
   const nodes: HTMLElement[] = [tag, text];
+  // 撤回只针对行里显示的这条（队首）。排在后面的点了 +N 里的那条之前不动它。
+  const retract = document.createElement('button');
+  retract.type = 'button';
+  retract.className = 'composer-queue-retract';
+  retract.textContent = t('composer.retract');
+  retract.title = t('composer.retractHint');
+  retract.setAttribute('aria-label', retract.title);
+  retract.addEventListener('click', () => retractQueued(0));
+  nodes.push(retract);
   if (rest.length) {
     const more = document.createElement('span');
     more.className = 'composer-queue-tag';
@@ -5824,6 +5834,65 @@ function renderComposerQueue(): void {
   composerQueue.replaceChildren(...nodes);
   // 悬停看全部排队内容（截断后正文看不全时靠它）。
   composerQueue.title = queued.map((item) => item || t('composer.queueUnknown')).join('\n');
+}
+
+/** 撤回后重排气泡的 userIndex：撤掉一条会让后面几条的序号整体前移一格。 */
+function reindexUserMessages(): void {
+  let index = 0;
+  for (const node of Array.from(conversation.querySelectorAll<HTMLElement>('.message.user'))) {
+    node.dataset.userIndex = String(index);
+    index += 1;
+  }
+  userTurnIndex = index;
+}
+
+/**
+ * 撤回一条排到下一轮的消息：从队列里摘掉、气泡收掉，原文放回输入框。
+ *
+ * 为什么不只是前端删掉：host 那边的 nextTurn 队列还会照跑，等于「界面没了但它还是发了」。
+ * 所以必须发 drop_next_turn 让 host 真摘掉；同时把恢复日志里那条 user 记录标记撤回，
+ * 否则重启后会话里会凭空长出一条从没执行过的用户消息。
+ */
+function retractQueued(index: number): void {
+  const taskId = viewingTaskId();
+  if (!taskId) return;
+  const stream = streamFor(taskId);
+  const text = stream.queuedMessages[index];
+  if (text === undefined) return;
+  stream.queuedMessages.splice(index, 1);
+  renderComposerQueue();
+  // 会话里的那条气泡（与队列同序）+ 对应的流项：撤掉后重放 / 回滚看到的就不会有它。
+  const bubble = Array.from(conversation.querySelectorAll<HTMLElement>('.message.user.is-queued'))[index];
+  const userIndex = bubble ? Number(bubble.dataset.userIndex) : NaN;
+  if (bubble) {
+    bubble.remove();
+    reindexUserMessages();
+  }
+  if (Number.isInteger(userIndex)) {
+    const userItems = stream.items.filter((item) => item.kind === 'user');
+    const target = userItems[userIndex];
+    if (target) stream.items.splice(stream.items.indexOf(target), 1);
+  }
+  // 原文回到输入框：已有草稿就接在后面，别把它盖掉。
+  const draft = promptInput.value;
+  promptInput.value = draft.trim() ? `${draft}\n\n${text}` : text;
+  resizePrompt();
+  promptInput.focus({ preventScroll: true });
+  stashComposer();
+  window.mocode.send({ type: 'drop_next_turn', id: taskId, index, userIndex: Number.isInteger(userIndex) ? userIndex : undefined });
+}
+
+/**
+ * 队首的排队消息开始执行：摘掉它的「下一轮」角标与虚线。
+ *
+ * 不摘的话它一直带着排队标记留在会话里，而撤回又是按「第几条 is-queued 气泡」定位的 ——
+ * 后面再撤回就会错位到这条已经在跑的消息上。
+ */
+function consumeQueuedBubble(): void {
+  const first = conversation.querySelector<HTMLElement>('.message.user.is-queued');
+  if (!first) return;
+  first.classList.remove('is-queued');
+  first.querySelector('.message-queued-badge')?.remove();
 }
 
 /** 给刚发的排队消息打一个「下一轮」标记，让它和本轮的气泡区分开。 */

@@ -49,7 +49,13 @@ type LogEntry =
   | { seq: number; at: string; type: 'user'; text: string; attachments?: RecoveryAttachment[] }
   | { seq: number; at: string; type: 'event'; event: RecoveryEnvelope }
   | { seq: number; at: string; type: 'truncate'; userIndex: number }
-  | { seq: number; at: string; type: 'regenerate'; userIndex: number };
+  | { seq: number; at: string; type: 'regenerate'; userIndex: number }
+  /**
+   * 撤回一条还没执行过的用户消息（Tab 排到下一轮又点了撤回）。
+   *
+   * 只摘掉这一条，不用 truncate：那条排在队尾，后面还有别的排队消息时截断会把它们一起砍掉。
+   */
+  | { seq: number; at: string; type: 'dropUser'; userIndex: number };
 
 /** 写入口的入参：seq 与 at 由 writer 自己分配，调用方不该也不能指定。 */
 type LogEntryInput = LogEntry extends infer Entry
@@ -61,6 +67,8 @@ export interface RecoveryLog {
   event(envelope: RecoveryEnvelope): void;
   truncate(userIndex: number): void;
   regenerate(userIndex: number): void;
+  /** 撤回：只摘掉这一条用户消息，不影响它后面还排着的那些。 */
+  dropUser(userIndex: number): void;
   /** 关掉常开的追加句柄（先 flush 攒下的文本）。删除任务 / 退出应用时调用。 */
   close(): void;
 }
@@ -148,7 +156,7 @@ const FULL_READ_MAX_BYTES = 48 * 1024 * 1024;
 export function recoveryLog(root: string, taskId: string): RecoveryLog {
   let file: string;
   try { file = recoveryFile(root, taskId); } catch {
-    return { user: () => {}, event: () => {}, truncate: () => {}, regenerate: () => {}, close: () => {} };
+    return { user: () => {}, event: () => {}, truncate: () => {}, regenerate: () => {}, dropUser: () => {}, close: () => {} };
   }
   const dir = path.dirname(file);
   let seq = 0;
@@ -252,6 +260,7 @@ export function recoveryLog(root: string, taskId: string): RecoveryLog {
     event: (event) => append({ type: 'event', event }),
     truncate: (userIndex) => append({ type: 'truncate', userIndex }),
     regenerate: (userIndex) => append({ type: 'regenerate', userIndex }),
+    dropUser: (userIndex) => append({ type: 'dropUser', userIndex }),
     close: () => closeAppendHandle(file),
   };
 }
@@ -286,6 +295,17 @@ function cutAtUser(entries: LogEntry[], userIndex: number, keepUser: boolean): L
   return null;
 }
 
+/** 第 userIndex 条 user 记录在数组里的位置；越界返回 -1（撤回目标不存在时什么都不做）。 */
+function userEntryAt(entries: LogEntry[], userIndex: number): number {
+  let seen = -1;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i]!.type !== 'user') continue;
+    seen += 1;
+    if (seen === userIndex) return i;
+  }
+  return -1;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -299,7 +319,7 @@ function validEntry(value: unknown): value is LogEntry {
         && ((typeof item.dataUrl === 'string' && item.text === undefined)
           || (typeof item.text === 'string' && item.text.length <= 100_000 && item.dataUrl === undefined))));
   }
-  if (value.type === 'truncate' || value.type === 'regenerate') return validUserIndex(value.userIndex);
+  if (value.type === 'truncate' || value.type === 'regenerate' || value.type === 'dropUser') return validUserIndex(value.userIndex);
   if (value.type !== 'event' || !isRecord(value.event) || typeof value.event.type !== 'string') return false;
   if (value.event.event !== undefined && typeof value.event.event !== 'string') return false;
   if (value.event.payload !== undefined && !isRecord(value.event.payload)) return false;
@@ -401,6 +421,10 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
       // 超过就 RangeError: Maximum call stack size exceeded —— 长会话的日志（实测 25 万条）
       // 只要有一次回滚就会在打开时抛异常，work:select-task 整条 IPC reject，界面表现为「点了没反应」。
       if (cut) effective = cut;
+    } else if (entry.type === 'dropUser') {
+      // 撤回：只摘掉这一条，后面排队的消息照留（截断会把它们一起砍掉）。
+      const at = userEntryAt(effective, entry.userIndex);
+      if (at >= 0) effective.splice(at, 1);
     } else effective.push(entry);
   }
   if (!effective.some((entry) => entry.type === 'user' || entry.type === 'event' && ['text_delta', 'tool_started', 'tool_output', 'tool_completed'].includes(entry.event.event ?? ''))) return null;
