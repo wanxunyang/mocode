@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, type Dirent } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 // 工具路径判定与排序键与渲染层共用一份（叶子模块，无 node 依赖）：后端沉底、前端又按字母序
 // 排回去会互相抵消，所以这条规则不能各写一份。
@@ -181,11 +182,12 @@ export function parseGitStatus(root: string, stdout: string): GitStatus {
 
 export async function gitStatus(root: string): Promise<GitStatus> {
   // 工作空间可能是仓库子目录；porcelain 的路径以仓库根为基准，后续操作必须统一用该根。
-  const top = await runGit(root, ['rev-parse', '--show-toplevel']);
-  if (!top.ok || !top.stdout.trim()) return emptyStatus(root, errorText(top));
-  const repoRoot = path.resolve(top.stdout.trim());
-  const result = await runGit(repoRoot, ['-c', 'core.quotepath=false', 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']);
-  return result.ok ? parseGitStatus(repoRoot, result.stdout) : emptyStatus(repoRoot, errorText(result));
+  // rev-parse 走缓存：一次面板刷新里 validateRepoRoot / gitStatus / listRepoFiles 会反复问
+  // 同一个目录，而每次都是一个 git 子进程（实测 150ms）。
+  const top = await resolveTopLevel(root);
+  if (!top.root) return emptyStatus(root, top.message);
+  const result = await runGit(top.root, ['-c', 'core.quotepath=false', 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all']);
+  return result.ok ? parseGitStatus(top.root, result.stdout) : emptyStatus(top.root, errorText(result));
 }
 
 /**
@@ -201,10 +203,30 @@ export const TREE_SKIP_DIRECTORIES = new Set([
   '.mypy_cache', '.tox', '.nox', '.gradle',
 ]);
 
-/** 工作空间主仓库根（工作空间是仓库子目录时也返回仓库根）；不是仓库返回 null。 */
+/**
+ * `git rev-parse --show-toplevel` 的短时缓存。
+ *
+ * 这个结果在一次面板刷新里会被问上四五次（validateRepoRoot、gitStatus、listRepoFiles、
+ * gitFileDiff、filterIgnoredPaths 各一次），而每次都是一个 git 子进程，实测 150ms。
+ * 仓库根的拓扑不会秒级变化，5 秒 TTL 足够；新建仓库最多晚 5 秒被看见。
+ */
+const TOP_LEVEL_TTL_MS = 5_000;
+const topLevelCache = new Map<string, { root: string | null; message: string; at: number }>();
+
+async function resolveTopLevel(root: string): Promise<{ root: string | null; message: string }> {
+  const key = path.resolve(root);
+  const cached = topLevelCache.get(key);
+  if (cached && Date.now() - cached.at < TOP_LEVEL_TTL_MS) return { root: cached.root, message: cached.message };
+  const top = await runGit(key, ['rev-parse', '--show-toplevel']);
+  const value = top.ok && top.stdout.trim()
+    ? { root: path.resolve(top.stdout.trim()), message: '' }
+    : { root: null, message: errorText(top) };
+  topLevelCache.set(key, { ...value, at: Date.now() });
+  return value;
+}
+
 export async function repoTopLevel(workspaceRoot: string): Promise<string | null> {
-  const top = await runGit(workspaceRoot, ['rev-parse', '--show-toplevel']);
-  return top.ok && top.stdout.trim() ? path.resolve(top.stdout.trim()) : null;
+  return (await resolveTopLevel(workspaceRoot)).root;
 }
 
 
@@ -342,13 +364,15 @@ function hasGitEntry(dir: string): boolean {
 }
 
 /** 在 dir 之下（不含 dir 自身）按层扫描独立仓库；命中即停止深入该分支。 */
-function scanNestedRepos(dir: string, exclude: Set<string>): string[] {
+async function scanNestedRepos(dir: string, exclude: Set<string>): Promise<string[]> {
   const found: string[] = [];
   const queue: Array<{ dir: string; depth: number }> = [{ dir, depth: 0 }];
   while (queue.length && found.length < REPO_SCAN_MAX_REPOS) {
     const current = queue.shift()!;
     let entries: Dirent[];
-    try { entries = readdirSync(current.dir, { withFileTypes: true }); } catch { continue; }
+    // 异步 readdir：这一步在 500 个目录的仓库上约 50ms，但它在**主进程**里，同步版
+    // 会在这段时间里挡住所有 IPC（点击、输入全部排队）。上限与跳过名单不变。
+    try { entries = await readdir(current.dir, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
       if (!entry.isDirectory() || REPO_SCAN_SKIP.has(entry.name)) continue;
       const child = path.join(current.dir, entry.name);
@@ -406,11 +430,25 @@ function repoRef(root: string, kind: GitRepoRef['kind'], workspaceRoot: string):
 }
 
 /**
- * 发现工作空间里的全部 Git 仓库，并各自取一份 status。
- * 没有主仓库时（例如一个普通目录下放了几个仓库）仍然返回扫描结果，面板据此直接列出它们。
+ * 仓库发现（主仓库 / 子模块 / 工作树 / 嵌套仓库）的结果缓存。
+ *
+ * 为什么缓存这一层而不缓存 status：发现阶段要跑 `ls-files -s`（子模块）、`worktree list`、
+ * 再加一轮 375 个目录的 readdir —— 实测合计 ~360ms；而 status 是用户真正在看的「还有什么
+ * 没提交」，必须每次新鲜。仓库拓扑几秒内不会变，10 秒 TTL 足够，面板轮询因此从
+ * 「每次全量重发现」变成「一次 status」。
  */
-export async function gitRepos(workspaceRoot: string): Promise<{ ok: boolean; repos: GitRepoStatus[]; message?: string }> {
-  const workspace = path.resolve(workspaceRoot);
+const DISCOVERY_TTL_MS = 10_000;
+const discoveryCache = new Map<string, { refs: GitRepoRef[]; mainRoot: string | null; at: number }>();
+
+/** 作废缓存：面板上的 refresh 按钮 / 新建仓库后要立刻看到。 */
+export function invalidateRepoDiscovery(): void {
+  discoveryCache.clear();
+  topLevelCache.clear();
+}
+
+async function discoverRepos(workspace: string): Promise<{ refs: GitRepoRef[]; mainRoot: string | null }> {
+  const cached = discoveryCache.get(workspace);
+  if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return { refs: cached.refs, mainRoot: cached.mainRoot };
   const mainRoot = await repoTopLevel(workspace);
   const refs: GitRepoRef[] = [];
   const seen = new Set<string>();
@@ -422,24 +460,40 @@ export async function gitRepos(workspaceRoot: string): Promise<{ ok: boolean; re
     refs.push(repoRef(resolved, kind, workspace));
   };
 
-  const submodules = mainRoot ? await listSubmodules(mainRoot) : [];
+  // 两个 git 调用互不依赖：并发而不是串行（各自 ~150ms）。
+  const [submodules, worktrees] = await Promise.all([
+    mainRoot ? listSubmodules(mainRoot) : Promise.resolve([]),
+    mainRoot ? listWorktrees(mainRoot) : Promise.resolve([]),
+  ]);
   const submoduleSet = new Set(submodules.map((item) => (process.platform === 'win32' ? item.toLowerCase() : item)));
 
   if (mainRoot) track(mainRoot, 'workspace');
   for (const submodule of submodules) if (existsSync(submodule)) track(submodule, 'submodule');
   if (mainRoot) {
-    for (const worktree of await listWorktrees(mainRoot)) {
-      if (mainRoot && worktree === mainRoot) continue;
+    for (const worktree of worktrees) {
+      if (worktree === mainRoot) continue;
       // 工作树可能落在工作空间之外（mocode 的 sub-agent 工作树在仓库根的 .mocode 下），
-      // 但只要它属于同一个仓库就仍然可管理。
+      // 但只要它属于同一个仓库就仍然可管理 —— 这是既定口径（tests/work-app/scm-repos.test.ts
+      // 明确断言 `.mocode/worktrees/wt-*` 要被发现并独立暂存）。
       if (inside(workspace, worktree) || inside(mainRoot, worktree)) track(worktree, 'worktree');
     }
   }
   const exclude = new Set([...seen, ...(mainRoot ? [process.platform === 'win32' ? mainRoot.toLowerCase() : mainRoot] : [])]);
-  for (const nested of scanNestedRepos(workspace, exclude)) {
+  for (const nested of await scanNestedRepos(workspace, exclude)) {
     const key = process.platform === 'win32' ? nested.toLowerCase() : nested;
     track(nested, submoduleSet.has(key) ? 'submodule' : 'nested');
   }
+  discoveryCache.set(workspace, { refs, mainRoot, at: Date.now() });
+  return { refs, mainRoot };
+}
+
+/**
+ * 发现工作空间里的全部 Git 仓库，并各自取一份 status。
+ * 没有主仓库时（例如一个普通目录下放了几个仓库）仍然返回扫描结果，面板据此直接列出它们。
+ */
+export async function gitRepos(workspaceRoot: string): Promise<{ ok: boolean; repos: GitRepoStatus[]; message?: string }> {
+  const workspace = path.resolve(workspaceRoot);
+  const { refs, mainRoot } = await discoverRepos(workspace);
 
   if (!refs.length) return { ok: false, repos: [], message: mainRoot ? undefined : 'NOT_REPOSITORY' };
 

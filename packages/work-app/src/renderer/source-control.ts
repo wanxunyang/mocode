@@ -49,6 +49,8 @@ export interface SourceControlTarget {
   projectId?: string;
   /** 目标仓库根；缺省为工作空间自身（主仓库）。 */
   repoRoot?: string;
+  /** 连「仓库发现」也重扫一遍（手动刷新 / 重开面板时用；轮询不带，否则缓存形同虚设）。 */
+  force?: boolean;
 }
 
 export interface SourceControlDeps {
@@ -87,6 +89,29 @@ let visible = false;
 let showingDiff = false;
 let selectedFile: { repoRoot: string; path: string; staged: boolean } | null = null;
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
+/** 正在跑的刷新（同一时刻只允许一个）与「期间又有人要刷」的标记。 */
+let refreshing = false;
+let refreshQueued = false;
+let refreshQueuedForce = false;
+/**
+ * 轮询退避档位：连着几次刷新看到的状态完全一样，就把间隔拉长。
+ *
+ * 以前是固定 5 秒：面板一直开着的时候，一个只在看代码的窗口也每 5 秒跑一次 git status，
+ * 而每次在大仓库上是几百毫秒的主进程子进程。真变了一点东西就立刻回到 5 秒档。
+ */
+const REFRESH_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000] as const;
+let refreshBackoff = 0;
+/** 当前计时器实际用的间隔；换档时才重建 interval。 */
+let refreshIntervalMs = 0;
+/** 上一次绘制用的签名：只用于判断「这一轮有没有真的变」，不参与渲染比对。 */
+let lastPaintedSignature = '';
+/**
+ * 上一次真正绘制到的容器。
+ *
+ * 跳过重绘的前提是「同一块 DOM 上、内容也没变」：换成另一个容器（面板被重新挂载）时必须
+ * 老老实实画一遇，否则新容器永远是空的 —— 面板反过来变成白屏，比多绘制一次贵得多。
+ */
+let lastPaintedContainer: HTMLElement | null = null;
 /** 提交信息草稿按「工作空间 + 仓库」隔离：多个仓库各自一份，互不覆盖。 */
 const draftMemory = new Map<string, string>();
 
@@ -123,6 +148,13 @@ function setDraft(repoRoot: string, value: string): void {
 function suspendSourceControl(): void {
   if (refreshTimer !== null) clearInterval(refreshTimer);
   refreshTimer = null;
+  refreshIntervalMs = 0;
+  refreshBackoff = 0;
+  lastPaintedSignature = '';
+  lastPaintedContainer = null;
+  refreshing = false;
+  refreshQueued = false;
+  refreshQueuedForce = false;
   visible = false;
   requestSequence += 1;
   operationSequence += 1;
@@ -541,7 +573,7 @@ function renderSourceControl(container: HTMLElement): void {
   container.querySelectorAll<HTMLButtonElement>('[data-scm-action]').forEach((button) => button.addEventListener('click', () => {
     const action = button.dataset.scmAction;
     const repoRoot = button.dataset.scmRepo ?? '';
-    if (action === 'refresh') void refreshSourceControl(container);
+    if (action === 'refresh') void refreshSourceControl(container, { force: true });
     else if (!repoRoot) return;
     // 单个撤回要路径；全部撤回不看路径（未跟踪文件由服务层过滤掉）。
     else if (action === 'discard') void mutate(container, repoRoot, 'discard', [button.dataset.path!]);
@@ -591,15 +623,39 @@ function paintSafely(container: HTMLElement, paint: () => void): boolean {
   }
 }
 
-export async function refreshSourceControl(container: HTMLElement): Promise<void> {
+export async function refreshSourceControl(container: HTMLElement, options: { force?: boolean } = {}): Promise<void> {
   const api = need();
+  // 同一时刻只跑一个刷新：在飞的请求还没回来时再发一次，只会让主进程多跑一轮
+  // git status（面板 5 秒轮询 + 状态广播 + 用户点刷新可能同时发生）。
+  // 但也不能丢掉这次请求 —— 落盘后必须重读一次，所以标记成 queued 由当前这轮接着跑。
+  // force（手动刷新 / 重开面板）必须排队而不能丢：丢掉就变成「点了刷新没反应」。
+  if (refreshing) {
+    refreshQueued = true;
+    if (options.force) refreshQueuedForce = true;
+    return;
+  }
+  refreshing = true;
+  const force = options.force === true || refreshQueuedForce;
+  refreshQueuedForce = false;
+  try {
+    await runRefresh(container, api, force);
+  } finally {
+    refreshing = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      if (visible) void refreshSourceControl(container);
+    }
+  }
+}
+
+async function runRefresh(container: HTMLElement, api: SourceControlDeps, force = false): Promise<void> {
   const nextKey = currentKey();
   if (nextKey !== workspaceKey) resetForWorkspace(nextKey);
   visible = true;
   if (showingDiff && selectedFile) { await showFileDiff(container, selectedFile.repoRoot, selectedFile.path, selectedFile.staged); return; }
   const seq = ++requestSequence;
   const key = workspaceKey;
-  const target = currentTarget();
+  const target = force ? { ...currentTarget(), force: true } : currentTarget();
   // 定时刷新不能把正在输入的内容或已渲染的面板重置成 loading。
   if (!reposLoaded) container.innerHTML = `<p class="inspector-loading">${api.t('inspector.loading')}</p>`;
   let result: { ok: boolean; repos: GitRepoView[]; message?: string };
@@ -615,6 +671,26 @@ export async function refreshSourceControl(container: HTMLElement): Promise<void
     return;
   }
   if (seq !== requestSequence || key !== workspaceKey || !visible) return;
+  // 变化判据：仓库集合 + 每个仓库的分支/暂存/更改。相同的状态不重绘（不重建 DOM、
+  // 不重挂监听、不重置输入框焦点），也不会把退避档位归零。
+  // ⚠ 签名计算本身也要兜底：它逐个读 file.path，而「读文件项时抛」正是渲染崩溃的典型形态
+  // （见 tests/work-app/scm-render.test.ts）。不接住的话异常会整个抛出 refreshSourceControl，
+  // 面板停在 loading，「渲染失败」的兜底文案也就永远显示不出来。
+  let signature = '';
+  try {
+    signature = JSON.stringify(result.repos.map((repo) => [repo.root, repo.status.branch, repo.status.head, repo.status.ahead, repo.status.behind, repo.status.staged.map((file) => `${file.code}:${file.path}`), repo.status.changes.map((file) => `${file.code}:${file.path}`)]));
+  } catch {
+    signature = '';
+  }
+  const changedSincePaint = signature !== lastPaintedSignature || container !== lastPaintedContainer;
+  if (!changedSincePaint && reposLoaded && result.repos.length === repoList.length) {
+    refreshBackoff = Math.min(refreshBackoff + 1, REFRESH_BACKOFF_MS.length - 1);
+    armRefreshTimer(container);
+    return;
+  }
+  lastPaintedSignature = signature;
+  lastPaintedContainer = container;
+  refreshBackoff = 0;
   repoList = result.repos;
   reposLoaded = true;
   reposMessage = result.message ?? '';
@@ -623,11 +699,22 @@ export async function refreshSourceControl(container: HTMLElement): Promise<void
   // 二者曾共用一个 catch —— 于是渲染一崩就清空 repoList 并显示「当前空间不是 Git 仓库」，
   // 真实原因只缩在 <small> 里，排查时几乎只能靠猜。
   if (!paintSafely(container, () => renderSourceControl(container))) return;
-  if (!generating && !busy && refreshTimer === null) {
-    refreshTimer = setInterval(() => {
-      if (visible && !busy && !generating && !document.hidden) void refreshSourceControl(container);
-    }, 5_000);
+  armRefreshTimer(container);
+}
+
+/** 轮询按当前退避档位重挂；已有计时器时先撤掉（换档不能让旧档继续跑）。 */
+function armRefreshTimer(container: HTMLElement): void {
+  if (generating || busy) return;
+  const interval = REFRESH_BACKOFF_MS[refreshBackoff] ?? REFRESH_BACKOFF_MS[0];
+  if (refreshTimer !== null) {
+    if (refreshIntervalMs === interval) return;
+    clearInterval(refreshTimer);
+    refreshTimer = null;
   }
+  refreshIntervalMs = interval;
+  refreshTimer = setInterval(() => {
+    if (visible && !busy && !generating && !document.hidden) void refreshSourceControl(container);
+  }, interval);
 }
 
 export function closeSourceControl(): void {
@@ -639,6 +726,8 @@ export function reopenSourceControl(container: HTMLElement): void {
   const nextKey = currentKey();
   if (nextKey !== workspaceKey) resetForWorkspace(nextKey);
   visible = true;
-  // 关闭期间外部编辑器可能改过 Git，重开时总是读最新状态并恢复轮询。
-  void refreshSourceControl(container);
+  // 重开总是强刷：退避档位归零、签名作废，避免「刚打开却显示 30 秒前的状态」。
+  refreshBackoff = 0;
+  lastPaintedSignature = '';
+  void refreshSourceControl(container, { force: true });
 }

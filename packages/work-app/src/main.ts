@@ -32,7 +32,7 @@ import {
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
 import { installWindowsFrameFix } from './windows-window-frame.js';
-import { compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
+import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
 // 浏览器面板的分区名由主进程与渲染层共用，见 browser-panel.ts。
@@ -85,7 +85,7 @@ import {
   type HostEnvelope,
 } from '@mocode/runtime/host';
 import { isUserConfigEnvKey } from '@mocode/protocol';
-import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, listRepoFiles, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
+import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, invalidateRepoDiscovery, listRepoFiles, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
@@ -261,6 +261,47 @@ let state: StoredState;
  * 互不干扰。renderer 随时切换查看的任务，后台任务的事件照常流入对应实例。
  */
 const agents = new Map<string, LocalAgent>();
+/**
+ * 每个 host 的最后使用时刻 + 空闲回收参数。
+ *
+ * 为什么必须有回收：`agents` 只增不减 —— 只有删任务 / 回滚 / 切空间才会 stop（见各处
+ * `agents.delete`）。一个跑完 96 条任务、每条都点开过的会话就是 96 个常驻 node + MCP 子进程，
+ * 每个 host 还各自握着一份会话历史与工具栈；内存被它们吃掉之后，渲染进程就会先变得
+ * 越来越卡、最后被 OOM 杀掉 —— 用户看到的就是「自己掉线、应用关掉了」。
+ *
+ * 取舍：只回收「终态 + 非当前选中 + 空闲超时」的实例。回收是安全的 —— 下一次 ensureAgent()
+ * 会按会话懒启动，恢复成本就是一次 ~8s 的冷启动，用户点开时会看到状态行。
+ */
+const agentLastUsed = new Map<string, number>();
+const AGENT_IDLE_TIMEOUT_MS = 10 * 60_000;
+const AGENT_MAX_LIVE = 6;
+const AGENT_REAP_INTERVAL_MS = 60_000;
+
+/** 停掉一个任务实例并清掉所有跟踪表。当前选中的任务绝不回收（否则用户眼前的会话被重启）。 */
+function reapAgent(taskId: string): void {
+  const agent = agents.get(taskId);
+  if (!agent) return;
+  agents.delete(taskId);
+  agentLastUsed.delete(taskId);
+  pendingPlanArgs.delete(taskId);
+  void agent.stop();
+}
+
+function reapIdleAgents(): void {
+  const selected = state?.selectedTaskId;
+  const now = Date.now();
+  const idle = [...agents.keys()].filter((id) => id !== selected && !agents.get(id)?.isBusy);
+  // 先按空闲超时收，再按常驻上限从最久未用开始收。
+  for (const id of idle) {
+    const used = agentLastUsed.get(id) ?? 0;
+    if (now - used >= AGENT_IDLE_TIMEOUT_MS) reapAgent(id);
+  }
+  const live = [...agents.keys()].filter((id) => id !== selected && !agents.get(id)?.isBusy);
+  if (live.length <= AGENT_MAX_LIVE) return;
+  live.sort((a, b) => (agentLastUsed.get(a) ?? 0) - (agentLastUsed.get(b) ?? 0));
+  for (const id of live.slice(0, live.length - AGENT_MAX_LIVE)) reapAgent(id);
+}
+
 /** 面板取消与空间移除共用这张路由表；请求结束后由 host 回执清除。 */
 interface PendingCommitMessage {
   projectId: string;
@@ -304,7 +345,9 @@ const taskRecovery = (taskId: string): RecoveryLog => {
 const removeRecovery = (taskId: string): void => {
   // 保留墓碑：已停止 host 的迟到事件不能重新建出刚删除的任务日志。
   const discard = (): void => {};
-  recoveryLogs.set(taskId, { user: discard, event: discard, truncate: discard, regenerate: discard });
+  // 先收口旧句柄（flush 攒下的 text_delta），再换墓碑，否则删除前那 200ms 的文字会丢。
+  recoveryLogs.get(taskId)?.close();
+  recoveryLogs.set(taskId, { user: discard, event: discard, truncate: discard, regenerate: discard, close: discard });
   deleteRecoveryLog(recoveryRoot(), taskId);
 };
 const RECOVERED_EVENTS = new Set([
@@ -1259,6 +1302,24 @@ function notifyNeedsAttention(task: TaskRecord, detail: string): void {
   notification.show();
 }
 
+/**
+ * 主进程侧的崩溃现场记录。
+ *
+ * 渲染进程崩溃 / 无响应、子进程（GPU / utility / 网络）死亡以前一条日志都不留：用户看到的
+ * 只是「应用自己关了」或「点哪都没反应」，我们这边无从判断是 OOM、GPU 崩溃还是被系统杀掉。
+ * 记到 userData/crash.log —— 不在开发者控制台里，打包版用户也能把这个文件发过来。
+ * 单文件超过 256KB 就轮转一份，避免长期运行把磁盘写满。
+ */
+const CRASH_LOG_MAX_BYTES = 256 * 1024;
+function recordCrash(kind: string, detail: string): void {
+  console.error('[crash]', kind, detail);
+  try {
+    const file = path.join(app.getPath('userData'), 'crash.log');
+    try { if (statSync(file).size > CRASH_LOG_MAX_BYTES) renameSync(file, `${file}.1`); } catch { /* 还没有日志 */ }
+    writeFileSync(file, `${new Date().toISOString()} [${kind}] ${detail}\n`, { encoding: 'utf8', flag: 'a' });
+  } catch { /* 记不下来也不能影响主流程 */ }
+}
+
 function updateTaskFromAgent(envelope: HostEnvelope): void {
   const requestId = typeof envelope.requestId === 'string' ? envelope.requestId : undefined;
   const task = taskById(requestId);
@@ -1379,6 +1440,7 @@ class LocalAgent {
         return;
       }
       this.receive({ type: 'event', event: 'host_exit', payload: { code } });
+      recordCrash('agent-host-exit', `task ${this.taskId} · code ${code ?? 'null'}`);
       // 辅助 host 不属于任何任务，崩溃只让面板请求失败，不能弹出假任务失败。
       if (this.taskId.startsWith('workspace:')) return;
       // 真崩了：本任务的 run 不会再有 run_completed，就地收敛 + 自动重启一次。
@@ -1870,6 +1932,38 @@ function createWindow(): void {
   contents.on('did-navigate', () => {
     if (contents.getZoomFactor() !== 1) contents.setZoomFactor(1);
   });
+  /*
+   * 渲染进程的死亡与卡死必须被看见、并且能自愈。
+   *
+   * 之前这三类事件一条都没挂：渲染进程被 OOM 掉之后用户看到的是「窗口自己关了」，
+   * 主线程被长任务占住时是「点哪都没反应」—— 两种都只表现为「应用掉线了」，而我们这边
+   * 连一行日志都没有。现在：记录现场 → 必要时自动 reload（渲染层启动会自己 getState，
+   * 回到上次选中的任务）。60s 内只重载一次，避免崩溃循环把应用刷成白屏。
+   */
+  let lastRendererReloadAt = 0;
+  const reloadRenderer = (kind: string): void => {
+    if (Date.now() - lastRendererReloadAt < 60_000) return;
+    if (!windowRef || windowRef.isDestroyed()) return;
+    lastRendererReloadAt = Date.now();
+    recordCrash(kind, '自动重载渲染进程');
+    windowRef.webContents.reload();
+  };
+  contents.on('render-process-gone', (_event, details) => {
+    recordCrash('renderer-gone', `reason=${details.reason} exitCode=${details.exitCode}`);
+    reloadRenderer('renderer-gone-reload');
+  });
+  // 无响应 = 渲染主线程被同步长任务占住（超大 innerHTML / 长循环）。15s 还不回来说明它
+  // 自己好不了了，直接重载是唯一能让用户继续干活的办法。
+  let rendererHung = false;
+  contents.on('unresponsive', () => {
+    rendererHung = true;
+    recordCrash('renderer-unresponsive', '渲染进程主线程无响应');
+    setTimeout(() => {
+      if (!rendererHung) return;
+      reloadRenderer('renderer-unresponsive-reload');
+    }, 15_000);
+  });
+  contents.on('responsive', () => { rendererHung = false; });
   void windowRef.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // 窗口关掉立刻清掉引用,免得 agent 后续 stdout 还往里塞 → "Object has been destroyed"。
   windowRef.on('closed', () => { if (windowRef) windowRef = null; });
@@ -1998,6 +2092,7 @@ async function currentTaskWorkspace(task: TaskRecord): Promise<Record<string, un
  */
 function ensureAgent(task: TaskRecord, quietStartup = false): LocalAgent {
   const workspace = workspaceForTask(task);
+  agentLastUsed.set(task.id, Date.now());
   const existing = agents.get(task.id);
   // 被 stop() 报废的实例(回滚 / 删任务 / 退出)直接丢弃 —— stopped 是单向闸门,
   // 它的 send() 会静默吞掉一切指令,复用它等于让这个任务永远哑掉。
@@ -3063,6 +3158,9 @@ function installIpc(): void {
   ipcMain.handle('work:git-repos', async (_event, payload: Record<string, unknown>) => {
     const project = gitWorkspace(payload);
     if (!project) return { ok: false, repos: [], message: tMain('main.task.projectNotExist') };
+    // 手动刷新 / 重开面板带 force：作废发现缓存，刚新建的仓库能立刻出现。
+    // 5 秒轮询不带 force，否则缓存形同虚设（每次又回到 1 秒级的全量发现）。
+    if (payload?.force === true) invalidateRepoDiscovery();
     return gitRepos(project.root);
   });
   ipcMain.handle('work:git-status', async (_event, payload: Record<string, unknown>) => {
@@ -3428,6 +3526,13 @@ app.whenReady().then(async () => {
     });
   }).catch(() => { /* 清理失败不影响任何功能 */ });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  // 空闲 host 回收：每分钟扫一次，把「终态 + 非当前选中 + 空闲 10 分钟」的实例收掉，
+  // 并给常驻实例封顶（见 reapIdleAgents）。unref 让它不阻止进程退出 —— 它不是任何
+  // Promise 的唯一推进者，只是一个后台维护动作。
+  setInterval(reapIdleAgents, AGENT_REAP_INTERVAL_MS).unref();
+});
+app.on('child-process-gone', (_event, details) => {
+  recordCrash('child-process-gone', `type=${details.type} reason=${details.reason} exitCode=${details.exitCode}`);
 });
 let hostsStoppedForQuit = false;
 let stoppingHostsForQuit = false;
@@ -3445,4 +3550,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
   else for (const agent of agents.values()) void agent.stop();
 });
-app.on('will-quit', () => embeddingService?.close());
+app.on('will-quit', () => {
+  // 恢复日志用的是常开 fd：退出前统一收口，Windows 上才不会留着被占用的文件句柄。
+  closeAllRecoveryLogs();
+  embeddingService?.close();
+});

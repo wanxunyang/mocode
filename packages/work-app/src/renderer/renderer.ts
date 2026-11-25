@@ -1925,6 +1925,9 @@ function updateState(next: WorkState): void {
   // IPC 的广播与 invoke 回执可能携带同一份状态；重复回执不做任何 DOM 工作。
   if (state && JSON.stringify(next) === JSON.stringify(state)) return;
   const previousProject = activeProjectId();
+  // 源代码管理面板的归属键要在 state 赋值**之前**取，才能分清“同一个人看的同一处”与
+  // “切了任务/空间”（见尾部的那次条件刷新）。
+  const previousSourceControlKey = sourceControlKey();
   // 选中任务变了（切会话、删会话、接管历史会话…）→ 输入框换成新任务自己的草稿。
   // 放在 state 赋值之后：stashComposer 要按新列表判断旧任务是否还活着。
   const previousTask = state?.selectedTaskId;
@@ -1938,7 +1941,23 @@ function updateState(next: WorkState): void {
     refreshBrowserPanelProject();
     refreshTerminalProject();
   }
-  if (activeInspectorTab === 'source' && !inspector.classList.contains('hidden')) void refreshSourceControl(inspectorContent);
+  // ⚠ 只有「面板归属真的变了」才重拉仓库清单：以前是任何一次 state 广播都刷一遍，
+  // 而 agent 每跑一步都会广播（run_started / 状态变化 / 计划更新…），每次都是一次
+  // 1 秒级的 git 全量扫描 + 整块 innerHTML 重建 —— 面板开着的时候，agent 跑得越欢界面越卡。
+  // 任务/空间切换已经由 syncComposerTo 与 syncSpaceSessionCache 覆盖，这里只看归属键。
+  if (activeInspectorTab === 'source' && !inspector.classList.contains('hidden')
+    && sourceControlKey() !== previousSourceControlKey) {
+    void refreshSourceControl(inspectorContent);
+  }
+}
+
+/** 源代码管理面板的归属键：任务 + 空间。只有它变了才值得重拉仓库清单。 */
+function sourceControlKey(): string {
+  const task = selectedTask();
+  const projectId = task?.projectId
+    ? state?.projects.find((project) => project.id === task.projectId)?.id
+    : selectedProject()?.id;
+  return `${state?.selectedTaskId ?? ''}#${projectId ?? ''}`;
 }
 function clearWorkspace(): void {
   hideExtensionsView();

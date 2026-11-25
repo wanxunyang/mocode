@@ -12,7 +12,7 @@ type AgentEnvelope = { type: string; event?: string; requestId?: string; payload
 type Project = { id: string; name: string; root: string; branch: string; auto?: boolean; sessionCount?: number };
 type Task = { id: string; projectId: string; title: string; status: string; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: { title: string; done: number; total: number; allDone: boolean } };
 type ProjectState = { version: 1; projects: Project[]; selectedProjectId: string; tasks: Task[]; selectedTaskId?: string };
-type GitTarget = { taskId?: string; projectId?: string; repoRoot?: string };
+type GitTarget = { taskId?: string; projectId?: string; repoRoot?: string; force?: boolean };
 /** 历史视图一行：字段与 git.ts 的 GitCommitSummary 对齐。 */
 type GitCommitLogEntry = { sha: string; shortSha: string; parents: string[]; author: string; email: string; date: string; refs: string[]; subject: string };
 /** 历史视图里一个提交改动的文件。 */

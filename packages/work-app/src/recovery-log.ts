@@ -1,6 +1,7 @@
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { closeSync, createReadStream, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { open, readdir, rm, stat } from 'node:fs/promises';
 import * as path from 'node:path';
+import { createInterface } from 'node:readline';
 
 import type { WorkAttachment } from './attachment-types.js';
 import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot } from './change-snapshot.js';
@@ -50,11 +51,18 @@ type LogEntry =
   | { seq: number; at: string; type: 'truncate'; userIndex: number }
   | { seq: number; at: string; type: 'regenerate'; userIndex: number };
 
+/** 写入口的入参：seq 与 at 由 writer 自己分配，调用方不该也不能指定。 */
+type LogEntryInput = LogEntry extends infer Entry
+  ? Entry extends LogEntry ? Omit<Entry, 'seq' | 'at'> : never
+  : never;
+
 export interface RecoveryLog {
   user(text: string, attachments?: RecoveryAttachment[]): void;
   event(envelope: RecoveryEnvelope): void;
   truncate(userIndex: number): void;
   regenerate(userIndex: number): void;
+  /** 关掉常开的追加句柄（先 flush 攒下的文本）。删除任务 / 退出应用时调用。 */
+  close(): void;
 }
 
 /** 任务 id 只能定位到恢复目录的直接子文件，不能借 IPC 参数逃逸出 userData。 */
@@ -65,11 +73,82 @@ function recoveryFile(root: string, taskId: string): string {
   return file;
 }
 
+/**
+ * 每个恢复日志文件一个常开的追加 fd（绝对路径 → fd）。
+ *
+ * 为什么不再每条 `writeFileSync(flag:'a')`：那是 open→write→close 三次系统调用，实测
+ * 2000 条要 329ms，而常开 fd + writeSync 只要 18ms。上下文流式输出期间主进程每秒要写几十条，
+ * 这份同步开销全部压在主线程上 —— 表现就是「agent 跑着的时候点哪都顿一下」。
+ * 写入仍然同步：进程崩溃最多丢尾部，与原来的 flag:'a' 同语义。
+ */
+const appendHandles = new Map<string, number>();
+
+function closeAppendHandle(file: string): void {
+  const fd = appendHandles.get(file);
+  if (fd === undefined) return;
+  appendHandles.delete(file);
+  try { closeSync(fd); } catch { /* 关闭失败无需处理 */ }
+}
+
+/** 取（必要时打开）追加句柄。目录先行创建，第一次写日志时才落目录。 */
+function appendHandle(file: string, dir: string): number {
+  const existing = appendHandles.get(file);
+  if (existing !== undefined) return existing;
+  mkdirSync(dir, { recursive: true });
+  const fd = openSync(file, 'a');
+  appendHandles.set(file, fd);
+  return fd;
+}
+
+/** 退出前统一收口：不留在 Windows 上占着句柄的文件。 */
+export function closeAllRecoveryLogs(): void {
+  for (const file of [...appendHandles.keys()]) closeAppendHandle(file);
+}
+
+/**
+ * 落盘前裁掉事件里的超长文本。
+ *
+ * 为什么必须在写端裁：真机上的一份恢复日志被 tool_completed / tool_output 撑到 **571MB**
+ * （12528 行、平均 47KB/行），而界面展示工具输出本来就封顶 6000 字符（见 renderer 的
+ * output.slice(0, 6000)）、工具视图也只画 200 行。存下来的几百 KB 对用户没有任何价值，
+ * 却让「点开会话」变成秒级卡顿 —— 这是恢复日志体量的真正主因。
+ */
+const MAX_LOGGED_FIELD_CHARS = 8_000;
+const TRUNCATED_MARKER = '\n…[truncated in recovery log]';
+
+function capField(value: unknown): unknown {
+  if (typeof value !== 'string' || value.length <= MAX_LOGGED_FIELD_CHARS) return value;
+  return `${value.slice(0, MAX_LOGGED_FIELD_CHARS)}${TRUNCATED_MARKER}`;
+}
+
+/** 把一条事件里可能巨大的字段裁到上限（只影响落盘副本，不碰内存里的会话）。 */
+function capEntry(entry: LogEntryInput): LogEntryInput {
+  if (entry.type !== 'event') return entry;
+  const payload = entry.event.payload;
+  if (!payload || typeof payload !== 'object') return entry;
+  let changed = false;
+  const next: Record<string, unknown> = { ...payload };
+  for (const key of ['output', 'arguments', 'chunk', 'preWriteOld', 'text']) {
+    const capped = capField(next[key]);
+    if (capped !== next[key]) { next[key] = capped; changed = true; }
+  }
+  return changed ? { ...entry, event: { ...entry.event, payload: next } } : entry;
+}
+
+/**
+ * 超大日志的读取预算。
+ *
+ * 571MB 的日志就算流式读也要 8 秒，而它发生在点会话那一瞬间 —— 主进程虽然不再被同步 IO 钉死，
+ * 用户仍然要等一次完整的全量解析。超过这个体积就只读**尾部**（最近的内容），把打开耗时压到
+ * 1 秒级；头部那些几周前的工具输出对「恢复现场」没有意义。
+ */
+const FULL_READ_MAX_BYTES = 48 * 1024 * 1024;
+
 /** userData 下的私有恢复日志；任务 id 来自主进程 randomUUID，不采用 renderer 传入的路径。 */
 export function recoveryLog(root: string, taskId: string): RecoveryLog {
   let file: string;
   try { file = recoveryFile(root, taskId); } catch {
-    return { user: () => {}, event: () => {}, truncate: () => {}, regenerate: () => {} };
+    return { user: () => {}, event: () => {}, truncate: () => {}, regenerate: () => {}, close: () => {} };
   }
   const dir = path.dirname(file);
   let seq = 0;
@@ -123,9 +202,6 @@ export function recoveryLog(root: string, taskId: string): RecoveryLog {
     } catch { /* 文件不存在 / 读失败：首个事件会创建它，seq 保持 0 */ }
     finally { if (fd >= 0) try { closeSync(fd); } catch { /* 关闭失败无需处理 */ } }
   };
-  type LogEntryInput = LogEntry extends infer Entry
-    ? Entry extends LogEntry ? Omit<Entry, 'seq' | 'at'> : never
-    : never;
   /**
    * live_usage 的去重闸：它只是「上下文用量」的流式进度，同一轮里每秒可来上百条
    * （实测一条 107MB 的恢复日志里 25 万行 / 101MB 全是它，占 95%）。
@@ -142,28 +218,51 @@ export function recoveryLog(root: string, taskId: string): RecoveryLog {
     lastLivePercent = Math.round(percent);
     return !changed;
   };
+  /** 真正落盘一条 JSONL；seq 与分隔符在这里统一分配。 */
+  const writeLine = (entry: LogEntryInput): void => {
+    initialize();
+    const line = `${needsSeparator ? '\n' : ''}${JSON.stringify({ ...entry, seq: ++seq, at: new Date().toISOString() })}\n`;
+    needsSeparator = false;
+    try {
+      writeSync(appendHandle(file, dir), line);
+    } catch {
+      // 句柄失效（被外部截断 / 被回收）就丢掉它，退回一次性写，保证这一条不丢。
+      closeAppendHandle(file);
+      writeFileSync(file, line, { encoding: 'utf8', flag: 'a' });
+    }
+  };
   const append = (entry: LogEntryInput): void => {
     try {
       if (isRedundantLiveUsage(entry)) return;
-      initialize();
-      mkdirSync(dir, { recursive: true });
-      // 每条都是独立 JSONL。writeFileSync(flag:a) 返回前已交给内核，进程崩溃最多损失尾部。
-      writeFileSync(file, `${needsSeparator ? '\n' : ''}${JSON.stringify({ ...entry, seq: ++seq, at: new Date().toISOString() })}\n`, { encoding: 'utf8', flag: 'a' });
-      needsSeparator = false;
+      writeLine(capEntry(entry));
     } catch {
       // 日志失败不能中止 agent；主会话的轮末保存仍然保留。
     }
   };
+  /**
+   * 每条事件立刻落盘，**不做时间窗合并**。
+   *
+   * 试过把 text_delta 攒 200ms 再写，收益很小（常开的 fd 已经让单条 writeSync 只有几微秒，
+   * 2000 条约 18ms），代价却很实：写完之后同一拍里 `readRecovery` 读不到最后那段文字，
+   * 回滚 / 重生成 / 崩溃现场都依赖「写完即可读」。真正的开销在 open/close 与整份重读，
+   * 那两处已经分别改成常开 fd 与流式读。
+   */
   return {
     user: (text, attachments) => append({ type: 'user', text, ...(attachments?.length ? { attachments } : {}) }),
     event: (event) => append({ type: 'event', event }),
     truncate: (userIndex) => append({ type: 'truncate', userIndex }),
     regenerate: (userIndex) => append({ type: 'regenerate', userIndex }),
+    close: () => closeAppendHandle(file),
   };
 }
 
 export function deleteRecoveryLog(root: string, taskId: string): void {
-  try { rmSync(recoveryFile(root, taskId), { force: true }); } catch { /* 删除任务不应被恢复日志清理失败阻断 */ }
+  try {
+    const file = recoveryFile(root, taskId);
+    // Windows 上占着句柄的文件删不掉（EBUSY）：先收口再删。
+    closeAppendHandle(file);
+    rmSync(file, { force: true });
+  } catch { /* 删除任务不应被恢复日志清理失败阻断 */ }
 }
 
 function textOf(value: unknown): string {
@@ -259,24 +358,41 @@ function stripRedundantToolPayload(payload: Record<string, unknown> | undefined)
   return trimmed;
 }
 
-/** 纯函数：JSONL 正文 → 现场快照；running 表示主进程确认 host 仍活着（由调用方判断）。 */
-function parseRecovery(source: string, running = false): RecoverySnapshot | null {
+/**
+ * 逐行解析恢复日志时的累积状态。
+ *
+ * 入参是**逐行**而非整份字符串：真机上有 571MB 的恢复日志，一次性 `readFile(utf8)`
+ * 会直接抛 `ERR_STRING_TOO_LONG`（上限约 512MB），被 catch 吞成 null —— 会话打开后一片空白，
+ * 而且启动时的瘦身也读不出来，永远修不掉。逐行喂进来，峰值内存只跟「保留的条目」成正比。
+ */
+interface RecoveryScan {
+  entries: LogEntry[];
+  lastLiveUsageLine: string | null;
+}
+
+/** 单行归约：跳过 live_usage（只留最后一条）与损坏行，seq 必须严格递增。 */
+function makeScanner(): { scan: (line: string) => void; done: () => RecoveryScan } {
   const entries: LogEntry[] = [];
   let lastSeq = 0;
   // 跳过 live_usage 后仍要能还原上下文用量：记下最后一条原始行，仅在没有任何
   // run_completed 快照时兜底解析它（崩溃/被中止的那一轮只有这里有值）。
   let lastLiveUsageLine: string | null = null;
-  for (const line of source.split('\n')) {
-    if (!line.trim()) continue;
-    if (isLiveUsageLine(line)) { lastLiveUsageLine = line; continue; }
+  const scan = (line: string): void => {
+    if (!line.trim()) return;
+    if (isLiveUsageLine(line)) { lastLiveUsageLine = line; return; }
     try {
       const entry: unknown = JSON.parse(line);
-      if (!validEntry(entry) || entry.seq <= lastSeq) continue;
+      if (!validEntry(entry) || entry.seq <= lastSeq) return;
       entries.push(entry); lastSeq = entry.seq;
     } catch {
       // 只忽略损坏行；已成功落盘的前序输出仍可恢复。
     }
-  }
+  };
+  return { scan, done: () => ({ entries, lastLiveUsageLine }) };
+}
+
+/** 纯函数：扫描结果 → 现场快照；running 表示主进程确认 host 仍活着（由调用方判断）。 */
+function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: boolean): RecoverySnapshot | null {
   let effective: LogEntry[] = [];
   for (const entry of entries) {
     if (entry.type === 'truncate' || entry.type === 'regenerate') {
@@ -460,26 +576,96 @@ function parseRecovery(source: string, running = false): RecoverySnapshot | null
 }
 
 /**
+ * 逐行读一个 JSONL 文件（流式，不把整份文件拼成一个字符串）。
+ *
+ * 主进程与测试共用这一条：以前同步版是 `readFileSync(...).split('\n')`，在 512MB 以上直接抛
+ * `ERR_STRING_TOO_LONG`；异步版同病（`readFile(utf8)` 也要先凑出完整字符串）。流式读把
+ * 峰值内存压到「一行」，解析再逐行做，超大日志才能被读出来、也才能被瘦身。
+ */
+async function* readLines(file: string, start = 0): AsyncGenerator<string> {
+  const stream = createReadStream(file, { encoding: 'utf8', ...(start > 0 ? { start } : {}) });
+  const reader = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of reader) yield line;
+  } finally {
+    reader.close();
+    stream.destroy();
+  }
+}
+
+/**
+ * 把「文件大小 → 起始字节」算成一次尾读的起点，并对齐到行首。
+ *
+ * 只用于超过 FULL_READ_MAX_BYTES 的超大日志：571MB 全量解析实测 8 秒，而这发生在点会话的
+ * 那一瞬间。读尾部能保住「最近发生了什么」，代价是早期轮次不参与回放 —— 那些内容在
+ * `.mocode/sessions` 的会话文件里仍然完整，正文回放走的是它、不是恢复日志。
+ */
+async function tailStart(file: string, size: number): Promise<number> {
+  const budget = Math.min(size, FULL_READ_MAX_BYTES);
+  const start = size - budget;
+  if (start <= 0) return 0;
+  // 从任意字节切进去可能落在某一行的中间：读出第一行剩余部分并丢掉，从下一个换行后开始。
+  const handle = await open(file, 'r');
+  try {
+    const probe = Buffer.allocUnsafe(64 * 1024);
+    const { bytesRead } = await handle.read(probe, 0, probe.length, start);
+    const newline = probe.subarray(0, bytesRead).indexOf(0x0a);
+    return newline >= 0 ? start + newline + 1 : size;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
  * 同步读（测试 / 无事件循环压力的小路径）。
  *
  * 主进程**不要**用这个：它会在 Electron 主线程上同步读完整个 JSONL（实测 32MB 日志 = 240ms），
  * 这期间所有 IPC（点击、输入、切会话）全部排队 —— 那正是「agent 跑着的时候点哪都卡」的一半原因。
+ * 超大文件在这里返回 null（同步路径没有流式版本，读不动就不该假装读到半份）。
  */
 export function readRecovery(root: string, taskId: string, running = false): RecoverySnapshot | null {
   let source: string;
   try { source = readFileSync(recoveryFile(root, taskId), 'utf8'); } catch { return null; }
-  return parseRecovery(source, running);
+  const scanner = makeScanner();
+  for (const line of source.split('\n')) scanner.scan(line);
+  return buildSnapshot(scanner.done(), running);
 }
 
-/** 异步读：IO 交给 libuv 线程池，主线程不再被落盘日志卡住。主进程走这个。 */
+/** 异步读：IO 交给 libuv 线程池，逐行解析，主线程不被落盘日志卡住。主进程走这个。 */
 export async function readRecoveryAsync(root: string, taskId: string, running = false): Promise<RecoverySnapshot | null> {
-  let source: string;
-  try { source = await readFile(recoveryFile(root, taskId), 'utf8'); } catch { return null; }
-  return parseRecovery(source, running);
+  let file: string;
+  try { file = recoveryFile(root, taskId); } catch { return null; }
+  const scanner = makeScanner();
+  try {
+    let size = 0;
+    try { size = (await stat(file)).size; } catch { return null; }
+    const start = size > FULL_READ_MAX_BYTES ? await tailStart(file, size) : 0;
+    for await (const line of readLines(file, start)) scanner.scan(line);
+  } catch {
+    return null;
+  }
+  return buildSnapshot(scanner.done(), running);
 }
 
 /** 超过这个体积的恢复日志才值得重写一次（小文件重写的 IO 比省下的解析更贵）。 */
 const COMPACT_THRESHOLD_BYTES = 2 * 1024 * 1024;
+
+/**
+ * 单行瘦身：能被解析成事件的行，把超长字段裁到 MAX_LOGGED_FIELD_CHARS。
+ *
+ * 只处理 `type:event` 行：user / truncate / regenerate 行本来就小，且改它们会碰到
+ * validEntry 的字段校验。解析失败（崩溃尾行）原样返回，宁可不瘦也不能弄丢一条记录。
+ * 裁的字段与写端 capEntry 完全一致 —— 两处共用同一个常量，避免历史文件和新增文件不同口径。
+ */
+function shrinkLine(line: string): string {
+  if (!line.includes('"type":"event"')) return line;
+  let entry: LogEntry;
+  try { entry = JSON.parse(line) as LogEntry; } catch { return line; }
+  if (!validEntry(entry)) return line;
+  const capped = capEntry(entry as unknown as Parameters<typeof capEntry>[0]);
+  if (capped === (entry as unknown as Parameters<typeof capEntry>[0])) return line;
+  try { return JSON.stringify(capped); } catch { return line; }
+}
 
 /**
  * 把历史上写臃肿的恢复日志就地瘦身：只丢掉 live_usage 行，仅保留**最后一条**。
@@ -498,31 +684,47 @@ export async function compactRecoveryLog(root: string, taskId: string): Promise<
   let size = 0;
   try { size = (await stat(file)).size; } catch { return false; }
   if (size < COMPACT_THRESHOLD_BYTES) return false;
-  let source: string;
-  try { source = await readFile(file, 'utf8'); } catch { return false; }
-  const lines = source.split('\n');
-  const kept: string[] = [];
-  let lastLiveIndex = -1;
+  const tmp = `${file}.compact-tmp`;
+  let out: Awaited<ReturnType<typeof open>> | null = null;
   let liveCount = 0;
-  for (const line of lines) {
-    if (isLiveUsageLine(line)) { lastLiveIndex = kept.length; kept.push(line); liveCount += 1; continue; }
-    kept.push(line);
-  }
-  // 只删到只剩一条；其余 live_usage 行整段丢弃。
-  if (liveCount <= 1) return false;
-  const compacted: string[] = [];
-  for (let i = 0; i < kept.length; i += 1) {
-    const line = kept[i]!;
-    if (!isLiveUsageLine(line)) { compacted.push(line); continue; }
-    if (i === lastLiveIndex) compacted.push(line);
-  }
-  const body = compacted.join('\n');
+  let shrank = 0;
+  /** 待写入的「最后一条 live_usage」—— 它出现位置之后还有别的行就得先写掉它。 */
+  let pendingLive = '';
   try {
-    const tmp = `${file}.compact-tmp`;
-    await writeFile(tmp, body, 'utf8');
+    // 流式拷贝：真机上那份 571MB 的日志用 `readFile(utf8)` 会直接抛 ERR_STRING_TOO_LONG，
+    // 于是瘦身永远返回 false、文件永远读不出来。逐行读写把内存压到一行，大文件才能修好。
+    out = await open(tmp, 'w');
+    for await (const line of readLines(file)) {
+      if (!line) continue;
+      if (isLiveUsageLine(line)) { liveCount += 1; pendingLive = line; continue; }
+      // 保留下来的那条必须待在**它原来的位置**：恢复时它的作用只是「没有 run_completed
+      // 快照时兵底取上下文百分比」，顺序不影响结果，但保持原位让「瘦身不改其它内容」
+      // 这条不变量（含测试断言）继续成立。
+      if (pendingLive) { await out.write(`${pendingLive}\n`); pendingLive = ''; }
+      const shrunk = shrinkLine(line);
+      if (shrunk.length !== line.length) shrank += line.length - shrunk.length;
+      await out.write(`${shrunk}\n`);
+    }
+    // 两种瘦身都问一遍：live_usage 冗余行（老版本的主问题）、超长工具输出（现在的主问题）。
+    // 571MB 那份日志里没有 live_usage，全是几十 KB 的 tool_completed/tool_output —— 只清
+    // live_usage 的话它会永远瘦不下来，也就永远读不出来。
+    if (liveCount <= 1 && shrank === 0) {
+      await out.close();
+      out = null;
+      await rm(tmp, { force: true });
+      return false;
+    }
+    // 前面每条都在下一个非 live_usage 行到来时写掉了；到这里还留一条，说明它是文件末尾那条。
+    if (pendingLive) await out.write(`${pendingLive}\n`);
+    await out.close();
+    out = null;
     renameSync(tmp, file);
-  } catch { return false; }
-  return true;
+    return true;
+  } catch {
+    try { await out?.close(); } catch { /* 已在 catch 里，关闭失败不再处理 */ }
+    try { await rm(tmp, { force: true }); } catch { /* 临时文件清不掉不影响原文件 */ }
+    return false;
+  }
 }
 
 /**
