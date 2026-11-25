@@ -63,7 +63,20 @@ console.log(`[verify-pack] ${unpackedDir}`);
 
 // ── 1. 目录分层：app.asar（壳）+ mocode-ai（宿主，必须在 asar 之外）──
 console.log('\n目录分层');
-check(existsSync(path.join(resources, 'app.asar')), 'resources/app.asar');
+const appAsar = path.join(resources, 'app.asar');
+check(existsSync(appAsar), 'resources/app.asar');
+if (existsSync(appAsar)) {
+  try {
+    const asar = createRequire(import.meta.url)('@electron/asar');
+    const unsafeFrameFiles = asar.listPackage(appAsar).filter((entry) => /koffi|windows-window-frame/i.test(entry));
+    check(
+      unsafeFrameFiles.length === 0,
+      `应用壳不含已撤销的 Win32 JS 窗口钩子${unsafeFrameFiles.length ? `：${unsafeFrameFiles.join(', ')}` : ''}`,
+    );
+  } catch (error) {
+    bad(`无法检查 app.asar 中的窗口钩子：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 const hostRoot = path.join(resources, 'mocode-ai');
 check(existsSync(hostRoot), 'resources/mocode-ai（宿主在 asar 之外，否则 spawn 无真实路径）');
 
@@ -156,8 +169,6 @@ const ptyNative = nativeOf('node-pty', '.node').concat(nativeOf('node-pty', '.dl
 check(ptyNative.length > 0, `node-pty 原生件已解包（${ptyNative.length} 个）`);
 if (process.platform === 'win32') {
   check(ptyNative.some((file) => /winpty|conpty/i.test(file)), 'node-pty 带 Windows 的 conpty/winpty 后端');
-  const frameNative = nativeOf('@koromix/koffi-win32-x64', '.node');
-  check(frameNative.length > 0, 'Windows 窗框修复的 Koffi 原生件已解包');
 }
 // 语音识别：sherpa-onnx-node 的 .node 在平台子包里（optionalDependencies）。
 const voiceNative = nativeOf('sherpa-onnx-node', '.node')

@@ -7,7 +7,8 @@
   "type": "module",
   "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node copy-static.mjs",
+    "clean:build": "node -e \"const fs=require('node:fs'); for (const dir of ['dist','dist-preload-tmp']) fs.rmSync(dir,{recursive:true,force:true})\"",
+    "build": "npm run clean:build && tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node copy-static.mjs",
     "prestart": "npm run build:electron",
     "start": "electron dist/main.js",
     "typecheck": "tsc --noEmit",
@@ -43,9 +44,6 @@
     "pdfjs-dist": "3.11.174",
     "sherpa-onnx-node": "^2.0.1",
     "three": "^0.187.0"
-  },
-  "optionalDependencies": {
-    "koffi": "3.3.8"
   },
   "build": {
     "appId": "com.mocode.work",
