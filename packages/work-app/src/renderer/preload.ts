@@ -3,6 +3,7 @@ import type { RecoverySnapshot } from '../recovery-log.js';
 import type { HistoryItem } from '../transcript-view.js';
 import type { AttachmentResult, WorkAttachment } from '../attachment-types.js';
 import type { ReasoningCapability, WorkPresetDraft, WorkPresetFile } from '../model-config.js';
+import type { EmbeddingAction, EmbeddingOperation, EmbeddingSettingsResult, EmbeddingSettingsStatus } from '../embedding/models.js';
 
 export type ModelDraft = WorkPresetDraft;
 export type ModelPresetDetail = WorkPresetFile;
@@ -132,6 +133,14 @@ contextBridge.exposeInMainWorld('mocode', {
   catalogPrefill: (pick: { providerId: string; modelId: string }): Promise<{ ok: boolean; message?: string; prefill?: CatalogPrefill; suggestedName?: string; providerName?: string; envKeys?: string[]; apiKeySeed?: string }> => ipcRenderer.invoke('work:catalog-prefill', pick),
   getSettings: (): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:get-settings'),
   setSettings: (patch: Record<string, boolean | string>): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:set-settings', patch),
+  embeddingStatus: (): Promise<EmbeddingSettingsStatus> => ipcRenderer.invoke('work:embedding-status'),
+  embeddingAction: (action: EmbeddingAction, modelId?: string): Promise<EmbeddingSettingsResult> =>
+    ipcRenderer.invoke('work:embedding-action', action, modelId),
+  onEmbeddingProgress: (callback: (value: EmbeddingOperation | null) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, value: EmbeddingOperation | null) => callback(value);
+    ipcRenderer.on('work:embedding-progress', listener);
+    return () => ipcRenderer.removeListener('work:embedding-progress', listener);
+  },
   // ── 语音输入（本地 ASR）──
   // 模型 226MB，不进安装包：用户开启后由主进程下载到 userData。返回的都是「最新状态」快照，
   // 渲染层不需要自己维护权威状态，只按返回值重画。

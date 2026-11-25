@@ -10,7 +10,7 @@
  *     （静止的图不该白烧 CPU）；
  *   - **拖节点**：钉住这个节点，其余节点被弹簧真的拽着走；松手按指针速度给它一个初速度，
  *     于是整张图继续滑行一段才停 —— 这是「有动能」的手感来源；
- *   - **拖空白**：平移整张图（改 .mg-world 的 transform，世界坐标不动）；
+ *   - **拖空白**：平移整张图（移动镜头容器，世界坐标不动）；
  *   - **滚轮**：以光标为中心缩放（0.35x ～ 3x）；
  *   - **点节点**：选中并回调 onSelect；点空白：取消选中；
  *   - **悬停**：临时高亮相邻节点与边，不变更选中态。
@@ -20,6 +20,7 @@
  */
 import { GRAPH_HEIGHT, GRAPH_WIDTH, declutterLabels, labelOffsetY } from './memory-graph.js';
 import type { MemoryGraphInput, MemoryGraphPoint } from './memory-graph.js';
+import { attachMemoryGraphSurface } from './memory-graph-surface.js';
 import {
   ALPHA_MIN,
   createGraphSim,
@@ -51,13 +52,6 @@ const FIT_MAX_ZOOM = 1.6;
 const FIT_MIN_ZOOM = 0.45;
 /** 指针停下超过这个毫秒数再松手就不算甩动（就地落下，不要自己飞出去）。 */
 const VELOCITY_WINDOW_MS = 90;
-/**
- * 标签避让每几帧重算一次。
- *
- * 取 1（每帧都算）：位置每帧都在变，隔帧算就会在拖动时留下 1~3 帧的旧判定 ——
- * 实测能看到一两处标签互相压住，松手又自己散开，很跳。233 个实体时一次约 1ms，不值得省。
- */
-const DECLUTTER_EVERY = 1;
 /** 指针 px/ms 换算成每步位移的系数。 */
 const FLING_SCALE = 12;
 
@@ -71,6 +65,8 @@ export interface MemoryGraphViewOptions {
 export interface MemoryGraphView {
   /** 程序化选中（右侧详情里点「关联实体」时用）。 */
   select(nodeId: string | null): void;
+  /** 搜索定位时平移到节点，沿用当前缩放。 */
+  reveal(nodeId: string): void;
   /** 回到初始布局：清掉拖动结果与平移缩放，重新播一遍收敛动画。 */
   reset(): void;
   destroy(): void;
@@ -111,8 +107,12 @@ export function attachMemoryGraphView(
   layout: Map<string, MemoryGraphPoint>,
   options: MemoryGraphViewOptions = {},
 ): MemoryGraphView {
-  const world = svg.querySelector<SVGGElement>('.mg-world');
-  if (!world) throw new Error('memory graph: missing .mg-world');
+  const viewport = svg.parentElement;
+  if (!viewport) throw new Error('memory graph: missing viewport');
+  const camera = document.createElement('div');
+  camera.className = 'memory-graph-camera';
+  svg.before(camera);
+  camera.append(svg);
 
   const initial = new Map(layout);
   // 仿真的画布尺寸只用来定"向心力的中心"，与视口无关（图没有边界，尺寸自己长）。
@@ -126,6 +126,7 @@ export function attachMemoryGraphView(
    */
   let width = options.width ?? GRAPH_WIDTH;
   let height = options.height ?? GRAPH_HEIGHT;
+  let viewportRect: DOMRectReadOnly;
   const radiusById = new Map(sim.ids.map((id, index) => [id, sim.radius[index]!]));
 
   const nodeEls = new Map<string, SVGGElement>();
@@ -150,10 +151,19 @@ export function attachMemoryGraphView(
   let zoom = 1;
   let selected: string | null = null;
   let hovered: string | null = null;
+  let outlined: string | null = null;
+  let focusPainted: string | null = null;
+  let relatedNodes = new Set<SVGGElement>();
+  let relatedEdges = new Set<SVGGElement>();
   let drag: DragState | null = null;
   let pan: PanState | null = null;
   let frame = 0;
+  let viewportDirty = false;
+  let hoverDirty = false;
   let declutterTick = 0;
+  const large = input.nodes.length >= 400;
+  const declutterEvery = large ? 3 : 1;
+  svg.classList.toggle('is-large', large);
   let destroyed = false;
   /**
    * 上一帧每个标签实际用的偏移方向。
@@ -175,10 +185,8 @@ export function attachMemoryGraphView(
   let autoFit = true;
 
   const applyWorld = (): void => {
-    world.setAttribute(
-      'transform',
-      `translate(${translateX.toFixed(2)} ${translateY.toFixed(2)}) scale(${zoom.toFixed(3)})`,
-    );
+    camera.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${zoom})`;
+    drawSurface();
   };
 
   /**
@@ -189,7 +197,8 @@ export function attachMemoryGraphView(
    * 现在 viewBox 就是容器本身，坐标 1:1，图在整块空间里自由生长（也自由溢出，靠平移看）。
    */
   const syncViewport = (): void => {
-    const rect = svg.getBoundingClientRect();
+    const rect = viewport.getBoundingClientRect();
+    viewportRect = rect;
     const nextWidth = Math.max(160, Math.round(rect.width));
     const nextHeight = Math.max(160, Math.round(rect.height));
     if (nextWidth === width && nextHeight === height) return;
@@ -231,12 +240,10 @@ export function attachMemoryGraphView(
   /**
    * 客户端坐标 → viewBox 坐标。
    *
-   * viewBox 与容器像素一致（见 syncViewport），所以这是一次纯线性换算；
-   * 仍然留 rect 兜底，因为视口同步要等下一帧 ResizeObserver，
-   * 尺寸变化的第一时间拖拽不能错位。
+   * 复用最近一次视口测量，避免滚轮和指针事件迫使浏览器同步布局。
    */
   const toViewBox = (event: { clientX: number; clientY: number }): { x: number; y: number } => {
-    const rect = svg.getBoundingClientRect();
+    const rect = viewportRect;
     if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
     return {
       x: ((event.clientX - rect.left) / rect.width) * width,
@@ -248,23 +255,52 @@ export function attachMemoryGraphView(
     y: (point.y - translateY) / zoom,
   });
 
-  const syncEdges = (nodeId?: string): void => {
-    for (const edge of edgeEls) {
-      if (nodeId && edge.from !== nodeId && edge.to !== nodeId) continue;
-      const fromIndex = sim.index.get(edge.from);
-      const toIndex = sim.index.get(edge.to);
-      if (fromIndex === undefined || toIndex === undefined || !edge.line) continue;
-      const fromX = sim.x[fromIndex]!;
-      const fromY = sim.y[fromIndex]!;
-      const toX = sim.x[toIndex]!;
-      const toY = sim.y[toIndex]!;
-      edge.line.setAttribute('x1', fromX.toFixed(1));
-      edge.line.setAttribute('y1', fromY.toFixed(1));
-      edge.line.setAttribute('x2', toX.toFixed(1));
-      edge.line.setAttribute('y2', toY.toFixed(1));
-      if (edge.label) {
-        edge.label.setAttribute('x', ((fromX + toX) / 2).toFixed(1));
-        edge.label.setAttribute('y', ((fromY + toY) / 2 - 3).toFixed(1));
+  const nodeAtPointer = (event: PointerEvent): string | null => {
+    if (!surface) {
+      return (event.target as Element | null)?.closest?.('[data-node-id]')?.getAttribute('data-node-id') ?? null;
+    }
+    const point = toWorld(toViewBox(event));
+    for (let index = sim.ids.length - 1; index >= 0; index -= 1) {
+      const dx = sim.x[index]! - point.x;
+      const dy = sim.y[index]! - point.y;
+      const radius = sim.radius[index]! + (sim.ids[index] === selected ? 1.25 : 0.75);
+      if (dx * dx + dy * dy <= radius * radius) return sim.ids[index]!;
+    }
+    return null;
+  };
+
+  const edgePositions = edgeEls.flatMap((edge) => {
+    const fromIndex = sim.index.get(edge.from);
+    const toIndex = sim.index.get(edge.to);
+    return fromIndex === undefined || toIndex === undefined || !edge.line
+      ? []
+      : [{ fromIndex, toIndex, line: edge.line, label: edge.label, group: edge.group }];
+  });
+  const surface = large ? attachMemoryGraphSurface(viewport, svg, sim, nodeEls, edgePositions) : null;
+  const drawSurface = (): void => {
+    surface?.draw({
+      width, height, x: translateX, y: translateY, zoom, selected, focused: focusPainted !== null,
+      relatedNodes, relatedEdges, visibleLabels: lastVisible, labelOffsets: lastOffsets,
+    });
+  };
+  const renderedX = new Float64Array(sim.ids.length).fill(NaN);
+  const renderedY = new Float64Array(sim.ids.length).fill(NaN);
+  const moved = new Uint8Array(sim.ids.length);
+  const nodeTransforms = sim.ids.map((id) => nodeEls.get(id)?.transform.baseVal.getItem(0));
+
+  const syncEdges = (): void => {
+    for (const { fromIndex, toIndex, line, label } of edgePositions) {
+      if (moved[fromIndex]) {
+        line.x1.baseVal.value = renderedX[fromIndex]!;
+        line.y1.baseVal.value = renderedY[fromIndex]!;
+      }
+      if (moved[toIndex]) {
+        line.x2.baseVal.value = renderedX[toIndex]!;
+        line.y2.baseVal.value = renderedY[toIndex]!;
+      }
+      if (label && (moved[fromIndex] || moved[toIndex])) {
+        label.setAttribute('x', ((renderedX[fromIndex]! + renderedX[toIndex]!) / 2).toFixed(1));
+        label.setAttribute('y', ((renderedY[fromIndex]! + renderedY[toIndex]!) / 2 - 3).toFixed(1));
       }
     }
   };
@@ -304,7 +340,8 @@ export function attachMemoryGraphView(
       // 没显示的标签也要记住方向：它下一帧重新出现时应当留在同一侧，
       // 否则隐藏→显示会伴随一次上下跳动（又是一闪）。
       const effective = offset ?? lastOffsets.get(id) ?? labelOffsetY(sim.y[index]!, radius, centerY);
-      element.setAttribute('y', effective.toFixed(1));
+      const y = effective.toFixed(1);
+      if (element.getAttribute('y') !== y) element.setAttribute('y', y);
       element.classList.toggle('is-hidden', !visible.has(id));
     }
     // 只保留本帧仍存在的 id，避免拖动后 Map 无限增长。
@@ -322,62 +359,99 @@ export function attachMemoryGraphView(
    * 选中态与悬停走同一个函数，区别只是调用方传的是 selected 还是临时 id。
    */
   const paint = (focus: string | null): void => {
-    const related = new Set<string>();
+    if (outlined !== selected) {
+      if (outlined) nodeEls.get(outlined)?.classList.remove('is-selected');
+      if (selected) nodeEls.get(selected)?.classList.add('is-selected');
+      outlined = selected;
+    }
+    if (focusPainted === focus) return;
+    focusPainted = focus;
+    const nextNodes = new Set<SVGGElement>();
+    const nextEdges = new Set<SVGGElement>();
     if (focus) {
-      related.add(focus);
+      const addNode = (id: string): void => {
+        const element = nodeEls.get(id);
+        if (element) nextNodes.add(element);
+      };
+      addNode(focus);
       for (const edge of edgeEls) {
-        if (edge.from === focus) related.add(edge.to);
-        if (edge.to === focus) related.add(edge.from);
+        if (edge.from !== focus && edge.to !== focus) continue;
+        nextEdges.add(edge.group);
+        addNode(edge.from === focus ? edge.to : edge.from);
       }
     }
-    for (const [id, element] of nodeEls) {
-      element.classList.toggle('is-selected', id === selected);
-      element.classList.toggle('is-dim', focus !== null && !related.has(id));
-    }
-    for (const edge of edgeEls) {
-      const touched = focus !== null && (edge.from === focus || edge.to === focus);
-      edge.group.classList.toggle('is-active', touched);
-      edge.group.classList.toggle('is-dim', focus !== null && !touched);
-    }
+    for (const node of relatedNodes) if (!nextNodes.has(node)) node.classList.remove('is-related');
+    for (const node of nextNodes) if (!relatedNodes.has(node)) node.classList.add('is-related');
+    for (const edge of relatedEdges) if (!nextEdges.has(edge)) edge.classList.remove('is-active');
+    for (const edge of nextEdges) if (!relatedEdges.has(edge)) edge.classList.add('is-active');
+    relatedNodes = nextNodes;
+    relatedEdges = nextEdges;
+    svg.classList.toggle('has-focus', focus !== null);
   };
 
   const select = (nodeId: string | null): void => {
     selected = nodeId;
+    hoverDirty = false;
     paint(hovered ?? nodeId);
     syncLabels();
+    drawSurface();
     options.onSelect?.(nodeId);
   };
 
   /** 把仿真状态写进 DOM。一帧只读一次 sim，避免边和节点读到不同时刻的坐标。 */
-  const syncDom = (): void => {
-    for (const [id, element] of nodeEls) {
-      const index = sim.index.get(id);
-      if (index === undefined) continue;
-      element.setAttribute('transform', `translate(${sim.x[index]!.toFixed(1)} ${sim.y[index]!.toFixed(1)})`);
+  const syncDom = (forceLabels = false): void => {
+    moved.fill(0);
+    for (let index = 0; index < sim.ids.length; index += 1) {
+      const x = Math.round(sim.x[index]! * 10) / 10;
+      const y = Math.round(sim.y[index]! * 10) / 10;
+      if (x === renderedX[index] && y === renderedY[index]) continue;
+      nodeTransforms[index]?.setTranslate(x, y);
+      renderedX[index] = x;
+      renderedY[index] = y;
+      moved[index] = 1;
     }
     syncEdges();
-    declutterTick += 1;
-    if (declutterTick % DECLUTTER_EVERY === 0) syncLabels();
+    // 动画中给大图的 SVG 更新让出一部分时间，静止和点选时立即更新标签。
+    if (declutterTick++ % declutterEvery === 0 || forceLabels || sim.alpha <= ALPHA_MIN) syncLabels();
+    drawSurface();
   };
 
   /** 一帧：只有图还在动才继续排队；alpha 见底就收工，等下一次扰动重新点着。 */
   const tick = (): void => {
     frame = 0;
     if (destroyed) return;
-    // 先对齐视口：SVG 的像素尺寸可能因为布局/滚动条变化而变，而 ResizeObserver 在
-    // "首次布局尚未稳定"时不一定会报（实测 viewBox 会比容器小二十来像素，拖拽就偏）。
-    // 动画期间本来就在跑 rAF，顺手量一次最省事，静止后不会再烧。
-    syncViewport();
+    // ResizeObserver 在容器尺寸改变时同步，避免动画帧反复查询布局。
+    if (!resizeObserver) syncViewport();
+    const movingViewport = viewportDirty;
+    if (movingViewport) {
+      viewportDirty = false;
+      applyWorld();
+    }
+    const updateHover = hoverDirty && !(large && movingViewport);
+    if (updateHover) {
+      hoverDirty = false;
+      paint(hovered ?? selected);
+    }
+    // 大图先响应镜头操作，空白处平移期间保持节点坐标，松手后继续收敛。
+    const panning = large && pan?.moved;
+    const active = sim.alpha > ALPHA_MIN || drag?.moved;
+    if (panning || (large && movingViewport) || !active) {
+      if (updateHover) {
+        syncLabels();
+        drawSurface();
+      }
+      if (!panning && (active || hoverDirty)) kick();
+      return;
+    }
     // 拖动期间强制保持"热"：手还按着，图就该持续跟手。
     if (drag) reheatGraphSim(sim, 0.35);
     stepGraphSim(sim);
-    syncDom();
+    syncDom(updateHover);
     if (sim.alpha > ALPHA_MIN) frame = requestAnimationFrame(tick);
     else {
       // **只在静止后取景**，不每帧跟。曾经每帧追着内容缩放，结果是甩动一个节点的瞬间
       // 包围盒变大、镜头猛地缩小，整张图糊成一片小点 —— 动的时候别动镜头。
       if (autoFit) fitToContent();
-      syncLabels();
     }
   };
   const kick = (): void => {
@@ -386,16 +460,18 @@ export function attachMemoryGraphView(
 
   const onPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    const target = (event.target as Element | null)?.closest?.('[data-node-id]');
+    syncViewport();
     const viewBoxPoint = toViewBox(event);
-    const nodeId = target instanceof Element ? target.getAttribute('data-node-id') : null;
+    const nodeId = nodeAtPointer(event);
     event.preventDefault();
-    svg.setPointerCapture(event.pointerId);
+    viewport.setPointerCapture(event.pointerId);
     // 按下即清掉悬停高亮：否则按住 A 拖到别处时，整张图会一直保持"按 A 悬停"的变暗状态，
     // 松手后还残留（截图里看着像一半节点被禁用）。
     if (hovered !== null) {
       hovered = null;
+      viewport.removeAttribute('title');
       paint(selected);
+      drawSurface();
     }
     if (nodeId) {
       const worldPoint = toWorld(viewBoxPoint);
@@ -415,7 +491,7 @@ export function attachMemoryGraphView(
         moved: false,
       };
       nodeEls.get(nodeId)?.classList.add('is-dragging');
-      svg.classList.add('is-dragging');
+      viewport.classList.add('is-dragging');
       // 按下不再加热：单击只是"看一眼"，图不该因此整片漂移（实测单击会让 240 个节点
       // 全体移动，最多 25px，于是想连点第二个球时坐标已经变了，点不中）。
       // 真正的加热发生在拖起来的那一刻（见 onPointerMove）。
@@ -427,7 +503,7 @@ export function attachMemoryGraphView(
       translate: { x: translateX, y: translateY },
       moved: false,
     };
-    svg.classList.add('is-panning');
+    viewport.classList.add('is-panning');
   };
 
   const onPointerMove = (event: PointerEvent): void => {
@@ -470,17 +546,18 @@ export function attachMemoryGraphView(
       autoFit = false;
       translateX = pan.translate.x + dx;
       translateY = pan.translate.y + dy;
-      applyWorld();
+      viewportDirty = true;
+      kick();
       return;
     }
     // 未按下时悬停高亮；拖拽过程中不做（否则整屏闪）。
     if (event.buttons === 0) {
-      const target = (event.target as Element | null)?.closest?.('[data-node-id]');
-      const nodeId = target instanceof Element ? target.getAttribute('data-node-id') : null;
+      const nodeId = nodeAtPointer(event);
       if (nodeId === hovered) return;
       hovered = nodeId;
-      paint(nodeId ?? selected);
-      syncLabels();
+      if (surface) viewport.title = (nodeId && nodeEls.get(nodeId)?.querySelector('title')?.textContent) || '';
+      hoverDirty = true;
+      kick();
     }
   };
 
@@ -489,8 +566,8 @@ export function attachMemoryGraphView(
       const { nodeId, moved, last } = drag;
       drag = null;
       nodeEls.get(nodeId)?.classList.remove('is-dragging');
-      svg.classList.remove('is-dragging');
-      if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+      viewport.classList.remove('is-dragging');
+      if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
       // 没拖动 = 点击：只取消钉住并选中，**不加热**。
       //
       // 这里原来无条件 reheat(0.55)，于是单击也会让整张图重新排布 —— 实测 240 个节点
@@ -511,9 +588,10 @@ export function attachMemoryGraphView(
     if (pan && event.pointerId === pan.pointerId) {
       const moved = pan.moved;
       pan = null;
-      svg.classList.remove('is-panning');
-      if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+      viewport.classList.remove('is-panning');
+      if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
       if (!moved) select(null);
+      if (sim.alpha > ALPHA_MIN) kick();
     }
   };
 
@@ -524,30 +602,34 @@ export function attachMemoryGraphView(
     if (next === zoom) return;
     // 以光标为中心缩放：先换算光标下的世界坐标，再让它缩放后仍停在光标下。
     const anchor = toWorld(point);
+    autoFit = false;
     zoom = next;
     translateX = point.x - anchor.x * zoom;
     translateY = point.y - anchor.y * zoom;
-    applyWorld();
+    viewportDirty = true;
+    kick();
   };
 
   const onPointerLeave = (): void => {
     if (drag) return;
     if (hovered === null) return;
     hovered = null;
-    paint(selected);
-    syncLabels();
+    viewport.removeAttribute('title');
+    hoverDirty = true;
+    kick();
   };
 
   // 屏蔽浏览器默认的图片拖拽（SVG 里长按会触发）。
   const onDragStart = (event: DragEvent): void => event.preventDefault();
 
-  svg.addEventListener('pointerdown', onPointerDown);
-  svg.addEventListener('pointermove', onPointerMove);
-  svg.addEventListener('pointerup', finish);
-  svg.addEventListener('pointercancel', finish);
-  svg.addEventListener('pointerleave', onPointerLeave);
-  svg.addEventListener('wheel', onWheel, { passive: false });
-  svg.addEventListener('dragstart', onDragStart);
+  viewport.addEventListener('pointerdown', onPointerDown);
+  viewport.addEventListener('pointermove', onPointerMove);
+  viewport.addEventListener('pointerup', finish);
+  viewport.addEventListener('pointercancel', finish);
+  viewport.addEventListener('pointerleave', onPointerLeave);
+  viewport.addEventListener('wheel', onWheel, { passive: false });
+  viewport.addEventListener('dragstart', onDragStart);
+  window.addEventListener('resize', syncViewport);
 
   // 视口跟着容器尺寸走：弹窗拉伸、窗口缩放都要重算 viewBox，否则图会被拉变形或错位。
   const resizeObserver =
@@ -556,16 +638,24 @@ export function attachMemoryGraphView(
       : new ResizeObserver(() => {
           syncViewport();
         });
-  resizeObserver?.observe(svg);
+  resizeObserver?.observe(viewport);
 
   syncViewport();
   applyWorld();
   syncDom();
-  syncLabels();
   kick();
 
   return {
     select,
+    reveal(nodeId: string): void {
+      const index = sim.index.get(nodeId);
+      if (index === undefined) return;
+      autoFit = false;
+      translateX = width / 2 - sim.x[index]! * zoom;
+      translateY = height / 2 - sim.y[index]! * zoom;
+      applyWorld();
+      select(nodeId);
+    },
     reset(): void {
       // 回到种子位置并重新加热：点「重新布局」应该看到图重新舒展一遍，
       // 而不是所有点瞬移到另一处（那看起来像数据变了）。
@@ -591,13 +681,18 @@ export function attachMemoryGraphView(
       if (frame !== 0) cancelAnimationFrame(frame);
       frame = 0;
       resizeObserver?.disconnect();
-      svg.removeEventListener('pointerdown', onPointerDown);
-      svg.removeEventListener('pointermove', onPointerMove);
-      svg.removeEventListener('pointerup', finish);
-      svg.removeEventListener('pointercancel', finish);
-      svg.removeEventListener('pointerleave', onPointerLeave);
-      svg.removeEventListener('wheel', onWheel);
-      svg.removeEventListener('dragstart', onDragStart);
+      window.removeEventListener('resize', syncViewport);
+      viewport.removeEventListener('pointerdown', onPointerDown);
+      viewport.removeEventListener('pointermove', onPointerMove);
+      viewport.removeEventListener('pointerup', finish);
+      viewport.removeEventListener('pointercancel', finish);
+      viewport.removeEventListener('pointerleave', onPointerLeave);
+      viewport.removeEventListener('wheel', onWheel);
+      viewport.removeEventListener('dragstart', onDragStart);
+      viewport.classList.remove('is-panning', 'is-dragging');
+      viewport.removeAttribute('title');
+      surface?.destroy();
+      camera.remove();
     },
   };
 }

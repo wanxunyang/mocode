@@ -13,7 +13,6 @@ import test from 'node:test';
 import {
   GRAPH_HEIGHT,
   GRAPH_WIDTH,
-  MAX_NODES,
   degreeMap,
   declutterLabels,
   escapeSvg,
@@ -21,6 +20,7 @@ import {
   memoryGraphSvg,
   neighborsOf,
   normalizeGraphInput,
+  selectMemoryGraphView,
   type MemoryGraphInput,
 } from '../../packages/work-app/src/renderer/memory-graph.js';
 
@@ -111,19 +111,50 @@ test('节点名过长时截断，但完整值留在 title 里', () => {
   assert.ok(svg.includes('这是一个非常非常非常长的实体名称用来验证截断行为'), '完整名称应留在 title 里');
 });
 
-test('超大图按度数裁剪到 MAX_NODES，且裁剪结果稳定', () => {
-  const nodes = Array.from({ length: MAX_NODES + 40 }, (_, index) => ({ id: `n${index}`, name: `n${index}` }));
-  const edges = Array.from({ length: MAX_NODES + 39 }, (_, index) => ({
+test('大图保留全部连通分量和孤立节点，坐标唯一且稳定', () => {
+  const nodes = Array.from({ length: 300 }, (_, index) => ({ id: `n${index}`, name: `n${index}` }));
+  const edges = Array.from({ length: 269 }, (_, index) => ({
     id: `e${index}`,
     src: `n${index}`,
     dst: `n${index + 1}`,
     relation: 'next',
   }));
   const big: MemoryGraphInput = { nodes, edges };
-  assert.equal(layoutGraph(big).size, MAX_NODES);
-  const first = JSON.stringify([...layoutGraph(big).entries()]);
-  const second = JSON.stringify([...layoutGraph(big).entries()]);
-  assert.equal(first, second, '裁剪顺序必须确定（按度数、id）');
+  const view = selectMemoryGraphView(big, { owner: 'n0' });
+  const layout = layoutGraph(view);
+  assert.equal(layout.size, nodes.length);
+  assert.equal(new Set([...layout.values()].map(({ x, y }) => `${x},${y}`)).size, nodes.length);
+  assert.deepEqual(layout, layoutGraph(view));
+  const svg = memoryGraphSvg(view, layout);
+  assert.equal((svg.match(/data-node-id=/g) ?? []).length, nodes.length);
+  assert.equal((svg.match(/<line class="mg-edge/g) ?? []).length, edges.length);
+});
+
+test('总图展示间接相连的节点、独立分量和孤立点，仅显式按工作区筛选', () => {
+  const nodes = [
+    { id: 'owner', name: '机主', scope: 'global' },
+    { id: 'project', name: '项目', type: 'Project', workspace: 'a' },
+    { id: 'indirect', name: '间接连接', workspace: 'a' },
+    { id: 'isolated', name: '孤立节点', workspace: 'a' },
+    { id: 'remote-1', name: '另一个工作区', workspace: 'b' },
+    { id: 'remote-2', name: '独立分量', workspace: 'b' },
+    { id: 'global-isolated', name: '孤立的全局节点', scope: 'global' },
+  ];
+  const edges = [
+    { id: 'e1', src: 'owner', dst: 'project', relation: 'workspace' },
+    { id: 'e2', src: 'project', dst: 'indirect', relation: 'owns' },
+    { id: 'e3', src: 'remote-1', dst: 'remote-2', relation: 'owns' },
+  ];
+  const graph = { nodes, edges };
+  assert.deepEqual(selectMemoryGraphView(graph, { owner: 'owner' }), graph);
+  assert.deepEqual(selectMemoryGraphView(graph, { owner: 'owner', workspace: 'a' }), {
+    nodes: nodes.slice(0, 4),
+    edges: edges.slice(0, 2),
+  });
+  assert.deepEqual(
+    selectMemoryGraphView(graph, { owner: 'owner', workspace: 'global' }).nodes.map(({ id }) => id),
+    ['owner', 'global-isolated'],
+  );
 });
 
 test('neighborsOf 同时给出出边与入边，按关系名稳定排序', () => {

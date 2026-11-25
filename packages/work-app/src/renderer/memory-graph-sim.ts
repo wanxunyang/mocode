@@ -190,15 +190,16 @@ export function stepGraphSim(sim: GraphSim): number {
   // 斥力的两个尺度都由 spacing 推出：节点越少 spacing 越大，整张图就摊得越开。
   const repulsionRange = sim.spacing * REPULSION_RANGE_FACTOR;
   const repulsionPower = REPULSION * sim.spacing * sim.spacing;
-  const cutoff = 1 / (repulsionRange * repulsionRange);
+  const rangeSquared = repulsionRange * repulsionRange;
+  const cutoff = 1 / rangeSquared;
 
-  // ── 斥力：所有点两两相推。n 上限 240，最坏 28k 对/步，单帧完全够用。
+  // ── 斥力：先跳过作用范围外的点对。
   for (let i = 0; i < count; i += 1) {
     for (let j = i + 1; j < count; j += 1) {
       const dx = x[j]! - x[i]!;
       const dy = y[j]! - y[i]!;
+      if (dx * dx + dy * dy >= rangeSquared) continue;
       const distance = Math.hypot(dx, dy);
-      if (distance >= repulsionRange) continue;
       // 完全重合时按下标奇偶拆开（不引随机数，结果仍然可复现）。
       const d = distance < 0.5 ? 0.5 : distance;
       const ux = distance < 0.5 ? ((i + j) % 2 === 0 ? 1 : -1) * 0.7071 : dx / d;
@@ -275,8 +276,8 @@ function separate(sim: GraphSim): void {
         const minDistance = radius[i]! + radius[j]! + COLLIDE_GAP;
         let dx = x[j]! - x[i]!;
         let dy = y[j]! - y[i]!;
+        if (dx * dx + dy * dy >= minDistance * minDistance) continue;
         let distance = Math.hypot(dx, dy);
-        if (distance >= minDistance) continue;
         if (distance < 0.01) {
           const angle = ((i + j) % 4) * 1.5708 + 0.4;
           dx = Math.cos(angle);

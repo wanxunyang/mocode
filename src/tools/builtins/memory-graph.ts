@@ -136,6 +136,7 @@ export const memoryGraphTool: Tool = {
       return [
         `实体 ${s.entities} 条边(active ${s.edgesActive} / 已失效 ${s.edgesInvalid}),已分型实体 ${s.typedEntities}`,
         `project: ${s.byScope.project.entities} 实体, ${s.byScope.project.edges} 边`,
+        `项目主干: ${s.projectSpine.anchored}/${s.projectSpine.entities} 个项目实体`,
         `global:  ${s.byScope.global.entities} 实体, ${s.byScope.global.edges} 边`,
         `关系词表命中: project ${pv.inVocab}/${pv.total}(${pct(pv.inVocab, pv.total)}) | global ${gv.inVocab}/${gv.total}(${pct(gv.inVocab, gv.total)})`,
         `溯源分布: ${prov || '(无)'}`,

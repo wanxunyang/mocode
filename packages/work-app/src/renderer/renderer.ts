@@ -13,7 +13,7 @@ import { mountIcons, icon } from './icons.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
 import { isLongComposerText, mergeComposerText } from './composer-text.js';
 import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
-import { initPanels, handlePanelEvent, renderPanel, requestPanelCommand, type PanelKind } from './panels.js';
+import { initPanels, handlePanelEvent, openMemoryGraph, renderPanel, requestPanelCommand, type PanelKind } from './panels.js';
 import { initSourceControl, refreshSourceControl, reopenSourceControl, closeSourceControl, type GitRepoView, type GitStatusView, type SourceControlTarget } from './source-control.js';
 // 历史视图（只读）：提交泳道图 + 某提交的文件 + 文件内容/diff。
 import { initHistory, refreshHistory, closeHistory, repaintHistory } from './history-panel.js';
@@ -29,6 +29,7 @@ import type { RecoverySnapshot, StreamNotice } from '../recovery-log.js';
 import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot } from '../change-snapshot.js';
 import { transcriptSource, type HistoryItem } from '../transcript-view.js';
 import type { WorkAttachment, AttachmentResult, AttachmentErrorCode } from '../attachment-types.js';
+import type { EmbeddingAction, EmbeddingOperation, EmbeddingSettingsResult, EmbeddingSettingsStatus } from '../embedding/models.js';
 import { parsePlan, planForRestore, type PlanSnapshot } from '../plan.js';
 import { pendingByProject, pendingTasks } from '../attention.js';
 import { planPanelHtml } from './plan-panel.js';
@@ -291,6 +292,9 @@ declare global {
       mcpConfigPath: () => Promise<string>;
       getSettings: () => Promise<Record<string, boolean | string>>;
       setSettings: (patch: Record<string, boolean | string>) => Promise<Record<string, boolean | string>>;
+      embeddingStatus: () => Promise<EmbeddingSettingsStatus>;
+      embeddingAction: (action: EmbeddingAction, modelId?: string) => Promise<EmbeddingSettingsResult>;
+      onEmbeddingProgress: (callback: (value: EmbeddingOperation | null) => void) => () => void;
       /** ── 语音输入（本地 ASR）── */
       voiceStatus: () => Promise<VoiceStatus>;
       voiceDownload: () => Promise<{ ok: boolean; cancelled?: boolean; message?: string; status: VoiceStatus }>;
@@ -5603,12 +5607,9 @@ initPanels({
   openAnchorPath: openFilePath,
   send: (command) => window.mocode.panel(command),
 });
-// 记忆仍必须有任务：它的命令打到「当前选中任务」的 host 上，没有任务就是空列表，
-// 提示一句比空白页好懂。（用量已挪进设置：跨项目口径读全局账本 ~/.mocode/usage-daily.jsonl，
-// 与任何工作区无关，见 main.ts 的 work:panel。）
 $('#nav-memory').addEventListener('click', () => {
-  if (!viewingTaskId()) { showToast('warn', t('panel.noTask')); return; }
-  showExtensionsView('memory');
+  if (viewingTaskId()) showExtensionsView('memory');
+  else void openMemoryGraph();
 });
 $('#extensions-view-back').addEventListener('click', hideExtensionsView);
 
@@ -6163,13 +6164,14 @@ function refreshLanguageSegmented(): void {
 }
 
 /* ── 设置弹窗:左侧分类导航 + 右侧内容 ─────────────────────── */
-type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'appearance' | 'about';
+type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'graph-search' | 'appearance' | 'about';
 /** 分类元数据存 i18n key（不存译文）—— 模块级常量在启动时求值一次，存译文会锁死语言。 */
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; labelKey: LocaleKey; icon: string; descKey: LocaleKey }> = [
   { id: 'model', labelKey: 'settings.model', icon: 'spark-bot', descKey: 'settings.modelDesc' },
   { id: 'behavior', labelKey: 'settings.behavior', icon: 'wrench', descKey: 'settings.behaviorDesc' },
   { id: 'usage', labelKey: 'settings.usage', icon: 'files', descKey: 'settings.usageDesc' },
   { id: 'voice', labelKey: 'settings.voice', icon: 'mic', descKey: 'settings.voiceDesc' },
+  { id: 'graph-search', labelKey: 'settings.graphSearch', icon: 'search', descKey: 'settings.graphSearchDesc' },
   { id: 'appearance', labelKey: 'settings.appearance', icon: 'sun', descKey: 'settings.appearanceDesc' },
   { id: 'about', labelKey: 'settings.about', icon: 'info', descKey: 'settings.aboutDesc' },
 ];
@@ -8117,6 +8119,86 @@ function renderSettingsSectionCacheOnLang(): void {
   void renderSettingsSection();
 }
 
+let embeddingSettingsVersion = 0;
+let embeddingProgress: EmbeddingOperation | null = null;
+
+async function renderSettingsGraphSearchSection(): Promise<void> {
+  const version = ++embeddingSettingsVersion;
+  let status: EmbeddingSettingsStatus;
+  try { status = await window.mocode.embeddingStatus(); }
+  catch {
+    if (settingsSection && settingsActiveSection === 'graph-search' && version === embeddingSettingsVersion) {
+      settingsSection.textContent = t('embedding.failed');
+    }
+    return;
+  }
+  if (!settingsSection || settingsActiveSection !== 'graph-search' || version !== embeddingSettingsVersion) return;
+  const busy = status.operation !== null;
+  const action = (key: EmbeddingAction, label: LocaleKey, disabled = busy, kind = '') =>
+    `<button type="button" class="settings-action ${kind}" data-embedding-action="${key}" ${disabled ? 'disabled' : ''}>${escapeHtml(t(label))}</button>`;
+  const rows = status.models.map((model) => {
+    const active = model.id === status.activeModel;
+    const operation = status.operation?.modelId === model.id ? status.operation : null;
+    const note = operation?.phase === 'index' ? t('embedding.indexing')
+      : operation?.phase === 'download' ? t('embedding.downloading', { percent: operation.percent })
+        : active ? t('embedding.active') : model.ready ? t('embedding.ready') : t('embedding.missing');
+    const buttons = operation?.phase === 'download' ? action('cancel', 'voice.cancelDownload', false)
+      : operation ? ''
+        : model.ready ? [
+          active ? '' : action('enable', 'embedding.use', busy, 'primary'),
+          action('remove', 'voice.remove', busy, 'danger'),
+        ].join('')
+          : model.id === status.defaultModel && !status.activeModel ? action('enable', 'embedding.installDefault', busy, 'primary')
+            : action('download', 'voice.download', busy, 'primary');
+    return `<div class="settings-row settings-readonly" data-embedding-model="${escapeHtml(model.id)}">
+      <span class="settings-row-body">
+        <span class="settings-row-title">${escapeHtml(model.name)}${model.id === status.defaultModel ? ` · ${escapeHtml(t('embedding.default'))}` : ''}</span>
+        <span class="settings-row-sub"><span data-embedding-progress-label>${escapeHtml(note)}</span> · ${escapeHtml(formatBytes(model.bytes))}</span>
+        ${operation?.phase === 'download' ? `<span class="settings-progress"><span class="settings-progress-bar" style="width:${operation.percent}%"></span></span>` : ''}
+      </span>
+      <span class="settings-row-actions">${buttons}</span>
+    </div>`;
+  });
+  settingsSection.innerHTML = `<div class="settings-block">
+    <div class="settings-block-head"><b>${escapeHtml(t('embedding.localModels'))}</b>${status.activeModel ? action('disable', 'embedding.disable') : ''}</div>
+    <p class="settings-row-sub">${escapeHtml(t('embedding.hint'))}</p>
+    <div class="settings-list">${rows.join('')}</div>
+  </div>`;
+  settingsSection.querySelectorAll<HTMLButtonElement>('[data-embedding-action]').forEach((button) => {
+    button.onclick = async () => {
+      const requested = button.dataset.embeddingAction as EmbeddingAction;
+      const id = (button.closest('[data-embedding-model]') as HTMLElement | null)?.dataset.embeddingModel;
+      const model = status.models.find((item) => item.id === id);
+      if (requested === 'remove' && model && !window.confirm(t('embedding.removeConfirm', { name: model.name }))) return;
+      button.disabled = true;
+      try {
+        const result = await window.mocode.embeddingAction(requested, id);
+        if (!result.ok && !result.cancelled) {
+          showToast('error', result.message && !['busy', 'invalid-action', 'unknown-model'].includes(result.message)
+            ? `${t('embedding.failed')} ${result.message}` : t('embedding.failed'));
+        }
+      } catch { showToast('error', t('embedding.failed')); }
+      if (settingsActiveSection === 'graph-search') void renderSettingsGraphSearchSection();
+    };
+  });
+}
+
+window.mocode.onEmbeddingProgress((value) => {
+  const previous = embeddingProgress;
+  embeddingProgress = value;
+  if (settingsActiveSection !== 'graph-search' || settingsModal?.classList.contains('hidden')) return;
+  if (previous?.modelId !== value?.modelId || previous?.phase !== value?.phase) {
+    void renderSettingsGraphSearchSection();
+    return;
+  }
+  if (value?.phase !== 'download') return;
+  const row = settingsSection?.querySelector(`[data-embedding-model="${CSS.escape(value.modelId)}"]`);
+  const bar = row?.querySelector<HTMLElement>('.settings-progress-bar');
+  if (bar) bar.style.width = `${value.percent}%`;
+  const label = row?.querySelector<HTMLElement>('[data-embedding-progress-label]');
+  if (label) label.textContent = t('embedding.downloading', { percent: value.percent });
+});
+
 async function renderSettingsSection(): Promise<void> {
   if (!settingsSection) return;
   const meta = SETTINGS_SECTIONS.find((item) => item.id === settingsActiveSection) ?? SETTINGS_SECTIONS[0]!;
@@ -8138,6 +8220,7 @@ async function renderSettingsSection(): Promise<void> {
     await renderPanel('usage', settingsSection);
   }
   else if (settingsActiveSection === 'voice') await renderSettingsVoiceSection();
+  else if (settingsActiveSection === 'graph-search') await renderSettingsGraphSearchSection();
   else if (settingsActiveSection === 'appearance') renderSettingsAppearanceSection();
   else renderSettingsAboutSection();
 }

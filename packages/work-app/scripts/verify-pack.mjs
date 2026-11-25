@@ -164,6 +164,11 @@ const voiceNative = nativeOf('sherpa-onnx-node', '.node')
   .concat(nativeOf('sherpa-onnx-darwin-x64', '.node'))
   .concat(nativeOf('sherpa-onnx-linux-x64', '.node'));
 check(voiceNative.length > 0, `sherpa-onnx 语音原生件已解包（${voiceNative.length} 个）`);
+const embeddingNative = nativeOf('onnxruntime-node', '.node');
+check(embeddingNative.some((file) => file.includes(`${path.sep}${process.platform}${path.sep}`)),
+  `图谱检索 ONNX Runtime 原生件已解包（${embeddingNative.length} 个）`);
+check(embeddingNative.every((file) => file.includes(`${path.sep}${process.platform}${path.sep}`)),
+  '图谱检索运行库只包含目标平台');
 
 // ── 4. 宿主冒烟：必须在仓库外拉起，否则缺包会被上层 node_modules 掩盖 ──
 if (skipSmoke) {

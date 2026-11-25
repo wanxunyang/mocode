@@ -8,10 +8,11 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { __setChatCreateImpl, type ChatMessage } from '../../src/llm/index.js';
+import { withCurrentSessionIdProvider } from '../../src/session/state.js';
 import {
   runReflection,
   parsePlan,
@@ -21,6 +22,8 @@ import {
 } from '../../src/memory/reflect.js';
 import { appendPendingCandidates } from '../../src/memory/pending.js';
 import { adoptionStats, recordMemoryDelivery } from '../../src/memory/adoption.js';
+import { ensureProjectRoot, importGraphPart, loadScopeGraph, projectSpineIds } from '../../src/memory/graph.js';
+import { readAudit } from '../../src/memory/audit.js';
 
 function sse(content: string | null): AsyncIterable<unknown> {
   return {
@@ -93,6 +96,119 @@ test(
     assert.equal(calls, 1);
     assert.equal(r.repairAttempted, undefined);
     assert.equal(r.error, undefined);
+  }),
+);
+
+test(
+  '反思用真实静态引用和文件归属接回相关旧组件，保留旧边且可重复运行',
+  isolated(async () => {
+    const ts = '2026-11-25T00:00:00.000Z';
+    const scope = 'project' as const;
+    const entity = (id: string, name: string) => ({
+      id,
+      name,
+      scope,
+      aliases: [],
+      summary: '',
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    const edge = (id: string, src: string, dst: string, relation: string) => ({
+      id,
+      src,
+      dst,
+      relation,
+      scope,
+      fact: '历史事实',
+      validAt: ts,
+      invalidAt: null,
+      sourceEntry: null,
+    });
+    mkdirSync('src');
+    mkdirSync('docs');
+    writeFileSync(
+      'src/entry.ts',
+      [
+        "export * from './legacy.js';",
+        "// import './commented.js';",
+        'const sample = "import \'./commented.js\';";',
+        "import './ambiguous.js';",
+      ].join('\n'),
+    );
+    writeFileSync('src/js-entry.js', "import './ts-only.js';");
+    for (const file of [
+      'src/legacy.ts',
+      'src/commented.ts',
+      'src/ambiguous.ts',
+      'src/ambiguous.js',
+      'src/ts-only.ts',
+      'docs/release.md',
+    ]) {
+      writeFileSync(file, '');
+    }
+    ensureProjectRoot();
+    const legacy = [
+      edge('entry-root', 'entry', 'project-root', 'part_of'),
+      edge('js-entry-root', 'js-entry', 'project-root', 'part_of'),
+      edge('legacy-fact', 'legacy-module', 'legacy', 'implemented_in'),
+      edge('comment-fact', 'comment-module', 'comment-file', 'implemented_in'),
+      edge('ambiguous-fact', 'ambiguous-module', 'ambiguous-file', 'implemented_in'),
+      edge('ts-only-fact', 'ts-only-module', 'ts-only-file', 'implemented_in'),
+      edge('doc-fact', 'release-notes', 'release-doc', 'documented_in'),
+      edge('missing-fact', 'missing-module', 'missing-file', 'implemented_in'),
+    ];
+    importGraphPart(
+      [
+        entity('entry', 'src/entry.ts'),
+        entity('js-entry', 'src/js-entry.js'),
+        entity('legacy-module', 'legacy-module'),
+        entity('legacy', 'src/legacy.ts'),
+        entity('comment-module', 'comment-module'),
+        entity('comment-file', 'src/commented.ts'),
+        entity('ambiguous-module', 'ambiguous-module'),
+        entity('ambiguous-file', 'src/ambiguous.ts'),
+        entity('ts-only-module', 'ts-only-module'),
+        entity('ts-only-file', 'src/ts-only.ts'),
+        entity('release-notes', 'release-notes'),
+        entity('release-doc', 'docs/release.md'),
+        entity('missing-module', 'missing-module'),
+        entity('missing-file', 'src/missing.ts'),
+      ],
+      legacy,
+    );
+    let calls = 0;
+    __setChatCreateImpl(async () => {
+      calls++;
+      return sse('{"triples":[]}');
+    });
+    const transcript = 'user: 核对 src/entry.ts 和 src/js-entry.js，并看看 release-notes 和 missing-module。';
+    const first = await withCurrentSessionIdProvider(
+      () => 'revisit-session',
+      () => runReflection(transcript),
+    );
+    assert.equal(first.revisitedGraphLinks, 2);
+    assert.match(formatReflectResult(first), /接回图谱2/);
+    assert.equal(calls, 1);
+    const graph = loadScopeGraph(scope);
+    assert.deepEqual(
+      graph.edges.filter((item) => legacy.some(({ id }) => id === item.id)),
+      legacy,
+    );
+    const observed = graph.edges.find(
+      (item) => item.src === 'entry' && item.dst === 'legacy' && item.relation === 'depends_on',
+    );
+    assert.equal(observed?.prov, 'tool_observed');
+    assert.equal(observed?.sourceSession, 'revisit-session');
+    assert.match(observed!.fact, /src\/entry\.ts.*src\/legacy\.ts/);
+    const rooted = projectSpineIds(graph);
+    assert.ok(rooted.has('legacy-module') && rooted.has('release-notes'));
+    assert.ok(!rooted.has('comment-module') && !rooted.has('ambiguous-module') && !rooted.has('missing-module'));
+    assert.ok(!rooted.has('ts-only-module'));
+    assert.ok(readAudit().some((event) => event.ids?.includes(observed!.id)));
+
+    const second = await runReflection(transcript);
+    assert.equal(second.revisitedGraphLinks, undefined);
+    assert.deepEqual(loadScopeGraph(scope), graph);
   }),
 );
 

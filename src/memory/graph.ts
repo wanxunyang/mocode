@@ -11,7 +11,17 @@
 // 新三元组与既有 active 边同(src,dst,relation)且 fact 不同 → 旧边 invalidAt=now(不删,可追溯);
 // fact 相同 → 幂等跳过。查询默认只看 active(invalidAt==null)。
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { MAX_GRAPH_EDGES, MAX_GRAPH_ENTITIES } from '../tools/constants.js';
@@ -53,6 +63,8 @@ export interface GraphEdge {
   validAt: string; // ISO
   invalidAt: string | null; // 被新边取代时置时间戳(时序失效,不删除)
   sourceEntry: string | null; // 源 memory 条目 id(可溯源)
+  sourceSession?: string;
+  reusable?: { trigger: string; action: string };
   scope: MemoryScope;
   /**
    * 溯源(M2 信念分级):用户亲述/用户确认 > 工具观测 > 反思推断。
@@ -146,19 +158,39 @@ function ensureDir(p: string): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 function writeGraphAtomic(p: string, g: GraphFile): void {
-  const tmp = p + '.tmp';
-  writeFileSync(tmp, JSON.stringify(g, null, 2), 'utf8');
-  renameSync(tmp, p);
+  const tmp = `${p}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(g, null, 2), 'utf8');
+    renameSync(tmp, p);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 function readGraphFile(p: string): GraphFile {
   if (!existsSync(p)) return { entities: [], edges: [] };
   try {
     const raw = readFileSync(p, 'utf8');
     if (!raw.trim()) return { entities: [], edges: [] };
-    const obj = JSON.parse(raw) as Partial<GraphFile>;
+    const obj = JSON.parse(raw) as Partial<GraphFile> | null;
     return {
-      entities: Array.isArray(obj.entities) ? obj.entities : [],
-      edges: Array.isArray(obj.edges) ? obj.edges : [],
+      entities: Array.isArray(obj?.entities)
+        ? obj.entities
+            .filter((entity) => typeof entity?.id === 'string' && typeof entity.name === 'string')
+            .map((entity) => ({
+              ...entity,
+              aliases: Array.isArray(entity.aliases) ? entity.aliases.filter((alias) => typeof alias === 'string') : [],
+              summary: typeof entity.summary === 'string' ? entity.summary : '',
+            }))
+        : [],
+      edges: Array.isArray(obj?.edges)
+        ? obj.edges.filter(
+            (edge) =>
+              typeof edge?.id === 'string' &&
+              typeof edge.src === 'string' &&
+              typeof edge.dst === 'string' &&
+              typeof edge.relation === 'string',
+          )
+        : [],
     };
   } catch {
     return { entities: [], edges: [] }; // 损坏文件不连累全局
@@ -184,7 +216,7 @@ function entitySlug(name: string): string {
 let edgeCounter = 0;
 function nextEdgeId(): string {
   edgeCounter++;
-  return 'edge-' + Date.now().toString(36) + edgeCounter.toString(36);
+  return `edge-${Date.now().toString(36)}-${process.pid.toString(36)}-${edgeCounter.toString(36)}`;
 }
 
 /** 读两文件并按文件归一化 scope。 */
@@ -214,8 +246,12 @@ function writeGraphForScope(scope: MemoryScope, g: GraphFile): void {
 }
 
 /** 单 scope 的完整图(读文件,scope 归一化)。 */
-export function loadScopeGraph(scope: MemoryScope): GraphFile {
-  const g = readGraphFile(graphPathForScope(scope));
+export function loadScopeGraph(scope: MemoryScope, workspaceRoot?: string): GraphFile {
+  const g = readGraphFile(
+    scope === 'project' && workspaceRoot
+      ? path.join(workspaceRoot, '.mocode', 'memory-graph.json')
+      : graphPathForScope(scope),
+  );
   for (const e of g.entities) e.scope = scope;
   for (const e of g.edges) e.scope = scope;
   return g;
@@ -326,9 +362,21 @@ function findEntityIn(g: GraphFile, name: string, opts: { fuzzy?: boolean } = {}
   const q = norm(name);
   if (!q) return undefined;
 
-  const exact = g.entities.find((e) => e.id === q || norm(e.name) === q || e.aliases.some((a) => norm(a) === q));
+  const exact =
+    g.entities.find((e) => e.id === q) ??
+    g.entities.find((e) => norm(e.name) === q || e.aliases.some((a) => norm(a) === q));
   if (exact) return resolveTombstone(g, exact);
 
+  if (isRepoSourcePath(name) || name.includes('/') || name.includes('\\')) {
+    const fileKey = (value: string): string => value.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    const expected = fileKey(name);
+    const hit = g.entities.find((e) =>
+      [e.name, ...e.aliases].some((value) =>
+        process.platform === 'win32' ? norm(fileKey(value)) === norm(expected) : fileKey(value) === expected,
+      ),
+    );
+    return hit && resolveTombstone(g, hit);
+  }
   const key = canonicalKey(name);
   if (!key) return undefined;
   const canonicalHits = g.entities.filter(
@@ -373,28 +421,38 @@ export interface UpsertEntityResult {
   reusedScope?: MemoryScope;
 }
 
+interface UpsertEntityOptions {
+  summary?: string;
+  alias?: string;
+  scope?: MemoryScope;
+  type?: string;
+  /** 在本 scope 保有明确归属的实体，例如项目文件。 */
+  allowCrossScopeDuplicate?: boolean;
+}
+
 /**
  * upsert 实体:按 name/alias/id 匹配,命中则合并 alias/summary;未命中建新。
  * scope 容量保护:超限先清孤儿实体(无任何 active 边相连);仍超 → 拒绝新实体。
  */
-export function upsertEntity(
-  name: string,
-  opts: {
-    summary?: string;
-    alias?: string;
-    scope?: MemoryScope;
-    type?: string;
-    /** 显式要求在本 scope 建副本(迁移/测试用);默认跨 scope 复用同一实体的 id。 */
-    allowCrossScopeDuplicate?: boolean;
-  } = {},
-): UpsertEntityResult {
+export function upsertEntity(name: string, opts: UpsertEntityOptions = {}): UpsertEntityResult {
   const blocked = memoryWriteBlockReason();
   if (blocked) return { id: '', created: false, rejected: `write-${blocked}` };
   const scope: MemoryScope = opts.scope === 'global' ? 'global' : 'project';
+  const graph = loadScopeGraph(scope);
+  const { dirty, ...result } = upsertEntityIn(graph, scope, name, opts);
+  if (dirty) writeGraphForScope(scope, graph);
+  return result;
+}
+
+function upsertEntityIn(
+  g: GraphFile,
+  scope: MemoryScope,
+  name: string,
+  opts: UpsertEntityOptions,
+): UpsertEntityResult & { dirty?: boolean } {
   const trimmed = name.trim();
   if (!trimmed) return { id: '', created: false, rejected: 'empty-name' };
   const nextType = opts.type?.trim() || undefined;
-  const g = loadScopeGraph(scope);
   const hit = findEntityIn(g, trimmed);
   if (hit) {
     let dirty = false;
@@ -412,9 +470,8 @@ export function upsertEntity(
     }
     if (dirty) {
       hit.updatedAt = nowIso();
-      writeGraphForScope(scope, g);
     }
-    return { id: hit.id, created: false };
+    return { id: hit.id, created: false, dirty };
   }
   // 新建:容量保护
   if (g.entities.length >= MAX_GRAPH_ENTITIES) {
@@ -425,7 +482,7 @@ export function upsertEntity(
         linked.add(e.dst);
       }
     }
-    g.entities = g.entities.filter((e) => linked.has(e.id));
+    g.entities = g.entities.filter((e) => linked.has(e.id) || e.id === PROJECT_ROOT_ID || e.id === PRIMARY_PERSON_ID);
     if (g.entities.length >= MAX_GRAPH_ENTITIES) {
       return { id: '', created: false, rejected: 'entity-cap' };
     }
@@ -447,7 +504,7 @@ export function upsertEntity(
   // normalizeGraphInput),而且同一个实体在两张图里各自长别名。
   // 这里只做一件事:另一 scope 已有同一概念时,不再建本地副本,直接复用那个 id。
   // 边本身就能跨 scope 指向它(host 快照按合并后的节点集过滤),语义没有变化。
-  if (!opts.allowCrossScopeDuplicate) {
+  if (!opts.allowCrossScopeDuplicate && !isRepoSourcePath(trimmed)) {
     const otherScope: MemoryScope = scope === 'project' ? 'global' : 'project';
     const twin = findEntityIn(loadScopeGraph(otherScope), trimmed, { fuzzy: false });
     if (twin) return { id: twin.id, created: false, reusedScope: otherScope };
@@ -455,8 +512,7 @@ export function upsertEntity(
   // slug 碰撞兜底(两个不同名字 slug 相同)
   while (g.entities.some((e) => e.id === ent.id)) ent.id += 'x';
   g.entities.push(ent);
-  writeGraphForScope(scope, g);
-  return { id: ent.id, created: true };
+  return { id: ent.id, created: true, dirty: true };
 }
 
 // ── 边(时序三元组)──────────────────────────────────────────────────────
@@ -466,6 +522,8 @@ export interface TripleInput {
   dst: string;
   fact?: string;
   sourceEntry?: string | null;
+  sourceSession?: string;
+  reusable?: GraphEdge['reusable'];
   scope?: MemoryScope;
   /** 溯源(M2);画像边必带,缺省视为工具直写(无置信分级)。 */
   prov?: EdgeProvenance;
@@ -509,6 +567,23 @@ export function isRepoSourcePath(raw: string): boolean {
   return /^(src|tests)\//.test(p);
 }
 
+/** 仅确认文件归属。事实中的调用关系仍由原始证据决定。 */
+export function verifiedProjectFile(name: string, root = process.cwd()): string | undefined {
+  const text = name.trim().replace(/\\/g, '/');
+  const namedFile = /\.[a-z0-9]+$/i.test(text) || /^(README|LICENSE|Dockerfile|Makefile)$/i.test(text);
+  if ((!text.includes('/') && !namedFile) || path.isAbsolute(text) || /^[a-z]+:/i.test(text)) return undefined;
+  const relative = path.relative(root, path.resolve(root, text));
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`)) return undefined;
+  try {
+    const target = realpathSync(path.resolve(root, relative));
+    const actual = path.relative(realpathSync(root), target);
+    if (actual === '..' || actual.startsWith(`..${path.sep}`) || path.isAbsolute(actual)) return undefined;
+    if (statSync(target).isFile()) return actual.split(path.sep).join('/');
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * 写一条三元组。src/dst 自动 upsert 为实体。
  * 冲突策略:
@@ -535,17 +610,28 @@ export function addTriple(input: TripleInput): AddTripleResult {
   const requested: MemoryScope = input.scope === 'global' ? 'global' : 'project';
   // 作用域守卫(R0.6.2):目标是本仓库源码路径的边只可能是 project 知识。
   // 凭 dst 形态确定性改判,不信调用方——反思可能把源码结构事实误归画像轨。
-  const scopeEscalated = requested === 'global' && isRepoSourcePath(dst);
+  const scopeEscalated =
+    requested === 'global' &&
+    [src, dst].some((name) => isRepoSourcePath(name) || verifiedProjectFile(name) !== undefined);
   const scope: MemoryScope = scopeEscalated ? 'project' : requested;
-  const s = upsertEntity(src, { scope });
+  const g = loadScopeGraph(scope);
+  const srcFile = scope === 'project' ? verifiedProjectFile(src) : undefined;
+  const dstFile = scope === 'project' ? verifiedProjectFile(dst) : undefined;
+  const s = upsertEntityIn(g, scope, srcFile ?? src, srcFile ? { type: 'File', allowCrossScopeDuplicate: true } : {});
   if (s.rejected) return { ok: false, reason: `src entity: ${s.rejected}` };
-  const d = upsertEntity(dst, { scope });
+  const d = upsertEntityIn(g, scope, dstFile ?? dst, dstFile ? { type: 'File', allowCrossScopeDuplicate: true } : {});
   if (d.rejected) return { ok: false, reason: `dst entity: ${d.rejected}` };
   // 碎片化信号：两端都是本次新建 → 这条边接不进任何既有主干。
   const orphan = s.created && d.created;
 
-  const g = loadScopeGraph(scope);
   const fact = (input.fact ?? '').trim();
+  const trigger = typeof input.reusable?.trigger === 'string' ? input.reusable.trigger.trim() : '';
+  const action = typeof input.reusable?.action === 'string' ? input.reusable.action.trim() : '';
+  const reusable =
+    scope === 'project' && input.sourceSession && trigger && action && trigger.length <= 300 && action.length <= 300
+      ? { trigger, action }
+      : undefined;
+  const files = [...(srcFile ? [{ id: s.id, file: srcFile }] : []), ...(dstFile ? [{ id: d.id, file: dstFile }] : [])];
   const singleValue = scope === 'global' && isSingleValueProfile(relation);
 
   // 单值关系:先圈定同 src+relation 的全部 active 旧边(换 dst 也失效)。
@@ -557,6 +643,13 @@ export function addTriple(input: TripleInput): AddTripleResult {
   // 完全等价(src+relation+dst 全等且 fact 相同/空)→ 幂等跳过。
   const exact = sameKey.find((e) => e.dst === d.id && (!fact || e.fact === fact));
   if (exact) {
+    const enriched = !exact.reusable && reusable;
+    if (enriched) {
+      exact.reusable = reusable;
+      exact.sourceSession = input.sourceSession;
+    }
+    const anchors = files.length ? attachProjectFiles(g, files) : undefined;
+    if (enriched || s.dirty || d.dirty || (anchors?.ok && anchors.edgeIds.length)) writeGraphForScope(scope, g);
     return {
       ok: true,
       edgeId: exact.id,
@@ -592,17 +685,20 @@ export function addTriple(input: TripleInput): AddTripleResult {
     scope,
   };
   if (input.prov) edge.prov = input.prov;
+  if (input.sourceSession) edge.sourceSession = input.sourceSession;
+  if (reusable) edge.reusable = reusable;
   if (typeof input.confidence === 'number' && Number.isFinite(input.confidence)) {
     edge.confidence = Math.min(1, Math.max(0, input.confidence));
   }
   g.edges.push(edge);
+  const anchors = files.length ? attachProjectFiles(g, files) : undefined;
   writeGraphForScope(scope, g);
   return {
     ok: true,
     edgeId: edge.id,
     superseded,
     ...(scopeEscalated ? { scopeEscalated } : {}),
-    ...(orphan ? { orphan } : {}),
+    ...(orphan && !anchors?.ok ? { orphan } : {}),
   };
 }
 
@@ -839,30 +935,37 @@ function termHits(terms: string[], text: string): number {
 export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): FactHit[] {
   const terms = [...new Set(tokenize(query))];
   if (terms.length === 0) return [];
+  const exactQuery = query.trim().toLowerCase().replace(/\\/g, '/');
   const scope = opts.scope ?? 'all';
   const limit = Math.max(1, opts.limit ?? 8);
   const neighborCap = Math.max(0, opts.neighbors ?? 4);
 
   const g = loadAllGraph();
   const inScope = (s: MemoryScope) => scope === 'all' || s === scope;
-  const byId = new Map(g.entities.map((e) => [e.id, e]));
+  const global = new Map(g.entities.filter((e) => e.scope === 'global' && !e.mergedInto).map((e) => [e.id, e]));
+  const project = new Map(g.entities.filter((e) => e.scope === 'project' && !e.mergedInto).map((e) => [e.id, e]));
+  const entityOf = (id: string, scope: MemoryScope): GraphEntity | undefined =>
+    scope === 'project' ? (project.get(id) ?? global.get(id)) : (global.get(id) ?? project.get(id));
   const activeEdges = g.edges.filter((e) => !e.invalidAt && inScope(e.scope));
 
   const scoreEdge = (e: GraphEdge): number => {
-    const src = byId.get(e.src);
-    const dst = byId.get(e.dst);
+    const src = entityOf(e.src, e.scope);
+    const dst = entityOf(e.dst, e.scope);
     let score = 0;
-    if (src) {
-      score += termHits(terms, src.name) * FIELD_WEIGHTS.name;
-      for (const a of src.aliases) score += termHits(terms, a) * FIELD_WEIGHTS.alias;
-    }
-    if (dst) {
-      score += termHits(terms, dst.name) * FIELD_WEIGHTS.name;
-      for (const a of dst.aliases) score += termHits(terms, a) * FIELD_WEIGHTS.alias;
+    for (const entity of [src, dst]) {
+      if (!entity) continue;
+      score += termHits(terms, entity.name) * FIELD_WEIGHTS.name;
+      score += Math.max(0, ...entity.aliases.map((alias) => termHits(terms, alias) * FIELD_WEIGHTS.alias));
+      if (
+        [entity.name, entity.id, ...entity.aliases].some(
+          (name) => name.trim().toLowerCase().replace(/\\/g, '/') === exactQuery,
+        )
+      )
+        score += 30;
     }
     score += termHits(terms, e.relation) * FIELD_WEIGHTS.relation;
     score += termHits(terms, e.fact) * FIELD_WEIGHTS.fact;
-    return score;
+    return score > 0 && e.scope === 'project' ? score + 2 : score;
   };
 
   const direct = activeEdges
@@ -876,8 +979,8 @@ export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): F
   for (const { edge, score } of direct.slice(0, limit)) {
     chosen.push({
       edge,
-      srcEntity: byId.get(edge.src) ?? null,
-      dstEntity: byId.get(edge.dst) ?? null,
+      srcEntity: entityOf(edge.src, edge.scope) ?? null,
+      dstEntity: entityOf(edge.dst, edge.scope) ?? null,
       score,
       viaNeighbor: false,
     });
@@ -892,13 +995,15 @@ export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): F
     const neighborScore = Math.max(1, Math.round(directTop * 0.45));
     const extras = activeEdges
       .filter((e) => !chosenIds.has(e.id) && (hitEndpoints.has(e.src) || hitEndpoints.has(e.dst)))
-      .sort((a, b) => a.id.localeCompare(b.id))
+      .sort(
+        (a, b) => scoreEdge(b) - scoreEdge(a) || (b.confidence ?? 0) - (a.confidence ?? 0) || a.id.localeCompare(b.id),
+      )
       .slice(0, neighborCap);
     for (const edge of extras) {
       chosen.push({
         edge,
-        srcEntity: byId.get(edge.src) ?? null,
-        dstEntity: byId.get(edge.dst) ?? null,
+        srcEntity: entityOf(edge.src, edge.scope) ?? null,
+        dstEntity: entityOf(edge.dst, edge.scope) ?? null,
         score: neighborScore,
         viaNeighbor: true,
       });
@@ -1152,6 +1257,7 @@ export interface GraphStats {
   structure: GraphStructureStats;
   /** 跨 scope 同 id 实体对数（同一个概念在两图各存一份；正常应为 0）。 */
   duplicateIds: number;
+  projectSpine: { anchored: number; entities: number };
 }
 
 export interface GraphStructureStats {
@@ -1170,6 +1276,10 @@ export interface GraphStructureStats {
 export function graphStats(): GraphStats {
   const g = loadAllGraph();
   const active = g.edges.filter((e) => !e.invalidAt);
+  const project = {
+    entities: g.entities.filter((entity) => entity.scope === 'project' && entity.id !== PRIMARY_PERSON_ID),
+    edges: active.filter((edge) => edge.scope === 'project'),
+  };
   const count = (scope: MemoryScope) => ({
     entities: g.entities.filter((e) => e.scope === scope).length,
     edges: active.filter((e) => e.scope === scope).length,
@@ -1212,6 +1322,14 @@ export function graphStats(): GraphStats {
     typedEntities: g.entities.filter((e) => entityType(e) !== UNKNOWN_TYPE).length,
     structure: computeStructure(g, active),
     duplicateIds: countDuplicateIds(g),
+    projectSpine: {
+      anchored: Math.max(0, projectSpineIds(project).size - 1),
+      entities: new Set(
+        project.entities
+          .filter((entity) => !entity.mergedInto && entity.id !== PROJECT_ROOT_ID)
+          .map((entity) => entity.id),
+      ).size,
+    },
   };
 }
 
@@ -1871,6 +1989,141 @@ export const PROJECT_ROOT_ID = 'project-root';
 /** 项目根实体的轻量类型标记。 */
 export const PROJECT_TYPE = 'Project';
 
+/** 仅沿项目有效事实计算覆盖率,机主不能把互不相干的组件接成主干。 */
+export function projectSpineIds(graph: GraphFile): Set<string> {
+  const adjacent = new Map<string, Set<string>>();
+  const live = new Set(graph.entities.filter((entity) => !entity.mergedInto).map((entity) => entity.id));
+  for (const edge of graph.edges) {
+    if (
+      edge.invalidAt ||
+      !live.has(edge.src) ||
+      !live.has(edge.dst) ||
+      edge.src === PRIMARY_PERSON_ID ||
+      edge.dst === PRIMARY_PERSON_ID
+    )
+      continue;
+    for (const [a, b] of [
+      [edge.src, edge.dst],
+      [edge.dst, edge.src],
+    ] as const) {
+      const neighbors = adjacent.get(a) ?? new Set<string>();
+      neighbors.add(b);
+      adjacent.set(a, neighbors);
+    }
+  }
+  const found = new Set<string>();
+  if (live.has(PROJECT_ROOT_ID)) found.add(PROJECT_ROOT_ID);
+  for (const id of found) for (const neighbor of adjacent.get(id) ?? []) found.add(neighbor);
+  return found;
+}
+
+export interface VerifiedProjectFile {
+  id: string;
+  file: string;
+}
+
+export interface VerifiedProjectReference {
+  from: VerifiedProjectFile;
+  to: VerifiedProjectFile;
+}
+
+/** 一次写入已核验的文件归属和引用关系，保留原组件事实。 */
+export function attachVerifiedProjectFiles(
+  files: readonly VerifiedProjectFile[],
+  options?: { references?: readonly VerifiedProjectReference[]; sourceSession?: string },
+): { ok: true; edgeIds: string[] } | { ok: false; reason: string } {
+  const blocked = memoryWriteBlockReason();
+  if (blocked) return { ok: false, reason: `write-${blocked}` };
+  const graph = loadScopeGraph('project');
+  const result = attachProjectFiles(graph, files, options?.sourceSession);
+  if (!result.ok) return result;
+  const references = options?.references ?? [];
+  if (references.length) {
+    const entities = new Map(
+      graph.entities.filter((entity) => !entity.mergedInto).map((entity) => [entity.id, entity]),
+    );
+    const matches = ({ id, file }: VerifiedProjectFile): boolean => {
+      const entity = entities.get(id);
+      return !!entity && verifiedProjectFile(entity.name) === file;
+    };
+    const validAt = nowIso();
+    for (const { from, to } of references) {
+      if (from.id === to.id || !matches(from) || !matches(to)) {
+        return { ok: false, reason: '文件引用端点已变更，请重新复核。' };
+      }
+      if (graph.edges.some((edge) => edge.src === from.id && edge.dst === to.id && edge.relation === 'depends_on'))
+        continue;
+      if (graph.edges.length >= MAX_GRAPH_EDGES) return { ok: false, reason: 'edge-cap' };
+      const id = nextEdgeId();
+      result.edgeIds.push(id);
+      graph.edges.push({
+        id,
+        src: from.id,
+        dst: to.id,
+        relation: 'depends_on',
+        scope: 'project',
+        fact: `${from.file} 静态引用 ${to.file}`,
+        prov: 'tool_observed',
+        confidence: 1,
+        sourceSession: options?.sourceSession,
+        validAt,
+        invalidAt: null,
+        sourceEntry: null,
+      });
+    }
+  }
+  if (result.edgeIds.length) writeGraphForScope('project', graph);
+  return result;
+}
+
+function attachProjectFiles(
+  graph: GraphFile,
+  files: readonly VerifiedProjectFile[],
+  sourceSession?: string,
+): { ok: true; edgeIds: string[] } | { ok: false; reason: string } {
+  const entities = new Map(graph.entities.filter((entity) => !entity.mergedInto).map((entity) => [entity.id, entity]));
+  const ids = new Set<string>();
+  for (const { id, file } of files) {
+    const entity = entities.get(id);
+    if (!entity || !file || verifiedProjectFile(entity.name) !== file || id === PROJECT_ROOT_ID) {
+      return { ok: false, reason: '文件归属已变更，请重新复核。' };
+    }
+    ids.add(id);
+  }
+  for (const edge of graph.edges) {
+    if (!edge.invalidAt && edge.dst === PROJECT_ROOT_ID && edge.relation === 'part_of') ids.delete(edge.src);
+  }
+  if (!ids.size) return { ok: true, edgeIds: [] };
+  if (graph.edges.length + ids.size > MAX_GRAPH_EDGES) return { ok: false, reason: 'edge-cap' };
+  if (!entities.has(PROJECT_ROOT_ID)) {
+    if (graph.entities.some((entity) => entity.id === PROJECT_ROOT_ID))
+      return { ok: false, reason: 'project-root-merged' };
+    if (graph.entities.length >= MAX_GRAPH_ENTITIES) return { ok: false, reason: 'entity-cap' };
+    graph.entities.push(projectRootEntity());
+  }
+  const edgeIds: string[] = [];
+  const validAt = nowIso();
+  for (const src of ids) {
+    const id = nextEdgeId();
+    edgeIds.push(id);
+    graph.edges.push({
+      id,
+      src,
+      dst: PROJECT_ROOT_ID,
+      relation: 'part_of',
+      scope: 'project',
+      fact: '文件位于此工作区',
+      prov: 'tool_observed',
+      confidence: 1,
+      validAt,
+      invalidAt: null,
+      sourceEntry: null,
+      ...(sourceSession ? { sourceSession } : {}),
+    });
+  }
+  return { ok: true, edgeIds };
+}
+
 export interface ProjectRootReport {
   /** 项目根实体 id。 */
   id: string;
@@ -1878,6 +2131,20 @@ export interface ProjectRootReport {
   created: boolean;
   /** 本次是否新建了指向 person-primary 的 part_of 边。 */
   linked: boolean;
+}
+
+function projectRootEntity(): GraphEntity {
+  const now = nowIso();
+  return {
+    id: PROJECT_ROOT_ID,
+    name: path.basename(process.cwd()) || 'project',
+    aliases: [],
+    summary: '本项目在图谱中的根实体:项目内的模块/工具/配置都通过 part_of 挂到它上面',
+    type: PROJECT_TYPE,
+    createdAt: now,
+    updatedAt: now,
+    scope: 'project',
+  };
 }
 
 /**
@@ -1893,18 +2160,7 @@ export function ensureProjectRoot(): ProjectRootReport {
   let root = g.entities.find((e) => e.id === PROJECT_ROOT_ID);
   let created = false;
   if (!root) {
-    const now = nowIso();
-    const dirName = path.basename(process.cwd()) || 'project';
-    root = {
-      id: PROJECT_ROOT_ID,
-      name: dirName,
-      aliases: [],
-      summary: '本项目在图谱中的根实体:项目内的模块/工具/配置都通过 part_of 挂到它上面',
-      type: PROJECT_TYPE,
-      createdAt: now,
-      updatedAt: now,
-      scope,
-    };
+    root = projectRootEntity();
     g.entities.push(root);
     writeGraphForScope(scope, g);
     created = true;
@@ -1960,6 +2216,9 @@ export function mergeEntities(targetId: string, sourceId: string, scope: MemoryS
   const target = g.entities.find((e) => e.id === targetId);
   const source = g.entities.find((e) => e.id === sourceId);
   if (!target || !source) return null;
+  if (sourceId === PRIMARY_PERSON_ID || sourceId === PROJECT_ROOT_ID) {
+    return { target: targetId, merged: [], dedupedEdges: 0, rejected: 'reserved-identity' };
+  }
 
   const tt = entityType(target);
   const st = entityType(source);

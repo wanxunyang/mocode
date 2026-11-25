@@ -7,9 +7,6 @@
  * 布局用 Fruchterman–Reingold：边像弹簧把两端拉近，所有点互相排斥，外加一点向心力。
  * 初始位置不用随机数，而是由 id 的哈希 + 黄金角撒在圆环上 —— 同一张图每次打开都在原位，
  * 用户第二次看不会「整张图重新洗牌」。
- *
- * 规模边界：实体数 > MAX_NODES 时按度数取前 MAX_NODES 个（度数相同按 id 排，保证确定性）。
- * 记忆库正常情况下只有几十个实体，这条只是防止异常数据把面板卡住。
  */
 
 export interface MemoryGraphNode {
@@ -19,6 +16,8 @@ export interface MemoryGraphNode {
   scope?: string;
   summary?: string;
   updatedAt?: string;
+  workspace?: string;
+  workspaceName?: string;
 }
 
 export interface MemoryGraphEdge {
@@ -31,6 +30,7 @@ export interface MemoryGraphEdge {
   /** 溯源与置信只用于边的高亮/透明度，不参与布局。 */
   prov?: string | null;
   confidence?: number | null;
+  navigation?: boolean;
 }
 
 export interface MemoryGraphInput {
@@ -105,10 +105,30 @@ export const GRAPH_HEIGHT = 760;
 /** 节点之间最少留的呼吸缝（半径之外）。布局与物理仿真共用。 */
 export const LABEL_GAP = 12;
 
-/** 超过这个实体数就裁掉度数最低的，避免 O(n²) 布局拖死面板。 */
-export const MAX_NODES = 240;
 const MAX_ITERATIONS = 240;
 const MIN_ITERATIONS = 160;
+
+/** 总图包含全部实体；只有显式选择范围时才筛选。 */
+export function selectMemoryGraphView(
+  input: MemoryGraphInput,
+  options: { owner: string; workspace?: string },
+): MemoryGraphInput {
+  const { owner, workspace } = options;
+  if (!workspace) return input;
+  const ids = new Set(input.nodes.filter((node) => workspace === 'global' ? node.scope === 'global' : node.workspace === workspace)
+    .map((node) => node.id));
+  if (workspace !== 'global') {
+    const workspaceIds = new Set(ids);
+    const globalIds = new Set(input.nodes.filter((node) => node.scope === 'global').map((node) => node.id));
+    if (globalIds.has(owner)) ids.add(owner);
+    for (const { src, dst } of input.edges) {
+      if (workspaceIds.has(src) && globalIds.has(dst)) ids.add(dst);
+      if (workspaceIds.has(dst) && globalIds.has(src)) ids.add(src);
+    }
+  }
+  return { nodes: input.nodes.filter((node) => ids.has(node.id)),
+    edges: input.edges.filter((edge) => ids.has(edge.src) && ids.has(edge.dst)) };
+}
 
 /**
  * 实体球的半径：度数越高球越大（重要节点一眼看得出）。
@@ -158,7 +178,7 @@ export function degreeMap(input: MemoryGraphInput): Map<string, number> {
 /**
  * 计算每个节点的坐标。
  *
- * 返回的坐标保证落在 `[padding, width-padding]` 内；输入为空返回空 Map（调用方画空状态）。
+ * 优先在画布内放置节点。画布边缘放不下时，沿力导向的位置向外展开。
  */
 export function layoutGraph(
   input: MemoryGraphInput,
@@ -169,10 +189,8 @@ export function layoutGraph(
   const padding = options.padding ?? 96;
   const degree = degreeMap(input);
 
-  // 裁剪：按 (度数, id) 排序取前 MAX_NODES，保证同样输入得到同样子集。
   const nodes = [...input.nodes]
-    .sort((left, right) => (degree.get(right.id) ?? 0) - (degree.get(left.id) ?? 0) || left.id.localeCompare(right.id))
-    .slice(0, MAX_NODES);
+    .sort((left, right) => (degree.get(right.id) ?? 0) - (degree.get(left.id) ?? 0) || left.id.localeCompare(right.id));
   const ids = new Set(nodes.map((node) => node.id));
   const edges = input.edges.filter((edge) => ids.has(edge.src) && ids.has(edge.dst) && edge.src !== edge.dst);
   const positions = new Map<string, MemoryGraphPoint>();
@@ -219,12 +237,12 @@ export function layoutGraph(
     dx.fill(0);
     dy.fill(0);
 
-    // 排斥：所有点两两相推。n 上限 240，所以最坏 28k 对/轮，可接受。
+    // 排斥：所有点两两相推。
     for (let i = 0; i < points.length; i += 1) {
       for (let j = i + 1; j < points.length; j += 1) {
         let vx = points[i]!.x - points[j]!.x;
         let vy = points[i]!.y - points[j]!.y;
-        let distance = Math.hypot(vx, vy);
+        let distance = Math.sqrt(vx * vx + vy * vy);
         if (distance < 0.01) {
           // 完全重合时按 id 顺序拆开，避免除零与节点叠死。
           vx = (unit(points[i]!.id, 7) - 0.5) * 0.1;
@@ -284,9 +302,10 @@ export function layoutGraph(
       for (let j = i + 1; j < points.length; j += 1) {
         let vx = points[j]!.x - points[i]!.x;
         let vy = points[j]!.y - points[i]!.y;
-        let distance = Math.hypot(vx, vy);
         const minGap = gapBetween(points[i]!, points[j]!);
-        if (distance >= minGap) continue;
+        const distanceSquared = vx * vx + vy * vy;
+        if (distanceSquared >= minGap * minGap) continue;
+        let distance = Math.sqrt(distanceSquared);
         if (distance < 0.01) {
           const angle = (i + j) % 2 === 0 ? 0.7 : 2.4;
           vx = Math.cos(angle);
@@ -318,11 +337,18 @@ export function layoutGraph(
   const rows = Math.max(11, Math.ceil(points.length / 18));
   const cellW = (width - padding * 2) / columns;
   const cellH = (height - padding * 2) / rows;
+  const overlapsPlaced = (x: number, y: number, r: number): boolean => placed.some((other) => {
+    const dx = other.x - x;
+    const dy = other.y - y;
+    const gap = gapBetween(other, { r });
+    return dx * dx + dy * dy < gap * gap;
+  });
   for (const point of points) {
+    const forceX = point.x;
+    const forceY = point.y;
     point.x = Math.min(width - padding, Math.max(padding, point.x));
     point.y = Math.min(height - padding, Math.max(padding, point.y));
-    const taken = placed.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < gapBetween(other, point));
-    if (taken) {
+    if (overlapsPlaced(point.x, point.y, point.r)) {
       // 在所有空网格里挑**离原位置最近**的一个：从角上开始扫会把所有冲突节点排成一行，
       // 看起来像被谁摆过一遍。最近空位只做「微调」，保留力导向的形状。
       let bestX = point.x;
@@ -333,9 +359,8 @@ export function layoutGraph(
         for (let column = 0; column < columns; column += 1) {
           const x = padding + (column + 0.5) * cellW;
           const y = padding + (row + 0.5) * cellH;
-          if (!placed.every((other) => Math.hypot(other.x - x, other.y - y) >= gapBetween(other, { r: point.r }))) continue;
           const distance = (x - point.x) ** 2 + (y - point.y) ** 2;
-          if (distance < bestDistance) {
+          if (distance < bestDistance && !overlapsPlaced(x, y, point.r)) {
             bestDistance = distance;
             bestX = x;
             bestY = y;
@@ -346,6 +371,17 @@ export function layoutGraph(
       if (found) {
         point.x = bestX;
         point.y = bestY;
+      } else {
+        // 拥挤时保留力导向的朝向，沿径向找到实际能放下该节点的位置。
+        const angle = Math.atan2(forceY - cy, forceX - cx);
+        const dx = Math.cos(angle) * (point.r * 2 + LABEL_GAP);
+        const dy = Math.sin(angle) * (point.r * 2 + LABEL_GAP);
+        point.x = forceX;
+        point.y = forceY;
+        while (overlapsPlaced(point.x, point.y, point.r)) {
+          point.x += dx;
+          point.y += dy;
+        }
       }
     }
     placed.push(point);
@@ -656,7 +692,7 @@ export function memoryGraphSvg(
         edges.length <= 60
           ? `<text class="mg-edge-label" x="${middle.x.toFixed(1)}" y="${(middle.y - 3).toFixed(1)}" text-anchor="middle">${escapeSvg(clip(edge.relation, 14))}</text>`
           : '';
-      return `<g class="mg-edge-group" data-edge-from="${escapeSvg(edge.src)}" data-edge-to="${escapeSvg(edge.dst)}"><line class="mg-edge mg-scope-${scope}" x1="${from.x.toFixed(1)}" y1="${from.y.toFixed(1)}" x2="${to.x.toFixed(1)}" y2="${to.y.toFixed(1)}" stroke-opacity="${(0.25 + Math.max(0, Math.min(1, confidence)) * 0.55).toFixed(2)}" />${label}</g>`;
+      return `<g class="mg-edge-group" data-edge-from="${escapeSvg(edge.src)}" data-edge-to="${escapeSvg(edge.dst)}"><line class="mg-edge mg-scope-${scope}${edge.navigation ? ' mg-navigation' : ''}" x1="${from.x.toFixed(1)}" y1="${from.y.toFixed(1)}" x2="${to.x.toFixed(1)}" y2="${to.y.toFixed(1)}" stroke-opacity="${(0.25 + Math.max(0, Math.min(1, confidence)) * 0.55).toFixed(2)}" />${label}</g>`;
     })
     .join('');
 
@@ -678,7 +714,7 @@ export function memoryGraphSvg(
     .join('');
 
   const empty = nodes.length === 0 ? '<text class="mg-empty" x="50%" y="50%" text-anchor="middle">—</text>' : '';
-  // 所有内容包进 .mg-world：平移/缩放只改这一层的 transform，节点的世界坐标保持不动。
+  // 所有内容包在同一 SVG 内，镜头容器统一平移和缩放。
   return `<svg class="memory-graph" viewBox="0 0 ${width} ${height}" width="100%" role="img" aria-label="${escapeSvg(options.ariaLabel ?? 'memory graph')}" preserveAspectRatio="xMidYMid meet"><g class="mg-world"><g class="mg-edges">${edgeMarkup}</g><g class="mg-nodes">${nodeMarkup}</g></g>${empty}</svg>`;
 }
 

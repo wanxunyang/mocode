@@ -9,6 +9,19 @@
  */
 export const HOST_PROTOCOL_VERSION = 4;
 
+/** 桌面机主图谱只读查询的语义候选。文档引用既有结果节点，事实留作结果摘要。 */
+export interface OwnerGraphSearchHit {
+  id: string;
+  score: number;
+  fact?: string;
+}
+
+export interface OwnerGraphSearchDocument {
+  id: string;
+  text: string;
+  fact?: string;
+}
+
 export interface HostAttachment {
   name: string;
   /** 图片走 dataUrl；文档已在客户端提取为 UTF-8 文本，两种通道互斥。 */

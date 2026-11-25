@@ -2749,12 +2749,17 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .memory-graph-canvas.is-dragging, .memory-graph-canvas.is-panning { cursor: grabbing; }
 .memory-graph-head-meta { display: inline-flex; align-items: center; gap: var(--space-xs); }
 .memory-graph-head-meta .btn-ghost { padding: 2px 8px; font-size: var(--text-2xs); }
-.mg-world { will-change: transform; }
+.memory-graph-toolbar, .memory-graph-toolbar form { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.memory-graph-toolbar { padding: 0 var(--space-md); }
+.memory-graph-toolbar .field-input { width: auto; max-width: 100%; }
+.memory-graph-camera { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+.memory-graph-surface { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.memory-graph-canvas.has-graph-surface .memory-graph-camera { display: none; }
 .memory-graph { display: block; width: 100%; height: auto; }
 /* 弹窗里画布是固定高的方格：SVG 绝对铺满整块，viewBox 与像素严格 1:1。
    必须绝对定位而不是 width/height:100% —— SVG 的固有宽高比会让它在 grid 容器里
    自己缩回一小圈，viewBox 与容器尺寸差出二十来个像素，拖拽换算就偏了。 */
-.memory-graph-canvas .memory-graph { position: absolute; inset: 0; width: 100%; height: 100%; }
+.memory-graph-canvas .memory-graph { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .mg-node { cursor: grab; transition: opacity var(--dur-micro) var(--ease-out); }
 .mg-node.is-dragging { cursor: grabbing; }
 .mg-node-circle { fill: var(--color-accent); stroke: var(--surface-sunken); stroke-width: 1.5; }
@@ -2762,15 +2767,17 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .mg-node.is-selected .mg-node-circle { stroke: var(--color-ink); stroke-width: 2.5; }
 /* 选中/悬停的球微微放大：无字标签时也能一眼找到它在哪。 */
 .mg-node.is-selected .mg-node-circle { filter: drop-shadow(0 0 6px color-mix(in oklab, var(--color-accent) 55%, transparent)); }
-.mg-node.is-dim { opacity: 0.18; }
+.memory-graph.has-focus .mg-node:not(.is-related) { opacity: 0.18; }
 /* paint-order: stroke 给文字加一圈底色描边，压在边上也读得清。 */
 .mg-node-label { font-size: 10px; fill: var(--color-muted); font-family: var(--font-outlier); pointer-events: none; paint-order: stroke; stroke: var(--surface-sunken); stroke-width: 3px; transition: opacity var(--dur-micro) var(--ease-out); }
 /* 标签避让把这枚标签判为「会压到别人」时隐藏（每帧复算，所以拖动时也会自己让开）。 */
 .mg-node-label.is-hidden { opacity: 0; }
 .mg-edge { stroke: var(--color-muted); stroke-width: 1.1; }
 .mg-edge.mg-scope-global { stroke: var(--color-warn); }
+.mg-edge.mg-navigation { stroke-dasharray: 5 4; }
 .mg-edge-group { transition: opacity var(--dur-micro) var(--ease-out); }
-.mg-edge-group.is-dim { opacity: 0.1; }
+.memory-graph.has-focus .mg-edge-group:not(.is-active) { opacity: 0.1; }
+.memory-graph.is-large :is(.mg-node, .mg-edge-group, .mg-node-label) { transition: none; }
 .mg-edge-group.is-active .mg-edge { stroke-width: 2; }
 /* 关系名默认不画：整张图几十条边时中间会糊成一团。只在选中节点的关联边上显示。 */
 .mg-edge-label { font-size: 9px; fill: var(--color-subtle); font-family: var(--font-outlier); pointer-events: none; opacity: 0; transition: opacity var(--dur-micro) var(--ease-out); }

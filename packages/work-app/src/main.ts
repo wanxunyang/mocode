@@ -1,6 +1,6 @@
 import { isPetCharacter, normalizePetCharacter, type PetCharacterId } from './pet-characters.js';
 import { DesktopPet } from './desktop-pet.js';
-import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -88,6 +88,9 @@ import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, 
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
+import { GraphEmbeddingService } from './embedding/service.js';
+import type { EmbeddingAction } from './embedding/models.js';
+import type { OwnerGraphSearchDocument, OwnerGraphSearchHit } from '@mocode/protocol/host';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appIconPath = path.join(__dirname, 'assets', 'icon.png');
@@ -818,7 +821,9 @@ function normalizeState(value: unknown): StoredState | null {
         lastError: stale && !item.lastError ? STALE_RUN_MARKER : item.lastError,
       };
     }) : [];
-  return { version: 1, projects, tasks, selectedProjectId: projects.some((item) => item.id === raw.selectedProjectId) ? raw.selectedProjectId! : projects[0].id, selectedTaskId: typeof raw.selectedTaskId === 'string' ? raw.selectedTaskId : undefined };
+  return { version: 1, projects, tasks, selectedProjectId: projects.some((item) => item.id === raw.selectedProjectId) ? raw.selectedProjectId! : projects[0].id,
+    selectedTaskId: typeof raw.selectedTaskId === 'string' ? raw.selectedTaskId : undefined,
+    hiddenProjects: Array.isArray(raw.hiddenProjects) ? raw.hiddenProjects.filter((item) => typeof item === 'string') : undefined };
 }
 
 /**
@@ -918,6 +923,50 @@ function scratchProject(): Project {
 /** 任务实际运行的 project：普通任务落到 scratch，其余按 projectId 找。 */
 function workspaceForTask(task: TaskRecord): Project | undefined {
   return task.projectId ? state.projects.find((item) => item.id === task.projectId) : scratchProject();
+}
+
+function readOwnerMemoryGraph(query?: string, semantic = false): Promise<Record<string, unknown>> {
+  const task = taskById(state.selectedTaskId);
+  const currentRoot = task ? workspaceForTask(task)?.root : state.projects.find((item) => item.id === state.selectedProjectId)?.root;
+  const scratchRoot = path.join(app.getPath('userData'), 'scratch');
+  const workspaces = state.projects.filter((project) => existsSync(project.root))
+    .map(({ root, name }) => ({ root, name }));
+  const hidden = new Set(state.hiddenProjects ?? []);
+  const known = new Set(workspaces.map((item) => path.resolve(item.root).toLowerCase()));
+  for (const { root, name } of readWorkspaceRegistry()) {
+    const key = path.resolve(root).toLowerCase();
+    if (known.has(key) || hidden.has(key) || isNoiseWorkspace(root) ||
+        !existsSync(path.join(root, '.mocode', 'memory-graph.json'))) continue;
+    known.add(key);
+    workspaces.push({ root, name });
+  }
+  if (existsSync(path.join(scratchRoot, '.mocode', 'memory-graph.json'))) {
+    workspaces.push({ root: scratchRoot, name: tMain('main.task.standalone') });
+  }
+  return new Promise((resolve, reject) => {
+    const spec = resolveMocodeHostLaunchSpec();
+    const child = execFile(spec.command, [...spec.args, '--owner-memory-graph'], {
+      env: { ...process.env, ...spec.env }, windowsHide: true, timeout: 10_000, maxBuffer: 32 * 1024 * 1024,
+    }, (error, stdout) => {
+      if (error) return reject(error);
+      try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(JSON.stringify({ workspaces, currentRoot, query, semantic }));
+  });
+}
+
+let embeddingService: GraphEmbeddingService | undefined;
+function graphEmbedding(): GraphEmbeddingService {
+  return embeddingService ??= new GraphEmbeddingService(path.join(app.getPath('userData'), 'models', 'graph-search'), {
+    fetchFile: (url, options) => net.fetch(url, options),
+    documents: async () => {
+      const { documents } = await readOwnerMemoryGraph(undefined, true);
+      if (!Array.isArray(documents)) throw new Error('embedding documents unavailable');
+      return documents as OwnerGraphSearchDocument[];
+    },
+    progress: (progress) => pushRenderer('work:embedding-progress', progress),
+  });
 }
 
 function contentText(value: unknown): string {
@@ -2749,6 +2798,15 @@ function installIpc(): void {
     }
     return readSettings();
   });
+  ipcMain.handle('work:embedding-status', () => graphEmbedding().status());
+  ipcMain.handle('work:embedding-action', (_event, action: EmbeddingAction, modelId?: string) => {
+    const service = graphEmbedding();
+    if (!['download', 'enable', 'disable', 'remove', 'cancel'].includes(action) ||
+        (modelId !== undefined && typeof modelId !== 'string')) {
+      return { ok: false, message: 'invalid-action', status: service.status() };
+    }
+    return service.action(action, modelId);
+  });
   // ── 语音输入（本地 ASR）──────────────────────────────────────
   // 模型不进安装包：用户在设置里显式开启后才下载到 userData。
   // 这里只做薄封装，下载/校验/推理细节全在 voice/asr.ts。
@@ -3111,6 +3169,25 @@ function installIpc(): void {
   ipcMain.handle('work:panel', async (_event, value: Record<string, unknown>) => {
     const id = typeof value.id === 'string' && value.id ? value.id : randomUUID();
     const type = typeof value.type === 'string' ? value.type : '';
+    if (type === 'memory' && (value.action === 'owner_graph' || value.action === 'owner_graph_search')) {
+      const query = value.action === 'owner_graph_search' && typeof value.query === 'string' ? value.query.slice(0, 300) : undefined;
+      try {
+        const service = query ? graphEmbedding() : undefined;
+        const received = service?.enabled
+          ? await readOwnerMemoryGraph(query, true).catch(() => readOwnerMemoryGraph(query))
+          : await readOwnerMemoryGraph(query);
+        const { documents, ...lexical } = received;
+        const result = query && service && Array.isArray(documents) && Array.isArray(lexical.results)
+          ? await service.search(lexical.results as OwnerGraphSearchHit[], query, documents as OwnerGraphSearchDocument[])
+            .catch(() => lexical)
+          : lexical;
+        pushRenderer('work:agent-event', { type: 'event', event: 'memory_report', requestId: id,
+          payload: { action: value.action, ...result } });
+      } catch {
+        return { ok: false, id, message: tMain('main.host.commFailed') };
+      }
+      return { ok: true, id };
+    }
     if (type === 'composer_catalog') {
       const taskId = typeof value.taskId === 'string' ? value.taskId : undefined;
       const projectId = typeof value.projectId === 'string' ? value.projectId : state.selectedProjectId;
@@ -3348,3 +3425,4 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
   else for (const agent of agents.values()) void agent.stop();
 });
+app.on('will-quit', () => embeddingService?.close());

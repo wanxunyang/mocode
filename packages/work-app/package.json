@@ -31,6 +31,7 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "0.2.0",
     "@mocode/runtime": "0.1.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
@@ -38,6 +39,7 @@
     "mammoth": "1.13.0",
     "mermaid": "^12.3.0",
     "node-pty": "^1.1.0",
+    "onnxruntime-node": "1.23.2",
     "pdfjs-dist": "3.11.174",
     "sherpa-onnx-node": "^2.0.1",
     "three": "^0.187.0"
@@ -49,10 +51,6 @@
       "output": "release",
       "buildResources": "assets"
     },
-    "files": [
-      "dist/**/*",
-      "package.json"
-    ],
     "extraResources": [
       {
         "from": "build/mocode-ai",
@@ -61,6 +59,12 @@
     ],
     "asar": true,
     "win": {
+      "files": [
+        "dist/**/*",
+        "package.json",
+        "!**/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
+        "!**/onnxruntime-node/bin/napi-v6/win32/!(${arch})/**"
+      ],
       "target": [
         {
           "target": "nsis",
@@ -81,6 +85,12 @@
       "artifactName": "${productName}-${version}-setup.${ext}"
     },
     "mac": {
+      "files": [
+        "dist/**/*",
+        "package.json",
+        "!**/onnxruntime-node/bin/napi-v6/{win32,linux}/**",
+        "!**/onnxruntime-node/bin/napi-v6/darwin/!(${arch})/**"
+      ],
       "target": [
         {
           "target": "dmg",
@@ -98,6 +108,13 @@
       "title": "${productName} ${version}"
     },
     "linux": {
+      "files": [
+        "dist/**/*",
+        "package.json",
+        "!**/onnxruntime-node/bin/napi-v6/{darwin,win32}/**",
+        "!**/onnxruntime-node/bin/napi-v6/linux/!(${arch})/**",
+        "!**/onnxruntime-node/bin/napi-v6/linux/**/libonnxruntime_providers_*.so"
+      ],
       "target": [
         "AppImage",
         "deb"

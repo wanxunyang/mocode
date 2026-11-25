@@ -25,6 +25,9 @@ import {
   memoryGraphSvg,
   neighborsOf,
   normalizeGraphInput,
+  selectMemoryGraphView,
+  type MemoryGraphInput,
+  type MemoryGraphPoint,
 } from './memory-graph.js';
 import { attachMemoryGraphView, type MemoryGraphView } from './memory-graph-view.js';
 
@@ -840,21 +843,26 @@ function memoryTypeFilters(entries: Array<Record<string, unknown>>, current: str
 function memoryGraphDetail(
   node: Record<string, unknown>,
   degree: number,
-  neighbors: Array<{ relation: string; other: string; direction: 'out' | 'in' }>,
+  neighbors: ReturnType<typeof neighborsOf>,
 ): string {
   const api = need();
   const title = str(node.name) || str(node.id);
   const type = str(node.type) || 'unknown';
   const scope = str(node.scope) === 'global' ? 'global' : 'project';
+  const shared = node.shared as Record<string, unknown> | undefined;
+  const evidence = Array.isArray(shared?.evidence) ? shared.evidence as Record<string, unknown>[] : [];
   const rows = neighbors
     .map(
       (item) =>
-        `<li class="memory-graph-link"><span class="memory-graph-rel">${api.escapeHtml(item.relation)}</span><span class="memory-graph-arrow" aria-hidden="true">${item.direction === 'out' ? '→' : '←'}</span><button class="memory-graph-jump" data-graph-node="${api.escapeHtml(item.other)}">${api.escapeHtml(item.other)}</button></li>`,
+        `<li><div class="memory-graph-link"><span class="memory-graph-rel">${api.escapeHtml(item.edge.navigation ? api.t('memory.graphNavigation') : item.edge.relation)}</span><span class="memory-graph-arrow" aria-hidden="true">${item.direction === 'out' ? '→' : '←'}</span><button class="memory-graph-jump" data-graph-node="${api.escapeHtml(item.otherId)}">${api.escapeHtml(item.otherName)}</button></div>${item.edge.fact ? `<p>${api.escapeHtml(item.edge.fact)}</p>` : ''}</li>`,
     )
     .join('');
   return `<div class="memory-graph-detail">
     <div class="memory-card-badges"><span class="memory-badge memory-type-${api.escapeHtml(type)}">${api.escapeHtml(memoryTypeLabel(type))}</span><span class="memory-badge memory-scope-${scope}">${api.escapeHtml(memoryScopeLabel(scope))}</span></div>
     <h4 class="memory-graph-title">${api.escapeHtml(title)}</h4>
+    ${node.workspaceName ? `<p class="memory-graph-meta">${api.escapeHtml(str(node.workspaceName))}</p>` : ''}
+    ${shared ? `<p>${api.escapeHtml(str(shared.trigger))}</p><h4>${api.escapeHtml(api.t('memory.graphEvidence'))}</h4><ul class="memory-graph-links">${evidence.map((item) =>
+      `<li><button type="button" class="memory-graph-jump" data-graph-node="${api.escapeHtml(str(item.nodeId))}">${api.escapeHtml(str(item.workspaceName))}</button><p>${api.escapeHtml(str(item.fact))}</p><small>${api.escapeHtml(str(item.sourceSession))}</small></li>`).join('')}</ul>` : ''}
     <p class="memory-graph-meta">${api.escapeHtml(api.t('memory.degree', { n: degree }))}</p>
     <div class="memory-graph-links-head">${api.escapeHtml(api.t('memory.graphNeighbor'))}</div>
     ${neighbors.length ? `<ul class="memory-graph-links">${rows}</ul>` : `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphNoNeighbor'))}</p>`}
@@ -877,7 +885,10 @@ interface GraphModal {
   side: HTMLElement;
   title: HTMLElement;
   meta: HTMLElement;
+  request: AbortController | null;
+  toolbar: HTMLElement;
   view: MemoryGraphView | null;
+  cachedLayout?: { topology: string; positions: Map<string, MemoryGraphPoint> };
   onKey: (event: KeyboardEvent) => void;
 }
 
@@ -885,6 +896,7 @@ let graphModal: GraphModal | null = null;
 
 function closeMemoryGraph(): void {
   if (!graphModal) return;
+  graphModal.request?.abort();
   graphModal.view?.destroy();
   graphModal.view = null;
   graphModal.root.classList.add('hidden');
@@ -904,6 +916,7 @@ function ensureGraphModal(): GraphModal {
         <b class="memory-graph-modal-title"></b>
         <span class="memory-graph-head-meta"><span class="memory-graph-modal-meta"></span><button class="btn-ghost" data-graph-reset>${api.escapeHtml(api.t('memory.graphReset'))}</button><button class="modal-close icon-button muted" data-graph-close title="${close}" aria-label="${close}">${api.icon('close')}</button></span>
       </header>
+      <div class="memory-graph-toolbar" data-graph-toolbar></div>
       <div class="memory-graph-modal-body">
         <div class="memory-graph-canvas" data-graph-canvas></div>
         <aside class="memory-graph-side" data-graph-side></aside>
@@ -935,28 +948,54 @@ function ensureGraphModal(): GraphModal {
     side: root.querySelector<HTMLElement>('[data-graph-side]')!,
     title: root.querySelector<HTMLElement>('.memory-graph-modal-title')!,
     meta: root.querySelector<HTMLElement>('.memory-graph-modal-meta')!,
+    request: null,
+    toolbar: root.querySelector<HTMLElement>('[data-graph-toolbar]')!,
     view: null,
     onKey,
   };
   return graphModal;
 }
 
+const WORKER_LAYOUT_MIN_NODES = 240;
+
+async function layoutGraphInWorker(input: MemoryGraphInput, signal: AbortSignal): Promise<Map<string, MemoryGraphPoint>> {
+  signal.throwIfAborted();
+  const worker = new Worker(new URL('./memory-graph-layout-worker.js', import.meta.url), { type: 'module' });
+  let abort: (() => void) | undefined;
+  try {
+    return await new Promise((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      worker.onmessage = (event: MessageEvent<Map<string, MemoryGraphPoint>>) => resolve(event.data);
+      worker.onerror = (event) => { event.preventDefault(); reject(new Error(event.message)); };
+      worker.onmessageerror = () => reject(new Error('Graph layout worker returned invalid data'));
+      worker.postMessage(input);
+    });
+  } finally {
+    if (abort) signal.removeEventListener('abort', abort);
+    worker.terminate();
+  }
+}
+
 /** 打开图谱弹窗：重新取一次图数据，重建 SVG 与物理仿真。 */
-async function openMemoryGraph(): Promise<void> {
+export async function openMemoryGraph(): Promise<void> {
   const api = need();
   const modal = ensureGraphModal();
   modal.root.classList.remove('hidden');
   document.addEventListener('keydown', modal.onKey);
   modal.title.textContent = api.t('memory.graph');
   modal.meta.textContent = '';
+  modal.toolbar.innerHTML = '';
   modal.canvas.innerHTML = loading();
   modal.side.innerHTML = `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
   modal.view?.destroy();
   modal.view = null;
 
-  const env = await request({ type: 'memory', action: 'graph' });
-  // 取数期间弹窗可能已经被关掉 / 又重新打开过一次，旧结果直接丢弃。
-  if (!graphModal || modal.root.classList.contains('hidden')) return;
+  modal.request?.abort();
+  const lifetime = new AbortController();
+  modal.request = lifetime;
+  const env = await request({ type: 'memory', action: 'owner_graph' }, { signal: lifetime.signal });
+  if (lifetime.signal.aborted) return;
   const failure = errorOf(env);
   if (failure) {
     modal.canvas.innerHTML = '';
@@ -965,21 +1004,24 @@ async function openMemoryGraph(): Promise<void> {
   }
 
   const payload = payloadOf(env);
+  const owner = str(payload.ownerId);
   const nodes = Array.isArray(payload.nodes) ? (payload.nodes as Array<Record<string, unknown>>) : [];
   const edges = Array.isArray(payload.edges) ? (payload.edges as Array<Record<string, unknown>>) : [];
   const counts = (payload.counts ?? {}) as Record<string, unknown>;
+  const workspaces = Array.isArray(payload.workspaces) ? payload.workspaces as Record<string, unknown>[] : [];
   if (!nodes.length) {
     modal.canvas.innerHTML = '';
     modal.side.innerHTML = emptyBlock(api.t('memory.graphEmpty'));
     return;
   }
-  modal.meta.textContent = api.t('memory.graphCounts', { nodes: num(counts.nodes), edges: num(counts.edges) });
-
   const graphNodes = nodes.map((node) => ({
+    ...node,
     id: str(node.id),
-    name: str(node.name) || str(node.id),
+    name: str(node.name) || (node.id === owner ? api.t('memory.graphOwner') : str(node.id)),
     type: str(node.type),
     scope: str(node.scope),
+    workspace: str(node.workspace),
+    workspaceName: str(node.workspaceName),
   }));
   const graphEdges = edges.map((edge) => ({
     id: str(edge.id),
@@ -987,50 +1029,120 @@ async function openMemoryGraph(): Promise<void> {
     dst: str(edge.dst),
     relation: str(edge.relation),
     scope: str(edge.scope),
+    fact: str(edge.fact),
+    navigation: edge.navigation === true,
     confidence: typeof edge.confidence === 'number' ? edge.confidence : null,
   }));
-  // 归一化：两个 scope 的同 id 实体会各发一份，不去重的话渲染层会留下冻结的假孤点。
-  // 归一后的集合是 layout / svg / 物理仿真 / 详情统一的节点真相（三处必须看到同一批 id）。
-  const graphInput = normalizeGraphInput({ nodes: graphNodes, edges: graphEdges });
-  // 布局只作为仿真的种子：第一帧就可读，随后交给物理把它抖开、理顺。
-  const layout = layoutGraph(graphInput);
-  modal.canvas.innerHTML = memoryGraphSvg(graphInput, layout, { ariaLabel: api.t('memory.graph') });
-  const svg = modal.canvas.querySelector<SVGSVGElement>('svg.memory-graph');
-  if (!svg) return;
-
+  const full = { nodes: graphNodes, edges: graphEdges };
+  const graphInput = normalizeGraphInput(full);
   const nodeById = new Map(graphNodes.map((node) => [node.id, node]));
-  const degree = new Map<string, number>(graphNodes.map((node) => [node.id, 0]));
-  for (const edge of graphEdges) {
-    degree.set(edge.src, (degree.get(edge.src) ?? 0) + 1);
-    degree.set(edge.dst, (degree.get(edge.dst) ?? 0) + 1);
-  }
-  const pick = (): string => `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>`;
-  /** 右侧详情只负责「内容」；高亮与选中态由 view 统一管（悬停不会替换它）。 */
+  modal.toolbar.innerHTML = `<select class="field-input" aria-label="${api.escapeHtml(api.t('memory.graphWorkspace'))}" data-workspace><option value="">${api.escapeHtml(api.t('memory.graphAll'))}</option><option value="global">${api.escapeHtml(api.t('memory.graphLegendGlobal'))}</option>${workspaces.map((item) =>
+    `<option value="${api.escapeHtml(str(item.id))}">${api.escapeHtml(str(item.name))}</option>`).join('')}</select>
+    <form data-graph-search><input class="field-input" type="search" maxlength="300" aria-label="${api.escapeHtml(api.t('memory.graphSearch'))}" placeholder="${api.escapeHtml(api.t('memory.graphSearch'))}" required /><button class="btn-ghost" type="submit">${api.escapeHtml(api.t('memory.search'))}</button></form>`;
+  const filter = modal.toolbar.querySelector<HTMLSelectElement>('[data-workspace]')!;
+  const form = modal.toolbar.querySelector<HTMLFormElement>('[data-graph-search]')!;
+  const field = form.querySelector<HTMLInputElement>('input')!;
+  let visibleIds = new Set<string>();
+  const focus = async (id: string): Promise<void> => {
+    if (!nodeById.has(id)) return;
+    if (!visibleIds.has(id)) {
+      filter.value = '';
+      await draw();
+    }
+    if (!lifetime.signal.aborted) modal.view?.reveal(id);
+  };
   const detail = (id: string | null): void => {
-    if (!graphModal || !id) {
-      modal.side.innerHTML = pick();
+    if (!id) {
+      const selected = workspaces.find((item) => item.id === filter.value);
+      modal.side.innerHTML = `<p class="inspector-empty">${api.escapeHtml(api.t('memory.graphPick'))}</p>${selected
+        ? `<p>${api.escapeHtml(api.t('memory.graphSpine', { anchored: num(selected.anchored), nodes: num(selected.nodes) }))}</p>` : ''}`;
       return;
     }
     const node = nodeById.get(id);
     if (!node) return;
-    const neighbors = neighborsOf(graphInput, id).map((item) => ({
-      relation: item.edge.relation,
-      other: item.otherName,
-      direction: item.direction,
-    }));
-    modal.side.innerHTML = memoryGraphDetail(node, degree.get(id) ?? 0, neighbors);
+    const neighbors = neighborsOf(full, id);
+    modal.side.innerHTML = memoryGraphDetail(node, neighbors.filter((item) => !item.edge.navigation).length, neighbors);
     modal.side.querySelectorAll<HTMLButtonElement>('[data-graph-node]').forEach((button) =>
-      button.addEventListener('click', () => modal.view?.select(button.dataset.graphNode ?? null)),
+      button.addEventListener('click', () => {
+        const target = button.dataset.graphNode;
+        if (!target) return;
+        if (visibleIds.has(target)) modal.view?.select(target);
+        else void focus(target);
+      }),
     );
   };
-  const view = attachMemoryGraphView(svg, graphInput, layout, {
-    onSelect: detail,
-    width: GRAPH_WIDTH,
-    height: GRAPH_HEIGHT,
-  });
-  modal.view = view;
-  // 注意：「重新布局」的监听器不在这里挂 —— 弹窗是单例，重复挂会叠出 N 个监听器，
-  // 点一次把历史 view 全部重置一遍。统一在 ensureGraphModal 里挂一次。
+  let pendingLayout: AbortController | undefined;
+  const draw = async (): Promise<void> => {
+    pendingLayout?.abort();
+    pendingLayout = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, pendingLayout.signal]);
+    if (signal.aborted) return;
+    const view = selectMemoryGraphView(graphInput, { owner, workspace: filter.value || undefined });
+    const large = view.nodes.length >= WORKER_LAYOUT_MIN_NODES;
+    const topology = large && !filter.value
+      ? JSON.stringify([view.nodes.map(({ id }) => id), view.edges.map(({ src, dst }) => [src, dst])])
+      : undefined;
+    visibleIds.clear();
+    modal.view?.destroy();
+    modal.view = null;
+    detail(null);
+    let layout: Map<string, MemoryGraphPoint>;
+    if (topology && modal.cachedLayout?.topology === topology) {
+      layout = modal.cachedLayout.positions;
+    } else if (large) {
+      modal.meta.textContent = '';
+      modal.canvas.innerHTML = loading();
+      try {
+        layout = await layoutGraphInWorker(view, signal);
+      } catch {
+        if (signal.aborted) return;
+        layout = layoutGraph(view);
+      }
+    } else {
+      layout = layoutGraph(view);
+    }
+    if (signal.aborted) return;
+    if (topology) modal.cachedLayout = { topology, positions: layout };
+    visibleIds = new Set(layout.keys());
+    modal.meta.textContent = api.t('memory.graphViewCounts', { shown: view.nodes.length, nodes: num(counts.nodes), edges: num(counts.edges) });
+    modal.canvas.innerHTML = memoryGraphSvg(view, layout, { ariaLabel: api.t('memory.graph') });
+    const svg = modal.canvas.querySelector<SVGSVGElement>('svg.memory-graph');
+    if (!svg) return;
+    modal.view = attachMemoryGraphView(svg, view, layout, {
+      onSelect: detail,
+      width: GRAPH_WIDTH,
+      height: GRAPH_HEIGHT,
+    });
+  };
+  filter.onchange = () => void draw();
+  let searchVersion = 0;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const query = field.value.trim();
+    if (!query) return;
+    const version = ++searchVersion;
+    modal.side.innerHTML = loading();
+    const response = await request({ type: 'memory', action: 'owner_graph_search', query }, { signal: lifetime.signal });
+    if (lifetime.signal.aborted || version !== searchVersion) return;
+    const error = errorOf(response);
+    const searchPayload = payloadOf(response);
+    const results = searchPayload.results;
+    if (error || !Array.isArray(results)) {
+      modal.side.innerHTML = errorBlock(error ?? api.t('panel.failed'));
+      return;
+    }
+    const rows = results.flatMap((result: Record<string, unknown>) => {
+      const node = nodeById.get(str(result.id));
+      if (!node) return [];
+      return [`<li><button type="button" class="memory-graph-jump" data-graph-result="${api.escapeHtml(node.id)}">${api.escapeHtml(node.name)}</button><p>${api.escapeHtml(str(node.workspaceName) || api.t('memory.graphLegendGlobal'))}${result.fact ? ` · ${api.escapeHtml(str(result.fact))}` : ''}</p></li>`];
+    });
+    const mode = searchPayload.searchMode === 'hybrid'
+      ? `<p class="memory-graph-meta">${api.escapeHtml(api.t('memory.graphSearchHybrid'))}</p>` : '';
+    modal.side.innerHTML = rows.length ? `${mode}<ul class="memory-graph-links">${rows.join('')}</ul>` : emptyBlock(api.t('memory.none'));
+    modal.side.querySelectorAll<HTMLButtonElement>('[data-graph-result]').forEach((button) =>
+      button.onclick = () => void focus(button.dataset.graphResult ?? ''));
+  };
+  await draw();
 }
 
 const ANCHOR_STATUS: Record<string, LocaleKey> = {
@@ -1121,6 +1233,22 @@ function graphOrphanRows(edges: Record<string, unknown>[], canWrite: boolean): s
   }).join('');
 }
 
+function graphComponentRows(components: Record<string, unknown>[], canWrite: boolean): string {
+  const { t, escapeHtml } = need();
+  return components.map((component, index) => {
+    const members = Array.isArray(component.members) ? component.members as Record<string, unknown>[] : [];
+    const evidence = Array.isArray(component.evidence) ? component.evidence as Record<string, unknown>[] : [];
+    const facts = Array.isArray(component.facts) ? component.facts.map(str).filter(Boolean) : [];
+    const heading = t('memory.graphComponentTitle', { name: str(members[0]?.name), count: members.length });
+    return `<details><summary>${escapeHtml(heading)}</summary><div class="panel-row"><div class="panel-row-body">
+      <span class="panel-row-sub">${escapeHtml(members.map((member) => str(member.name)).join(' · '))}</span>
+      ${facts.map((fact) => `<span class="panel-row-sub">${escapeHtml(fact)}</span>`).join('')}
+      <span class="panel-row-sub">${escapeHtml(evidence.length
+        ? t('memory.graphComponentFile', { path: str(evidence[0]?.file) }) : t('memory.graphComponentPending'))}</span>
+      </div>${canWrite && component.token ? `<div class="panel-row-actions"><button class="btn-ghost" type="button" data-resolve-component="${index}">${escapeHtml(t('memory.orphanAttach'))}</button></div>` : ''}</div></details>`;
+  }).join('');
+}
+
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
   type MemoryTab = 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit';
@@ -1154,11 +1282,14 @@ async function renderMemory(container: HTMLElement): Promise<void> {
         : '';
     if (failure) {
       container.innerHTML = head + banner + errorBlock(failure);
+      container.querySelector('#panel-memory-graph')?.addEventListener('click', () => void openMemoryGraph());
       return;
     }
 
     let body = '';
     const orphans = tab === 'graph_orphans' && Array.isArray(payload.edges) ? payload.edges as Record<string, unknown>[] : [];
+    const components = tab === 'graph_orphans' && Array.isArray(payload.components) ? payload.components as Record<string, unknown>[] : [];
+    const batch = tab === 'graph_orphans' ? payload.verifiedBatch as Record<string, unknown> | undefined : undefined;
     if (tab === 'overview') {
       const counts = (payload.counts ?? {}) as Record<string, unknown>;
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
@@ -1185,7 +1316,9 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       const issues = Array.isArray(payload.anchorIssues) ? payload.anchorIssues : [];
       if (issues.length) body += `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.anchorReview')}</b></div>${anchorIssueRows(issues)}</div>`;
     } else if (tab === 'graph_orphans') {
-      body = `<div class="settings-block">${orphans.length
+      body = `${components.length ? `<div class="settings-block"><div class="settings-block-head"><b>${api.escapeHtml(api.t('memory.graphComponents', { count: components.length }))}</b>${batch && enabled && !paused
+        ? `<button type="button" class="btn-ghost" data-resolve-verified>${api.escapeHtml(api.t('memory.graphComponentBatch', { count: num(batch.count) }))}</button>` : ''}</div>${graphComponentRows(components, enabled && !paused)}</div>` : ''}
+        <div class="settings-block">${orphans.length
         ? `<p class="panel-note">${api.escapeHtml(api.t('memory.orphansShown', { shown: orphans.length, total: num(payload.total) }))}</p>${graphOrphanRows(orphans, enabled && !paused)}`
         : emptyBlock(api.t('memory.noOrphans'))}</div>`;
     } else {
@@ -1202,6 +1335,23 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     }
 
     container.innerHTML = head + banner + body;
+    const applyComponent = async (button: HTMLButtonElement, item: Record<string, unknown>, confirmation: string): Promise<void> => {
+      if (!window.confirm(confirmation)) return;
+      button.disabled = true;
+      const result = await request({ type: 'memory', action: 'resolve_graph_orphan', entryId: item.id, reviewToken: item.token, confirm: true });
+      const error = errorOf(result);
+      if (error) api.toast('error', error, 6000);
+      else api.toast('success', api.t('memory.orphanResolved'));
+      if (button.isConnected) void draw('graph_orphans', query);
+    };
+    const batchButton = container.querySelector<HTMLButtonElement>('[data-resolve-verified]');
+    if (batchButton && batch) batchButton.onclick = () => void applyComponent(batchButton, batch,
+      api.t('memory.graphComponentBatchConfirm', { count: num(batch.count) }));
+    container.querySelectorAll<HTMLButtonElement>('[data-resolve-component]').forEach((button) => {
+      const component = components[Number(button.dataset.resolveComponent)];
+      const file = (component?.evidence as Record<string, unknown>[] | undefined)?.[0]?.file;
+      if (component) button.onclick = () => void applyComponent(button, component, api.t('memory.graphComponentFile', { path: str(file) }));
+    });
     container.querySelectorAll<HTMLButtonElement>('[data-resolve-orphan]').forEach((button) => {
       const edge = orphans[Number(button.dataset.resolveOrphan)];
       button.onclick = async () => {

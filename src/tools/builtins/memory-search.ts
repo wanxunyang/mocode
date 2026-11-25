@@ -9,6 +9,7 @@ import {
 } from '../../memory/store.js';
 import { describeAnchorState, evaluateAnchors, type EntryAnchorState } from '../../memory/anchor.js';
 import { searchGraphFacts } from '../../memory/graph.js';
+import { searchSharedExperiences } from '../../memory/owner-graph.js';
 import { recordRecallSearch } from '../../memory/recall-stats.js';
 
 // ---------- memory_search ----------
@@ -54,7 +55,7 @@ function statusMark(e: MemoryEntry, st: EntryStaleness | undefined, anchor: Entr
 export const memorySearchTool: Tool = {
   name: 'memory_search',
   description:
-    'Search memory entries by keyword (substring match), returning full body. Also surfaces knowledge-graph facts (active edges across project + global), ranked by CJK-aware term overlap on entity names/aliases/relation/fact, plus one-hop neighbor edges for context.',
+    'Search memory entries by keyword, returning full body. Surfaces project and global graph facts with one-hop context, and reusable practices with a matching condition and evidence from distinct workspaces.',
   parameters: {
     type: 'object',
     properties: {
@@ -111,11 +112,21 @@ export const memorySearchTool: Tool = {
     // 知识图谱事实段:边级相关度检索(容错:图坏了不连累条目搜索)。
     let graphText = '';
     let graphHit = false;
+    let shared: ReturnType<typeof searchSharedExperiences> = [];
     try {
+      shared = searchSharedExperiences(query);
+    } catch {
+      // 工作区注册表或个别共享经验不可读时仍返回本项目事实。
+    }
+    try {
+      const evidenceIds = new Set(shared.flatMap((item) => item.localEvidenceIds));
       const hits = searchGraphFacts(query, { scope: 'all', limit: GRAPH_FACTS_LIMIT, neighbors: 4 });
       graphHit = hits.length > 0;
-      if (graphHit) {
-        const lines = hits.map((h) => {
+      const direct = hits.filter(
+        (hit) => hit.edge.scope !== 'project' || !hit.edge.reusable || !evidenceIds.has(hit.edge.id),
+      );
+      if (direct.length > 0) {
+        const lines = direct.map((h) => {
           const src = h.srcEntity?.name ?? h.edge.src;
           const dst = h.dstEntity?.name ?? h.edge.dst;
           const fact = h.edge.fact ? ` (${h.edge.fact})` : '';
@@ -127,6 +138,14 @@ export const memorySearchTool: Tool = {
       }
     } catch {
       // 静默:图谱段是增强,失败只降级为纯条目结果
+    }
+    if (shared.length > 0) {
+      const lines = shared.map(
+        ({ trigger, action, evidence }) =>
+          `- 条件：${trigger}；做法：${action}（来源：${[...new Set(evidence.map((item) => item.workspaceName))].join('、')}）`,
+      );
+      graphText += `\n\n## 跨项目经验\n${lines.join('\n')}`;
+      graphHit = true;
     }
     recordRecallSearch(graphHit); // 埋点:pull 召回使用情况(写盘失败静默)
 

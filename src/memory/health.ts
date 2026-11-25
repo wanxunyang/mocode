@@ -141,7 +141,12 @@ export interface MemoryHealth {
    * 为什么放进健康快照：孤立点在图上是**刻意保留**的信号,所以"碎片化"既不能在渲染层
    * 隐藏,也不能只靠肉眼从图上发现。这里给出数字,配合 `memory_graph stats` 一起看。
    */
-  graph?: GraphStructureStats & { entities: number; edgesActive: number; duplicateIds: number };
+  graph?: GraphStructureStats & {
+    entities: number;
+    edgesActive: number;
+    duplicateIds: number;
+    projectSpine?: { anchored: number; entities: number };
+  };
   /** 人可读的观测提示(按严重性排序,最多 6 条)。空数组 = 没有值得说的异常。 */
   warnings: string[];
 }
@@ -163,6 +168,7 @@ function readGraphStructure(): MemoryHealth['graph'] {
       entities: s.entities,
       edgesActive: s.edgesActive,
       duplicateIds: s.duplicateIds,
+      projectSpine: s.projectSpine,
       ...s.structure,
     };
   } catch {
@@ -492,6 +498,7 @@ export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): strin
       `图谱:实体 ${h.graph.entities} · active 边 ${h.graph.edgesActive} · 连通块 ${h.graph.components}` +
         ` · 最大块 ${h.graph.largestComponent}(${pct(h.graph.largestComponentRatio)})` +
         ` · 孤立点 ${h.graph.isolatedEntities} · 纯孤岛边 ${h.graph.orphanEdges}` +
+        (h.graph.projectSpine ? ` · 项目主干 ${h.graph.projectSpine.anchored}/${h.graph.projectSpine.entities}` : '') +
         (h.graph.duplicateIds ? ` · 跨 scope 同 id 副本 ${h.graph.duplicateIds}` : ''),
     );
   }
