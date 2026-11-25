@@ -1,6 +1,6 @@
 # work-app 打包 Runbook
 
-适用于 `packages/work-app`（Electron 桌面端 `mocode-work`）。它与根包 `mocode-ai` 的 npm 发布是两条独立链路：根包发 registry，本包出**安装包**。
+适用于 `packages/work-app`（Electron 桌面端 `mocode-desktop`）。它与根包 `mocode-ai` 的 npm 发布是两条独立链路：根包发 registry，本包出**安装包**。
 
 ## 1. 为什么是安装包而不是 npm 包
 
@@ -9,8 +9,8 @@
 ## 2. 目录分层（打包后的形状）
 
 ```
-MoCode Work/
-├─ MoCode Work.exe                      ← Electron 运行时，同时兼任 host 的 node（ELECTRON_RUN_AS_NODE=1）
+MoCode/
+├─ MoCode.exe                           ← Electron 运行时，同时兼任 host 的 node（ELECTRON_RUN_AS_NODE=1）
 └─ resources/
    ├─ app.asar                          ← work-app/dist（main + renderer + 字体，~10MB）
    └─ mocode-ai/                        ← extraResources，asar 之外，~24MB
@@ -27,16 +27,16 @@ MoCode Work/
 ```powershell
 cd F:\mocode
 npm run build:electron              # 根包 + protocol/runtime + 两个 Electron 子包
-npm run pack:win --workspace mocode-work
+npm run pack:win --workspace mocode-desktop
 ```
 
 `pack:win` = `build:electron`（`npm --prefix ../.. run build` 重建根包 dist + protocol/runtime，再编 work-app 自身）→ `stage:host` → `electron-builder --win -c.npmRebuild=false` → `node scripts/verify-pack.mjs`，从仓库任何状态跑都自包含，不依赖上次构建的残留 dist。产物在 `packages/work-app/release/`：
 
-- `MoCode Work-1.0.0-setup.exe`（NSIS 安装向导，约 146MB）
-- `MoCode Work-1.0.0-setup.exe.blockmap`（增量更新用）
+- `MoCode-1.1.0-setup.exe`（NSIS 安装向导）
+- `MoCode-1.1.0-setup.exe.blockmap`（增量更新用）
 - `win-unpacked/`（免安装形态，便于调试）
 
-想先看目录结构不打包安装器：`npm run pack:dir --workspace mocode-work`。
+想先看目录结构不打包安装器：`npm run pack:dir --workspace mocode-desktop`。
 
 ## 4. stage:host 在做什么
 
@@ -71,15 +71,17 @@ Windows 自带 Edge，命中率接近 100%，用户无感。**验证方法**：�
 
 ## 6. 图标
 
-`assets/` 下三份，都已生成好，改品牌时从 `icon.png` 重新派生：
+`assets/icon.png` 是主图。换图标时用一张至少 1024 × 1024 的方形 PNG，在安装了 Python 和 Pillow 的环境里运行：
 
 ```powershell
-D:\miniconda\envs\ft\python.exe -c "from PIL import Image; im=Image.open('packages/work-app/assets/icon.png').convert('RGBA'); im.save('packages/work-app/assets/icon.ico', format='ICO', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+node packages/work-app/scripts/gen-app-icon.mjs "新图标.png"
 ```
 
 - `icon.ico` — Windows，**必须多尺寸**（单 256×256 会让任务栏/文件列表小图标糊）
 - `icon.icns` — macOS
 - `icons/*.png` — Linux 多尺寸目录
+- `icon-mark.png` — 首页标语旁的透明小狐狸，单独维护
+- `agent-avatar.png` — Agent 回复区使用的透明头像，单独维护
 
 ## 7. 联网下载项与镜像
 
@@ -99,9 +101,9 @@ $env:ELECTRON_MIRROR = "https://npmmirror.com/mirrors/electron/"
 **electron-builder 不能在 Windows 上产出 macOS 包**。三平台配置都已写在 `package.json` 的 `build` 字段里，但实际产出要各平台本机执行：
 
 ```powershell
-npm run pack:win   --workspace mocode-work    # Windows 本机
-npm run pack:mac   --workspace mocode-work    # 需 macOS
-npm run pack:linux --workspace mocode-work    # 需 Linux / WSL
+npm run pack:win   --workspace mocode-desktop    # Windows 本机
+npm run pack:mac   --workspace mocode-desktop    # 需 macOS
+npm run pack:linux --workspace mocode-desktop    # 需 Linux / WSL
 ```
 
 mac 分发还需要签名与公证（Apple Developer 证书），否则用户首次打开会被 Gatekeeper 拦。这一块配置（`mac.hardenedRuntime`、`notarize`）需拿到证书后再补。
@@ -129,7 +131,7 @@ node scripts/verify-pack.mjs --skip-smoke   # 跳过拉起宿主
 ```powershell
 # 用户不装 Node 也能跑：把 exe 当 node 用
 $env:ELECTRON_RUN_AS_NODE = "1"
-& "packages\work-app\release\win-unpacked\MoCode Work.exe" -v
+& "packages\work-app\release\win-unpacked\MoCode.exe" -v
 #    期望：打印 node 版本号
 Remove-Item Env:\ELECTRON_RUN_AS_NODE
 ```
@@ -142,7 +144,7 @@ Remove-Item Env:\ELECTRON_RUN_AS_NODE
   原生模块的解包交给默认的 `smartUnpack` 即可：它按「路径含 `node_modules` + 文件是 `.node`/`.dll`/`.exe` 或二进制无扩展名」判定，node-pty 与 sherpa-onnx 都能命中。解包结果由 `scripts/verify-pack.mjs` 第 3 项验收 —— **用产物验收代替配置声明**，以后新增原生依赖也不必再改 build 字段。
 - **`-c.npmRebuild=false` 必须带**：workspaces 下 builder 会给 appDir 跑 `npm install --production`，作用域是根项目，会把 hoisted 的 devDependencies 删掉（之后报「找不到 tsc」）。脚本里已固化。
 - **打包产物删不掉**（`EBUSY` / `WinError 32` / 回收站失败）：本机有 safe-delete 钩子把删除路由到回收站且 fail-closed，加上 Windows 安全软件对新文件的短暂句柄，会让单次 `rmtree` 失败。带退避重试可解；必要时 `CODEBUDDY_SAFE_DELETE_ENABLED=0` 关掉钩子。文件本身没被锁（`r+` 能打开）——别去杀进程。
-- **release 目录残留会打断重跑**：第二次打包时 app-builder 清空 `win-unpacked` 会撞上残留锁，只抛一段 Go 栈 + `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`，看不出该做什么。现在 `pack:*` 的第一步固定是 `node scripts/clean-pack.mjs <平台>`：它先删 `release/<平台>-unpacked`，删不动就把**具体是哪个文件被占**列出来并给出三条处置建议（关掉从 release 启动的 MoCode Work / 重启终端或机器 / 确认没有别的打包在跑），以非零码退出，不会走到 electron-builder 才莫名其妙地失败。用 `-c.directories.output` 换了输出目录时，要给这个脚本设同样的 `MOCODE_PACK_OUTPUT`，否则清的是老目录。
+- **release 目录残留会打断重跑**：第二次打包时 app-builder 清空 `win-unpacked` 会撞上残留锁，只抛一段 Go 栈 + `ERR_ELECTRON_BUILDER_CANNOT_EXECUTE`，看不出该做什么。现在 `pack:*` 的第一步固定是 `node scripts/clean-pack.mjs <平台>`：它先删 `release/<平台>-unpacked`，删不动就把**具体是哪个文件被占**列出来并给出三条处置建议（关掉从 release 启动的 MoCode / 重启终端或机器 / 确认没有别的打包在跑），以非零码退出，不会走到 electron-builder 才莫名其妙地失败。用 `-c.directories.output` 换了输出目录时，要给这个脚本设同样的 `MOCODE_PACK_OUTPUT`，否则清的是老目录。
   这类占用通常是**孤儿句柄**：进程已退出但引用计数没释放，删除、重命名都报 sharing violation，而 Restart Manager（`RmGetList`）查不到持有者 —— 别去找进程杀，重启后自然释放。
 - **`signAndEditExecutable: false`** 只在无法补齐 winCodeSign 缓存时作为临时退路；关掉后 exe 图标不会换（仍是默认 Electron 图标）。正常应保持开启。
 - **临时目录删不掉（EPERM）**：冒烟拉起宿主后立刻删 `<tmp>/mocode-pack-smoke-*` 会撞锁。`verify-pack.mjs` 已等子进程真正退出再删，删不掉只打 note 不算失败。

@@ -65,7 +65,29 @@ function syncMarkdownLabels(): void {
     collapse: t('md.collapse'),
   });
 }
+const EMPTY_WORDMARKS = [
+  'app.emptyWordmark',
+  'app.emptyWordmark.idea',
+  'app.emptyWordmark.build',
+  'app.emptyWordmark.polish',
+  'app.emptyWordmark.next',
+  'app.emptyWordmark.pair',
+] as const satisfies readonly LocaleKey[];
+const EMPTY_WORDMARK_STORAGE_KEY = 'mocode-last-empty-wordmark';
+const emptyWordmark = document.querySelector<HTMLElement>('.empty-wordmark')!;
+
+function pickEmptyWordmark(): void {
+  let previous = emptyWordmark.dataset.i18n;
+  try { previous = localStorage.getItem(EMPTY_WORDMARK_STORAGE_KEY) ?? previous; } catch { /* 当前页面仍可避开重复 */ }
+  const choices = EMPTY_WORDMARKS.filter((key) => key !== previous);
+  const key = choices[Math.floor(Math.random() * choices.length)]!;
+  emptyWordmark.dataset.i18n = key;
+  emptyWordmark.textContent = t(key);
+  try { localStorage.setItem(EMPTY_WORDMARK_STORAGE_KEY, key); } catch { /* 当前页面仍可使用 */ }
+}
+
 syncMarkdownLabels();
+pickEmptyWordmark();
 applyStaticI18n();
 
 /**
@@ -179,7 +201,7 @@ type CheckGroupView = { label: string; dir: string; packageManager: PackageManag
 
 declare global {
   interface Window {
-    mocodeWork: {
+    mocode: {
       /** 宿主平台（preload 透出的 process.platform），用于快捷键文案的修饰键写法。 */
       platform: string;
       getState: () => Promise<WorkState>;
@@ -312,6 +334,11 @@ declare global {
 const $ = <T extends HTMLElement>(selector: string): T => document.querySelector(selector) as T;
 const taskList = $('#task-list'); const conversation = $('#conversation');
 const emptyState = $('#empty-state'); const approvalPanel = $('#approval-panel'); const promptInput = $('#prompt') as HTMLTextAreaElement;
+
+function setEmptyStateVisible(visible: boolean): void {
+  if (visible && emptyState.classList.contains('hidden')) pickEmptyWordmark();
+  emptyState.classList.toggle('hidden', !visible);
+}
 const sendButton = $('#send-button') as HTMLButtonElement; const inspector = $('#inspector'); const inspectorContent = $('#inspector-content');
 const inspectorTitle = $('#inspector-title'); const inspectorTabs = $('#inspector-tabs');
 const composerArea = $('.composer-area');
@@ -985,7 +1012,7 @@ function addNotice(notice: StreamNotice): void {
   block.className = 'thread-notice';
   block.dataset.notice = JSON.stringify(notice);
   block.textContent = text;
-  emptyState.classList.add('hidden');
+  setEmptyStateVisible(false);
   conversation.appendChild(block);
   if (isAtBottom()) smartScrollToBottom(true);
 }
@@ -1140,7 +1167,7 @@ async function refreshSessionUsage(taskId: string): Promise<void> {
   const query = ++sessionUsageQuerySequence;
   latestSessionUsageQuery.set(taskId, query);
   try {
-    const result = await window.mocodeWork.sessionUsage({ taskId });
+    const result = await window.mocode.sessionUsage({ taskId });
     // 快速切任务时旧回执不能覆盖新任务的流。
     if (latestSessionUsageQuery.get(taskId) !== query) return;
     if (result.ok && result.usage) stream.sessionUsage = result.usage;
@@ -1243,7 +1270,7 @@ function humanizeError(raw: string): string | null {
   if (/Premature close|ECONNRESET|ECONNREFUSED|socket hang up|ETIMEDOUT|ENOTFOUND|fetch failed|network/i.test(text)) {
     return t('err.connectionLost');
   }
-  if (/Invalid MoCode Work host command|Invalid JSON command/.test(text)) {
+  if (/Invalid MoCode host command|Invalid JSON command/.test(text)) {
     return t('err.unrecognized');
   }
   if (/Session .* could not be restored/.test(text)) return t('err.sessionLost');
@@ -1366,7 +1393,7 @@ let spaceSessions: Map<string, ProjectSession[]> = new Map();
 let spaceSessionsKey = '';
 async function refreshSpaceSessions(): Promise<void> {
   try {
-    const result = await window.mocodeWork.spaceRecentSessions();
+    const result = await window.mocode.spaceRecentSessions();
     spaceSessions = new Map(result.map((item) => [item.projectId, item.sessions]));
   } catch (error) {
     console.error('[sidebar] recent sessions', error);
@@ -1405,7 +1432,7 @@ const moreSessions = new Map<string, ProjectSession[]>();
 async function loadMoreSessions(projectId: string): Promise<void> {
   if (moreSessions.has(projectId)) return;
   try {
-    moreSessions.set(projectId, await window.mocodeWork.projectSessions(projectId));
+    moreSessions.set(projectId, await window.mocode.projectSessions(projectId));
   } catch (error) {
     console.error('[sidebar] project sessions', error);
     moreSessions.set(projectId, []);
@@ -1840,14 +1867,14 @@ function renderTasks(): void {
       const pid = item.dataset.pid!;
       menu.remove(); document.removeEventListener('click', close); document.removeEventListener('keydown', close);
       if (action === 'open-folder') {
-        await window.mocodeWork.openFolder(pid);
+        await window.mocode.openFolder(pid);
       } else if (action === 'remove') {
         const doomed = (state?.tasks ?? []).filter((task) => task.projectId === pid).map((task) => task.id);
         const hasRunning = (state?.tasks ?? []).some((task) => task.projectId === pid && (task.status === 'running' || task.status === 'waiting'));
         if (hasRunning) { showToast('warn', t('toast.cannotRemoveSpace')); return; }
         // 删之前记下正在看的是哪个任务：只有它真被删掉了才允许清空会话区。
         const viewingBefore = state?.selectedTaskId;
-        const result = await window.mocodeWork.removeProject(pid);
+        const result = await window.mocode.removeProject(pid);
         if (!result) return;
         // 这些任务的记录没了 → 渲染层的流缓冲也一起作废。否则已删任务的事件还会
         // 继续 streamFor() 建缓冲，isRunning() 也会读到一个已经不存在的任务。
@@ -1870,7 +1897,7 @@ const wiredInlineSessionButtons = new WeakSet<HTMLButtonElement>();
 
 /** 接管一条终端会话：成功后就打开它建好的任务（历史列表与内联区共用）。 */
 async function adoptSessionFrom(projectId: string, sessionId: string): Promise<void> {
-  const result = await window.mocodeWork.adoptSession({ projectId, sessionId });
+  const result = await window.mocode.adoptSession({ projectId, sessionId });
   if (!result?.ok) { showToast('warn', result?.message ?? t('toast.adoptFailed')); return; }
   if (result.state) updateState(result.state);
   if (result.task) {
@@ -1906,7 +1933,7 @@ function clearWorkspace(): void {
   closeConvSearch();
   conversation.innerHTML = '';
   userTurnIndex = 0;
-  emptyState.classList.remove('hidden');
+  setEmptyStateVisible(true);
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
   setRunning(false);
   renderStatus(IDLE_STATUS);
@@ -2048,7 +2075,7 @@ const messageText = new WeakMap<HTMLElement, string>();
 const messageAttachments = new WeakMap<HTMLElement, Attachment[]>();
 
 function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] = []): HTMLElement {
-  emptyState.classList.add('hidden');
+  setEmptyStateVisible(false);
   const message = document.createElement('article'); message.className = `message ${kind}`;
   if (kind === 'user') {
     // 一条用户消息 = 新一轮的起点：必须先闭合上一轮的助手消息。
@@ -2079,12 +2106,12 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
     activeTextBlock = null;
   } else {
     const label = 'MoCode';
-    const avatarIcon = '<img class="app-avatar" src="../assets/icon.png" alt="MoCode">';
+    const avatarIcon = '<img class="app-avatar" src="../assets/agent-avatar.png" alt="">';
     // 头像与署名同一行，不再为头像保留贯穿整轮回答的左侧栏。
     // 操作按钮(复制 / 重新生成)是 .message 的第二个 grid 行:落在正文下沿、左对齐(见 style.css)。
     // 不能塞进 .message-content:那里最后一子元素必须是"正在写的文字段",
     // 否则 ensureTextBlock 的 lastElementChild 判断会把每个 chunk 都当成新段。
-    message.innerHTML = `<div class="message-content"><div class="message-label"><div class="message-avatar">${avatarIcon}</div><span>${label}</span></div><div class="message-body"></div></div><div class="message-actions"></div>`;
+    message.innerHTML = `<div class="message-content"><div class="message-label">${avatarIcon}<span>${label}</span></div><div class="message-body"></div></div><div class="message-actions"></div>`;
     const body = message.querySelector('.message-body') as HTMLElement;
     // 助手消息流式时只放纯文本,完成后再走 markdown 渲染,避免每 chunk 重排版。
     body.textContent = text;
@@ -2121,7 +2148,7 @@ const STANDALONE_TOOLS = new Set(['write_file', 'edit_file']);
  * 读，而且 setSettings 会顺带 restartAllAgents()，为一个显示开关重启所有后台 agent 不合理。
  * 默认关闭 = 保持既有行为。
  */
-const CLEAN_RUN_KEY = 'mocode-work-clean-run';
+const CLEAN_RUN_KEY = 'mocode-clean-run';
 let cleanRunMode = ((): boolean => {
   try { return localStorage.getItem(CLEAN_RUN_KEY) === '1'; } catch { return false; }
 })();
@@ -2489,7 +2516,7 @@ function addTool(payload: Record<string, unknown>, completed = false): void {
   // 工具完成可能直接展开长 diff；必须在内容增高前保存贴底状态，否则会把新增高度误判为用户上滑。
   // 批量回放期间不逐条读 scrollHeight（每次读都是强制布局），用批量入口那一次判定。
   const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : isAtBottom();
-  emptyState.classList.add('hidden');
+  setEmptyStateVisible(false);
   // 工具事件可能早于首个文字到达：先确保存在活跃的助手消息，工具行挂在其内容区内部。
   // 走 resumableTurn：本轮运行中被提前收口过的消息要续回去，不能另起一条气泡（见其注释）。
   const current = resumableTurn() ?? startAssistantTurn();
@@ -2677,7 +2704,7 @@ function appendText(text: string): void {
 function renderHistory(history: HistoryItem[]): void {
   hideExtensionsView();
   conversation.innerHTML = ''; activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-  if (!history.length) { emptyState.classList.remove('hidden'); return; }
+  if (!history.length) { setEmptyStateVisible(true); return; }
   // 一条 user 消息之后的所有 assistant / tool 片段归为同一轮,按原始顺序铺成 block 流。
   // 整段放进 batchRender：长会话几百条消息 + 上百个工具块，逐条各滚一次底、各重算一次集合行
   // 会触发上百次强制布局 —— 那是「点开会话要卡一下」的渲染侧主因。
@@ -2780,9 +2807,9 @@ async function openTask(taskId: string): Promise<void> {
   // 主进程读会话 / 恢复日志时可能抛异常（历史上就踩过 >125k 条日志展开传参的 RangeError）。
   // 那条 invoke 会变成 rejected Promise：不接住的话点击**完全没有反馈**，用户只会觉得「点不动、
   // 是不是卡了」，然后再点一次、再点一次。这里必须把它变成一句看得见的提示。
-  let workspace: Awaited<ReturnType<typeof window.mocodeWork.selectTask>> = null;
+  let workspace: Awaited<ReturnType<typeof window.mocode.selectTask>> = null;
   try {
-    workspace = await window.mocodeWork.selectTask(taskId);
+    workspace = await window.mocode.selectTask(taskId);
   } catch (cause) {
     if (sequence === openTaskSequence) {
       showToast('error', humanizeError(cause instanceof Error ? cause.message : String(cause)) ?? t('toast.openTaskFailed'), 6000);
@@ -2821,7 +2848,7 @@ async function deleteTask(taskId: string): Promise<void> {
     if (!ok) return;
   }
   const deletingSelectedTask = state?.selectedTaskId === taskId;
-  const next = await window.mocodeWork.deleteTask(taskId);
+  const next = await window.mocode.deleteTask(taskId);
   if (!next) return;
   dropTaskRuntime(taskId);
   updateState(next);
@@ -2890,7 +2917,7 @@ function showApproval(taskId: string, payload: Record<string, unknown>, intent?:
     `</div>` +
     `<div class="approval-actions">${buttons}<button data-cancel>${icon('close')}${t('approval.reject')}</button></div>`;
   const resolve = (value: Record<string, unknown>): void => {
-    window.mocodeWork.send({ type: 'approval', id: taskId, approvalId, ...value });
+    window.mocode.send({ type: 'approval', id: taskId, approvalId, ...value });
     approvalPanel.classList.add('hidden');
     approvalPanel.classList.remove('is-collapsed');
     approvalCollapsedFor = '';
@@ -3630,7 +3657,7 @@ async function branchFromMessage(message: HTMLElement, button: HTMLButtonElement
   if (userIndex < 0) { showToast('warn', t('toast.noUserMsg')); return; }
   button.disabled = true;
   try {
-    const result = await window.mocodeWork.forkTask({ id: viewing, userIndex });
+    const result = await window.mocode.forkTask({ id: viewing, userIndex });
     if (!result.ok || !result.task) { showToast('error', result.message ?? t('toast.branchFail')); return; }
     if (result.state) updateState(result.state);
     // 主进程已经把新任务选中并预热 host；这里只需把会话区换成它的历史。
@@ -3677,7 +3704,7 @@ async function rollbackToMessage(message: HTMLElement): Promise<void> {
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.cannotRollback')); return; }
   // 回滚会连这条用户消息一起抹掉 —— 先把原文捞出来,成功后回填输入框。
   const rolledBackText = (messageText.get(message) ?? '').trim();
-  const result = await window.mocodeWork.rollback({ id: viewing, userIndex });
+  const result = await window.mocode.rollback({ id: viewing, userIndex });
   if (!result.ok) { showToast('error', result.message ?? t('toast.rollbackFail')); return; }
   // 本周期的事件缓冲已经不可信 —— 落盘的会话才是新真相,作废后按它重放。
   streams.delete(viewing);
@@ -3763,7 +3790,7 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
   if (!task) { showToast('warn', t('toast.noUserMsg')); return false; }
   const attachments = messageAttachments.get(message) ?? [];
   // 先让主进程裁剪会话与恢复日志;失败时原现场一字不动。
-  const prepared = await window.mocodeWork.rollback({ id: viewing, userIndex });
+  const prepared = await window.mocode.rollback({ id: viewing, userIndex });
   if (!prepared.ok) { showToast('error', prepared.message ?? t('toast.rollbackFail')); return false; }
   // 期间用户切走了任务:截断已生效,但不要再往当前视图里画。
   if (viewingTaskId() !== viewing) return true;
@@ -3786,7 +3813,7 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
   stream.pendingApproval = null;
   approvalPanel.classList.add('hidden');
   // 截断会重启 host(main.ts 的 work:rollback),sessionId 不变,续同一个会话。
-  window.mocodeWork.send({ type: 'user_message', id: task.id });
+  window.mocode.send({ type: 'user_message', id: task.id });
   startRun(task, text, attachments);
   showToast('info', t('toast.edited'));
   return true;
@@ -3822,7 +3849,7 @@ async function regenerate(): Promise<void> {
   const userItems = previousStream?.items.filter((item) => item.kind === 'user') ?? [];
   const regenerationAttachments = userItems[regenerationUserIndex]?.kind === 'user' ? userItems[regenerationUserIndex].attachments ?? [] : [];
   // 先让主进程完成会话与恢复日志裁剪；失败时原 DOM/内存流一字不动，旧现场仍在。
-  const prepared = await window.mocodeWork.rollback({ id: task.id, userIndex: regenerationUserIndex });
+  const prepared = await window.mocode.rollback({ id: task.id, userIndex: regenerationUserIndex });
   if (!prepared.ok) { showToast('error', prepared.message ?? t('toast.rollbackFail')); return; }
   if (viewingTaskId() !== viewing) return;
   if (prepared.state) updateState(prepared.state);
@@ -3853,7 +3880,7 @@ async function regenerate(): Promise<void> {
   applyStatus(stream, true, busyStatus('starting', 'status.starting'));
   setRunning(true);
   armRunWatchdog(task.id);
-  window.mocodeWork.send({ type: 'user_message', id: task.id });
+  window.mocode.send({ type: 'user_message', id: task.id });
   sendTaskRun(task, userText, regenerationAttachments);
   showToast('info', t('toast.regenerated'));
 }
@@ -4055,8 +4082,8 @@ function setupDragDrop(): void {
     event.preventDefault();
     depth = 0;
     composer.classList.remove('composer-drag');
-    const paths = window.mocodeWork.droppedFilePaths(Array.from(event.dataTransfer.files));
-    addAttachmentResults(await window.mocodeWork.readAttachments(paths));
+    const paths = window.mocode.droppedFilePaths(Array.from(event.dataTransfer.files));
+    addAttachmentResults(await window.mocode.readAttachments(paths));
     promptInput.focus();
   });
 }
@@ -4235,7 +4262,7 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
 }
 
 function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
-  window.mocodeWork.send({
+  window.mocode.send({
     type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
     ...composerPreferencesFor(task.id),
   });
@@ -4257,7 +4284,7 @@ async function submit(): Promise<void> {
   try {
     if (!task) {
       const preferences = composerPreferences.get('');
-      const created = await window.mocodeWork.createTask('', undefined);
+      const created = await window.mocode.createTask('', undefined);
       task = created.task;
       if (preferences) {
         composerPreferences.set(task.id, preferences);
@@ -4267,7 +4294,7 @@ async function submit(): Promise<void> {
       renderComposerPreferences();
     }
     if (!task.title.trim() && !task.sessionId) {
-      const next = await window.mocodeWork.renameTask(task.id, prompt ? summarizePrompt(prompt) : batch[0]?.name ?? t('composer.fileFallback'));
+      const next = await window.mocode.renameTask(task.id, prompt ? summarizePrompt(prompt) : batch[0]?.name ?? t('composer.fileFallback'));
       if (next) updateState(next);
     }
     // 只消费本次提交的快照。异步建任务或命名时新写的文字继续留在相应草稿里。
@@ -4276,7 +4303,7 @@ async function submit(): Promise<void> {
       && submittedDraft.attachments.every((attachment, i) => attachment === batch[i])) {
       clearComposerFor(submittedDraftId);
     }
-    window.mocodeWork.send({ type: 'user_message', id: task.id });
+    window.mocode.send({ type: 'user_message', id: task.id });
     if (isRunning(task.id)) {
       const stream = streamFor(task.id);
       stream.items.push({ kind: 'user', text: prompt, attachments: batch });
@@ -4286,7 +4313,7 @@ async function submit(): Promise<void> {
         addMessage('user', prompt, batch);
         startAssistantTurn();
       }
-      window.mocodeWork.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
+      window.mocode.send({ type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch });
       return;
     }
     startRun(task, prompt, batch);
@@ -4679,7 +4706,7 @@ function handleHostLog(payload: Record<string, unknown>): void {
   console.debug('[Agent Host]', raw);
   // 关键启动 / 配置提示用 toast 提示用户(避免淹没在控制台)
   if (HOST_LOG_CODES.has(String(payload.code ?? ''))) {
-    showToast('warn', raw.replace(/^\[mocode-work\]\s*/, ''), 6000);
+    showToast('warn', raw.replace(/^\[MoCode\]\s*/, ''), 6000);
   }
 }
 
@@ -4776,7 +4803,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   // 别把上一个会话敲了一半的话带过来（切回去时它也还在）。
   syncComposerTo(taskId);
   // 系统提示行（.thread-notice）也算会话内容：只有压缩记录时不该显示空态。
-  emptyState.classList.toggle('hidden', conversation.querySelector('.message') != null || conversation.querySelector('.thread-notice') != null);
+  setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
   setRunning(isRunning(taskId));
   promptInput.focus();
 }
@@ -4816,7 +4843,7 @@ for (const [selector, tab] of [['#scm-tab-changes', 'source'], ['#scm-tab-histor
  * 必要性：每次 refreshInspector 都是整块 innerHTML 重建，没有这份状态的话，
  * 面板一刷新（切 tab、预览文件后返回、任务切换回来）用户刚展开的目录会全部塌回去。
  */
-const FILE_TREE_KEY = 'mocode-work-filetree';
+const FILE_TREE_KEY = 'mocode-filetree';
 function fileTreeOpenSet(root: string): Set<string> {
   try {
     const raw = localStorage.getItem(`${FILE_TREE_KEY}:${root}`);
@@ -4939,7 +4966,7 @@ async function refreshInspector(): Promise<void> {
     if (previewFilePath) { await previewFile(previewFilePath); return; }
     activeInspectorTab = 'files';
   }
-  inspectorTitle.textContent = t('inspector.files'); const overview = await window.mocodeWork.projectOverview();
+  inspectorTitle.textContent = t('inspector.files'); const overview = await window.mocode.projectOverview();
   if (overview.noWorkspace) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('inspector.noWorkspace')}</p>`; return; }
   const files = Array.isArray(overview.files) ? overview.files.map(String) : [];
   // IDE 风格目录树：目录可折叠、文件按名落位、单链目录压缩。
@@ -4975,13 +5002,13 @@ function openFilePreview(file: string): Promise<void> {
  * 定位到选中状态比「打开所在文件夹」少点一次（不用在几十个文件里再找一遍）。
  */
 async function revealFileInFolder(file: string, base?: string): Promise<void> {
-  const result = await window.mocodeWork.revealFile(file, base);
+  const result = await window.mocode.revealFile(file, base);
   if (!result.ok) showToast('warn', result.message ?? t('fileLink.reveal', { path: file }));
 }
 
 /** 「用默认程序打开」：exe / 日志 / 视频这类在面板里读没意义的东西，交给系统去处理。 */
 async function openWithDefaultApp(file: string, base: string): Promise<void> {
-  const result = await window.mocodeWork.openExternal(file, base);
+  const result = await window.mocode.openExternal(file, base);
   if (!result.ok) showToast('warn', result.message ?? t('fileLink.reveal', { path: file }));
 }
 
@@ -4992,12 +5019,12 @@ async function openWithDefaultApp(file: string, base: string): Promise<void> {
  * 「在集成终端中打开」语义一致。只有 cmd.exe 需要 `cd /d`：跨盘符直接 `cd` 是不生效的。
  */
 async function openInTerminal(file: string, base: string, kind: 'file' | 'directory'): Promise<void> {
-  const info = await window.mocodeWork.pathInfo({ path: file, base });
+  const info = await window.mocode.pathInfo({ path: file, base });
   const absolute = info.ok ? info.path ?? '' : '';
   if (!absolute) { showToast('warn', info.message ?? t('fileLink.reveal', { path: file })); return; }
   const separator = Math.max(absolute.lastIndexOf('/'), absolute.lastIndexOf('\\'));
   const dir = kind === 'directory' ? absolute : separator > 0 ? absolute.slice(0, separator) : absolute;
-  const command = `${window.mocodeWork.platform === 'win32' ? 'cd /d' : 'cd'} "${dir.replace(/"/g, '\\"')}"`;
+  const command = `${window.mocode.platform === 'win32' ? 'cd /d' : 'cd'} "${dir.replace(/"/g, '\\"')}"`;
   if (inspector.classList.contains('hidden') || activeInspectorTab !== 'terminal') openInspector('terminal');
   fillTerminalCommand(command, true);
 }
@@ -5010,7 +5037,7 @@ async function openInTerminal(file: string, base: string, kind: 'file' | 'direct
  * 优先用相对路径：绝对路径贴进对话既长，又把本机目录结构带进上下文。
  */
 async function addPathToPrompt(file: string, base: string): Promise<void> {
-  const info = await window.mocodeWork.pathInfo({ path: file, base });
+  const info = await window.mocode.pathInfo({ path: file, base });
   insertPathReference(info.ok && info.relative ? info.relative : file);
 }
 
@@ -5038,7 +5065,7 @@ function insertPathReference(token: string): void {
  * 与定位的区别：目录没有「被选中」的意义，直接开门更符合「我要看里面有什么」。
  */
 async function openFolderPath(folder: string, base?: string): Promise<void> {
-  const result = await window.mocodeWork.openPath(folder, base);
+  const result = await window.mocode.openPath(folder, base);
   if (!result.ok) showToast('warn', result.message ?? t('fileLink.openFolder', { path: folder }));
 }
 
@@ -5146,7 +5173,7 @@ function showPathMenu(target: ContextPathTarget, x: number, y: number): void {
     else if (action === 'copy') void copy(file).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
     else {
       // 复制相对路径：只有主进程知道「相对谁」以及用哪个分隔符（Windows 上渲染层拼不出反斜杠）。
-      void window.mocodeWork.pathInfo({ path: file, base: target.base }).then((info) => {
+      void window.mocode.pathInfo({ path: file, base: target.base }).then((info) => {
         const value = info.ok ? info.relative || info.path || file : file;
         return copy(value).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
       });
@@ -5168,7 +5195,7 @@ document.addEventListener('contextmenu', (event) => {
 });
 
 async function previewFile(file: string): Promise<void> {
-  const [content, diff] = await Promise.all([window.mocodeWork.readFile(file), window.mocodeWork.fileDiff(file)]); inspectorTitle.textContent = file;
+  const [content, diff] = await Promise.all([window.mocode.readFile(file), window.mocode.fileDiff(file)]); inspectorTitle.textContent = file;
   // 读不了 / 太大：显式弹窗说清原因，面板里留一条同样的说明。
   // 以前这里把 error 文案当成正文继续渲染 —— 用户看到「文件不可读取…」被当成 markdown 排出来，
   // 而真正的信息（这个文件有多大、上限是多少）从未出现过。
@@ -5249,7 +5276,7 @@ async function renderChangesPanel(): Promise<void> {
   const taskId = viewingTaskId();
   if (!taskId) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('changes.noTask')}</p>`; return; }
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
-  const result = await window.mocodeWork.taskChanges({ taskId });
+  const result = await window.mocode.taskChanges({ taskId });
   // 请求期间用户可能切了任务或换了视图：旧结果绝不能画到新上下文里。
   if (activeInspectorTab !== 'changes' || viewingTaskId() !== taskId) return;
   if (!result.ok) {
@@ -5282,7 +5309,7 @@ async function showChangeDiff(taskId: string, path: string): Promise<void> {
   if (!path) return;
   inspectorTitle.textContent = path;
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
-  const result = await window.mocodeWork.taskChangeDiff({ taskId, path });
+  const result = await window.mocode.taskChangeDiff({ taskId, path });
   if (activeInspectorTab !== 'changes' || viewingTaskId() !== taskId) return;
   const body = result.ok ? (result.content ?? '') : (result.message ?? t('changes.failed'));
   // 统一 diff 走并排渲染：左原始 / 右改动后 + 双行号，改动一眼可扫。解析不了（二进制、
@@ -5312,7 +5339,7 @@ async function renderChecksPanel(): Promise<void> {
   const taskId = viewingTaskId();
   if (!taskId) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('checks.noTask')}</p>`; return; }
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
-  const result = await window.mocodeWork.checks({ taskId });
+  const result = await window.mocode.checks({ taskId });
   if (activeInspectorTab !== 'checks' || viewingTaskId() !== taskId) return;
   if (!result.ok) {
     inspectorContent.innerHTML = `<p class="inspector-empty">${escapeHtml(result.message ?? t('checks.failed'))}</p>`;
@@ -5345,14 +5372,14 @@ function refreshSearch(query = ''): void {
   const projectResults = projects.map((project) => `<button data-search-project="${escapeHtml(project.id)}">${t('search.project', { name: escapeHtml(project.name) })}</button>`).join('');
   const taskResults = tasks.map((task) => `<button data-search-task="${escapeHtml(task.id)}">${t('sidebar.tasks')} · ${escapeHtml(taskTitle(task))}</button>`).join('');
   $('#search-results').innerHTML = projectResults || taskResults ? `${projectResults}${taskResults}` : `<p>${t('search.noMatch')}</p>`;
-  document.querySelectorAll<HTMLButtonElement>('[data-search-project]').forEach((button) => button.addEventListener('click', async () => { updateState(await window.mocodeWork.selectProject(button.dataset.searchProject!)); searchPanel.classList.add('hidden'); }));
+  document.querySelectorAll<HTMLButtonElement>('[data-search-project]').forEach((button) => button.addEventListener('click', async () => { updateState(await window.mocode.selectProject(button.dataset.searchProject!)); searchPanel.classList.add('hidden'); }));
   document.querySelectorAll<HTMLButtonElement>('[data-search-task]').forEach((button) => button.addEventListener('click', () => { searchPanel.classList.add('hidden'); void openTask(button.dataset.searchTask!); }));
 }
 
 $('#add-project').addEventListener('click', async () => {
   const before = state?.selectedProjectId;
   let next: WorkState | null = null;
-  try { next = await window.mocodeWork.pickProject(); }
+  try { next = await window.mocode.pickProject(); }
   catch { showToast('error', t('toast.openProjectFailed')); return; }
   if (!next) return;
   updateState(next); clearWorkspace();
@@ -5413,7 +5440,7 @@ initPanels({
   // 会话恢复 / 回滚之后历史变了：按磁盘重新回放这个任务，界面不能停在旧对话上。
   reloadTask: (taskId) => void openTask(taskId),
   openAnchorPath: openFilePath,
-  send: (command) => window.mocodeWork.panel(command),
+  send: (command) => window.mocode.panel(command),
 });
 // 记忆仍必须有任务：它的命令打到「当前选中任务」的 host 上，没有任务就是空列表，
 // 提示一句比空白页好懂。（用量已挪进设置：跨项目口径读全局账本 ~/.mocode/usage-daily.jsonl，
@@ -5441,7 +5468,7 @@ async function startNewTask(projectId?: string): Promise<void> {
     promptInput.focus();
     return;
   }
-  const created = await window.mocodeWork.createTask('', projectId);
+  const created = await window.mocode.createTask('', projectId);
   // 选中态一变，上一个任务的输入内容就被存进它自己的草稿、框里换成新任务的那一份。
   updateState(created.state);
   clearWorkspace();
@@ -5475,7 +5502,7 @@ async function submitRenameModal(): Promise<void> {
   const name = nameInput.value.trim();
   if (!name) { nameInput.classList.remove('shake'); void nameInput.offsetWidth; nameInput.classList.add('shake'); nameInput.focus(); return; }
   if (renameTaskId) {
-    const next = await window.mocodeWork.renameTask(renameTaskId, name.slice(0, 160));
+    const next = await window.mocode.renameTask(renameTaskId, name.slice(0, 160));
     if (next) updateState(next);
     showToast('success', t('taskModal.renamed', { name: name }));
   }
@@ -5494,7 +5521,7 @@ $('#task-name-input')?.addEventListener('keydown', (event) => {
   void submitRenameModal();
 });
 $('#add-attachment').addEventListener('click', async () => {
-  addAttachmentResults(await window.mocodeWork.pickAttachment());
+  addAttachmentResults(await window.mocode.pickAttachment());
 });
 
 function composerPreferencesFor(taskId = viewingTaskId()): ComposerPreferences {
@@ -5539,7 +5566,7 @@ function executeComposerCommand(command: ComposerCommand): void {
   if (command.name !== 'compact') {
     updateComposerPreferences({ mode: command.name });
     const taskId = viewingTaskId();
-    if (taskId && isRunning(taskId)) window.mocodeWork.send({ type: 'set_mode', id: taskId, mode: command.name });
+    if (taskId && isRunning(taskId)) window.mocode.send({ type: 'set_mode', id: taskId, mode: command.name });
     else showToast('info', t(command.name === 'plan' ? 'status.planOn' : 'status.planOff'), 3200);
     return;
   }
@@ -5548,7 +5575,7 @@ function executeComposerCommand(command: ComposerCommand): void {
   stream.manualCompacting = true;
   setRunning(false);
   applyStatus(stream, true, busyStatus('compacting', 'status.compacting'));
-  window.mocodeWork.send({ type: 'compact', id: task.id, sessionId: task.sessionId, focus: command.focus });
+  window.mocode.send({ type: 'compact', id: task.id, sessionId: task.sessionId, focus: command.focus });
 }
 
 /** 输入区弹层跟着卡片定位，空态上方空间不足时向下展开。 */
@@ -5695,11 +5722,11 @@ initBrowserPanel($('#browser-panel'), {
   icon,
   escapeHtml,
   currentProjectId: activeProjectId,
-  show: (payload) => window.mocodeWork.browserShow(payload),
-  hide: () => window.mocodeWork.browserHide(),
-  navigate: (url) => window.mocodeWork.browserNavigate(url),
-  command: (command) => window.mocodeWork.browserCommand(command),
-  onState: (callback) => window.mocodeWork.onBrowserState(callback),
+  show: (payload) => window.mocode.browserShow(payload),
+  hide: () => window.mocode.browserHide(),
+  navigate: (url) => window.mocode.browserNavigate(url),
+  command: (command) => window.mocode.browserCommand(command),
+  onState: (callback) => window.mocode.onBrowserState(callback),
 });
 // PTY 在主进程，这里只收发字符串；cwd 跟当前空间走，和 agent 的 run_command 同起点。
 initTerminalPanel($('#terminal-panel'), {
@@ -5707,21 +5734,21 @@ initTerminalPanel($('#terminal-panel'), {
   icon,
   escapeHtml,
   currentProjectId: activeProjectId,
-  open: (payload) => window.mocodeWork.terminalOpen(payload),
-  write: (data) => window.mocodeWork.terminalWrite({ ...(activeProjectId() ? { projectId: activeProjectId()! } : {}), data }),
-  resize: (cols, rows) => window.mocodeWork.terminalResize({ ...(activeProjectId() ? { projectId: activeProjectId()! } : {}), cols, rows }),
-  close: () => window.mocodeWork.terminalClose(activeProjectId() ? { projectId: activeProjectId()! } : {}),
-  clipboardRead: () => window.mocodeWork.clipboardRead(),
-  clipboardWrite: (text) => window.mocodeWork.clipboardWrite(text),
-  onData: (callback) => window.mocodeWork.onTerminalData(callback),
-  onExit: (callback) => window.mocodeWork.onTerminalExit(callback),
+  open: (payload) => window.mocode.terminalOpen(payload),
+  write: (data) => window.mocode.terminalWrite({ ...(activeProjectId() ? { projectId: activeProjectId()! } : {}), data }),
+  resize: (cols, rows) => window.mocode.terminalResize({ ...(activeProjectId() ? { projectId: activeProjectId()! } : {}), cols, rows }),
+  close: () => window.mocode.terminalClose(activeProjectId() ? { projectId: activeProjectId()! } : {}),
+  clipboardRead: () => window.mocode.clipboardRead(),
+  clipboardWrite: (text) => window.mocode.clipboardWrite(text),
+  onData: (callback) => window.mocode.onTerminalData(callback),
+  onExit: (callback) => window.mocode.onTerminalExit(callback),
   insertPrompt: (text) => insertIntoPrompt(text),
   toast: (level, text) => showToast(level, text, 2200),
 });
 // 文档全屏阅读：正文渲染、大纲与滚动高亮都在 doc-view.ts 里，这里只给它四条外部能力。
 initDocView($('#doc-view'), {
   t: (key, vars) => t(key as LocaleKey, vars),
-  readFile: (file) => window.mocodeWork.readFile(file),
+  readFile: (file) => window.mocode.readFile(file),
   // 文档里写的其它路径仍走统一分流：产物进文件夹、文本进右侧预览 —— 与检查器里一致。
   // 必须先收起阅读视图：它是覆盖整窗的浮层，右侧预览会开在它后面，用户会以为「点了没反应」。
   openFilePath: (file, kind) => { closeDocView(); openFilePath(file, kind); },
@@ -5740,12 +5767,12 @@ initSourceControl({
       ? state?.projects.find((project) => project.id === task.projectId)?.id
       : selectedProject()?.id;
   },
-  repos: (target) => window.mocodeWork.gitRepos(target),
-  diff: (target, path, staged) => window.mocodeWork.gitDiff(target, path, staged),
-  stage: (target, paths) => window.mocodeWork.gitStage(target, paths),
-  unstage: (target, paths) => window.mocodeWork.gitUnstage(target, paths),
-  discard: (target, paths) => window.mocodeWork.gitDiscard(target, paths),
-  commit: (target, message) => window.mocodeWork.gitCommit(target, message),
+  repos: (target) => window.mocode.gitRepos(target),
+  diff: (target, path, staged) => window.mocode.gitDiff(target, path, staged),
+  stage: (target, paths) => window.mocode.gitStage(target, paths),
+  unstage: (target, paths) => window.mocode.gitUnstage(target, paths),
+  discard: (target, paths) => window.mocode.gitDiscard(target, paths),
+  commit: (target, message) => window.mocode.gitCommit(target, message),
   generate: (command, options) => requestPanelCommand(command, options),
 });
 // 历史视图：与源代码管理共用仓库解析，但不轮询（历史不会自己变）。
@@ -5761,10 +5788,10 @@ initHistory({
       ? state?.projects.find((project) => project.id === task.projectId)?.id
       : selectedProject()?.id;
   },
-  repos: (target) => window.mocodeWork.gitRepos(target),
-  log: (target, options) => window.mocodeWork.gitLog(target, options),
-  commitFiles: (target, sha) => window.mocodeWork.gitCommitFiles(target, sha),
-  commitFile: (target, sha, path) => window.mocodeWork.gitCommitFile(target, sha, path),
+  repos: (target) => window.mocode.gitRepos(target),
+  log: (target, options) => window.mocode.gitLog(target, options),
+  commitFiles: (target, sha) => window.mocode.gitCommitFiles(target, sha),
+  commitFile: (target, sha, path) => window.mocode.gitCommitFile(target, sha, path),
 });
 $('#close-inspector').addEventListener('click', () => { inspector.classList.add('hidden'); closeSourceControl(); closeHistory(); hideBrowserPanel(); hideTerminalPanel(); });
 $('#search-button').addEventListener('click', () => { searchPanel.classList.remove('hidden'); searchInput.value = ''; refreshSearch(); searchInput.focus(); });
@@ -5808,14 +5835,14 @@ function syncTitleBarOverlay(): void {
   if (!bar) return;
   const brandText = bar.querySelector('.titlebar-brand-text');
   const symbol = toSrgbHex((brandText ? getComputedStyle(brandText).color : '') || getComputedStyle(bar).color);
-  if (symbol) window.mocodeWork.setTitleBarOverlay({ symbol });
+  if (symbol) window.mocode.setTitleBarOverlay({ symbol });
 }
 
 function applyTheme(saved: 'light' | 'dark' | 'system'): void {
   const effective = saved === 'system' ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : saved;
   document.documentElement.dataset.theme = effective;
-  try { localStorage.setItem('mocode-work-theme', saved); } catch { /* 无 localStorage 则仅本次生效 */ }
-  window.mocodeWork.setTheme(saved);
+  try { localStorage.setItem('mocode-theme', saved); } catch { /* 无 localStorage 则仅本次生效 */ }
+  window.mocode.setTheme(saved);
   syncTitleBarOverlay();
   // xterm 只在创建时吃 theme；换主题必须显式重设，否则终端永远停在旧配色。
   refreshTerminalTheme();
@@ -5843,7 +5870,7 @@ const ACCENTS: Array<{ id: AccentId; labelKey: LocaleKey; hue: number; chroma: n
   { id: 'violet', labelKey: 'appearance.accentViolet', hue: 322, chroma: 0.125 },
   { id: 'graphite', labelKey: 'appearance.accentGraphite', hue: 265, chroma: 0.008 },
 ];
-const ACCENT_KEY = 'mocode-work-accent';
+const ACCENT_KEY = 'mocode-accent';
 const DEFAULT_ACCENT: AccentId = 'moss';
 
 function currentAccent(): AccentId {
@@ -5877,8 +5904,8 @@ function refreshAccentChips(): void {
  * 最底层一张固定 layer，模糊/蒙版/缩放/表面不透明度全部走 CSS 变量，拖动滑块只改变量、
  * 不重排 DOM。开关与参数存 localStorage —— 与 theme / accent 同源，index.html 的首屏脚本
  * 能先把 dataset 落地；图片本身是异步要来的，所以图层带 420ms 淡入。 */
-const WALLPAPER_KEY = 'mocode-work-wallpaper';
-const WALLPAPER_TUNING_KEY = 'mocode-work-wallpaper-tuning';
+const WALLPAPER_KEY = 'mocode-wallpaper';
+const WALLPAPER_TUNING_KEY = 'mocode-wallpaper-tuning';
 type WallpaperTuning = { blur: number; dim: number; scale: number; alpha: number };
 /** 默认值即「看得出是图、又不抢正文」：14px 模糊 + 18% 蒙版 + 72% 表面不透明度。
  * 表面 72% 是实测的分界：再低正文对比开始吃亏，再高壁纸就只剩一层淡淡的色气。 */
@@ -5944,7 +5971,7 @@ function applyWallpaper(): void {
 
 /** 启动时向主进程要一次已落盘的壁纸；没有就保持纯色。 */
 async function initWallpaper(): Promise<void> {
-  try { wallpaperDataUrl = (await window.mocodeWork.loadWallpaper())?.dataUrl ?? null; }
+  try { wallpaperDataUrl = (await window.mocode.loadWallpaper())?.dataUrl ?? null; }
   catch { wallpaperDataUrl = null; }
   applyWallpaper();
   // 图片可能是用户在设置页开着的时候才读完盘的：预览框要跟着刷新，否则显示“还没有图片”。
@@ -5952,7 +5979,7 @@ async function initWallpaper(): Promise<void> {
 }
 
 function currentSavedTheme(): 'light' | 'dark' | 'system' {
-  try { return (localStorage.getItem('mocode-work-theme') as 'light' | 'dark' | 'system') || 'system'; }
+  try { return (localStorage.getItem('mocode-theme') as 'light' | 'dark' | 'system') || 'system'; }
   catch { return 'system'; }
 }
 function refreshThemeSegmented(): void {
@@ -6149,7 +6176,7 @@ async function renderSettingsModelSection(): Promise<void> {
     return;
   }
   let config: ModelConfig | null = null;
-  try { config = await window.mocodeWork.getConfig(); } catch { /* 忽略 */ }
+  try { config = await window.mocode.getConfig(); } catch { /* 忽略 */ }
   const active = modelList.find((m) => m.isActive) ?? null;
   const provider = config?.provider ?? active?.provider ?? '';
   const contextWindow = config?.contextWindow ?? (active?.contextWindow || null);
@@ -6199,12 +6226,12 @@ async function renderSettingsModelSection(): Promise<void> {
     button.addEventListener('click', async () => {
       const name = button.dataset.model;
       if (!name || button.classList.contains('active')) return;
-      const result = await window.mocodeWork.switchModel(name);
+      const result = await window.mocode.switchModel(name);
       if (!result.ok) { showToast('error', result.message); return; }
       showToast('success', result.message);
       await refreshModelList();
       // 底部输入框上的模型按钮同步刷新
-      try { setModeButton(await window.mocodeWork.getConfig()); } catch { /* 忽略 */ }
+      try { setModeButton(await window.mocode.getConfig()); } catch { /* 忽略 */ }
       await renderSettingsModelSection();
     });
   });
@@ -6273,7 +6300,7 @@ async function loadCatalogEntries(refresh: boolean): Promise<void> {
   refreshButton.classList.add('spinning');
   catalogStatusText(t('catalog.loading'));
   try {
-    const result = await window.mocodeWork.catalogLoad({ refresh });
+    const result = await window.mocode.catalogLoad({ refresh });
     if (!result.ok || !result.entries) {
       catalogStatusText(result.message ?? t('catalog.loadFailed'));
       return;
@@ -6345,7 +6372,7 @@ function renderCatalogList(): void {
 
 async function pickCatalogEntry(providerId: string, modelId: string): Promise<void> {
   if (!providerId || !modelId) return;
-  const result = await window.mocodeWork.catalogPrefill({ providerId, modelId });
+  const result = await window.mocode.catalogPrefill({ providerId, modelId });
   if (!result.ok || !result.prefill) {
     showToast('error', result.message ?? t('catalog.loadFailed'));
     return;
@@ -6407,7 +6434,7 @@ function skillRow(item: SkillItem): string {
 /** 「Skill 市场」整页视图（渲染进 #extensions-view-body，不再是设置弹窗分类）。 */
 async function renderSkillsView(container: HTMLElement): Promise<void> {
   const projectRoot = selectedProject()?.root;
-  try { skillListItems = await window.mocodeWork.skillsList(projectRoot); }
+  try { skillListItems = await window.mocode.skillsList(projectRoot); }
   catch { skillListItems = []; }
   const groups: Array<{ origin: SkillOrigin; items: SkillItem[] }> = (['user', 'claude', 'project'] as const)
     .map((origin) => ({ origin, items: skillListItems.filter((s) => s.origin === origin) }))
@@ -6451,18 +6478,18 @@ async function renderSkillsView(container: HTMLElement): Promise<void> {
     if (settled.ok) showToast('success', settled.message ?? t('extensions.importDone'));
     await renderSkillsView(container);
   };
-  container.querySelector<HTMLButtonElement>('#skill-import-folder')?.addEventListener('click', () => void applyImport(window.mocodeWork.skillImportFolder()));
-  container.querySelector<HTMLButtonElement>('#skill-import-zip')?.addEventListener('click', () => void applyImport(window.mocodeWork.skillImportZip()));
+  container.querySelector<HTMLButtonElement>('#skill-import-folder')?.addEventListener('click', () => void applyImport(window.mocode.skillImportFolder()));
+  container.querySelector<HTMLButtonElement>('#skill-import-zip')?.addEventListener('click', () => void applyImport(window.mocode.skillImportZip()));
   container.querySelector<HTMLButtonElement>('#skill-browse-market')?.addEventListener('click', () => openSkillMarketModal());
   container.querySelector<HTMLButtonElement>('#skill-git-import')?.addEventListener('click', () => {
     const input = container.querySelector<HTMLInputElement>('#skill-git-url');
     const url = input?.value.trim() ?? '';
     if (!url) { showToast('warn', t('extensions.gitUrlRequired')); return; }
     showToast('info', t('extensions.gitImporting'));
-    void applyImport(window.mocodeWork.skillImportGit(url));
+    void applyImport(window.mocode.skillImportGit(url));
   });
   container.querySelectorAll<HTMLButtonElement>('[data-skill-open]').forEach((button) => {
-    button.addEventListener('click', () => void window.mocodeWork.skillOpen(button.dataset.skillOpen!));
+    button.addEventListener('click', () => void window.mocode.skillOpen(button.dataset.skillOpen!));
   });
   container.querySelectorAll<HTMLButtonElement>('[data-skill-delete]').forEach((button) => {
     button.addEventListener('click', async () => {
@@ -6473,7 +6500,7 @@ async function renderSkillsView(container: HTMLElement): Promise<void> {
         setTimeout(() => { button.dataset.armed = '0'; button.classList.remove('danger-armed'); }, 3200);
         return;
       }
-      const result = await window.mocodeWork.skillDelete(button.dataset.skillDelete!, projectRoot);
+      const result = await window.mocode.skillDelete(button.dataset.skillDelete!, projectRoot);
       if (!result.ok && result.message) showToast('error', result.message);
       else showToast('success', t('extensions.deleted', { name: button.dataset.skillName ?? '' }));
       await renderSkillsView(container);
@@ -6547,7 +6574,7 @@ async function loadSkillMarketList(refresh: boolean): Promise<void> {
   refreshButton.classList.add('spinning');
   skillMarketStatus(t('skillMarket.loading'));
   try {
-    const result = await window.mocodeWork.skillsMarketLoad(url, refresh);
+    const result = await window.mocode.skillsMarketLoad(url, refresh);
     if (!result.ok) { skillMarketStatus(result.message ?? t('skillMarket.loadFailed')); return; }
     skillMarketStatus('');
     skillMarketField<HTMLElement>('skill-market-meta').textContent = t('skillMarket.count', { n: result.skills.length });
@@ -6578,7 +6605,7 @@ function renderSkillMarketList(url: string, skills: MarketSkills['skills']): voi
     button.addEventListener('click', async () => {
       button.disabled = true;
       try {
-        const result = await window.mocodeWork.skillInstallMarket(button.dataset.url!, button.dataset.reldir!);
+        const result = await window.mocode.skillInstallMarket(button.dataset.url!, button.dataset.reldir!);
         if (!result.ok && result.message) { showToast('error', result.message); return; }
         showToast('success', t('extensions.installedOne', { name: button.dataset.name ?? '' }));
         button.textContent = t('skillMarket.installed');
@@ -6621,9 +6648,9 @@ function mcpRow(server: McpServerView): string {
 
 /** 「MCP 接入」整页视图（渲染进 #extensions-view-body，不再是设置弹窗分类）。 */
 async function renderMcpView(container: HTMLElement): Promise<void> {
-  try { mcpListItems = await window.mocodeWork.mcpList(); }
+  try { mcpListItems = await window.mocode.mcpList(); }
   catch { mcpListItems = []; }
-  const configPath = await window.mocodeWork.mcpConfigPath();
+  const configPath = await window.mocode.mcpConfigPath();
   container.innerHTML = `
     <div class="settings-block">
       <div class="settings-block-head"><b>${t('mcp.listTitle')}</b><span>${t('mcp.listHint', { n: mcpListItems.length })}</span></div>
@@ -6653,7 +6680,7 @@ async function renderMcpView(container: HTMLElement): Promise<void> {
   container.querySelector<HTMLButtonElement>('#mcp-import')?.addEventListener('click', () => openMcpImportModal());
   container.querySelectorAll<HTMLButtonElement>('[data-mcp-toggle]').forEach((button) => {
     button.addEventListener('click', async () => {
-      const result = await window.mocodeWork.mcpToggle(button.dataset.mcpToggle!, button.dataset.disabled === '1');
+      const result = await window.mocode.mcpToggle(button.dataset.mcpToggle!, button.dataset.disabled === '1');
       showToast(result.ok ? 'success' : 'error', result.message);
       await renderMcpView(container);
     });
@@ -6670,7 +6697,7 @@ async function renderMcpView(container: HTMLElement): Promise<void> {
         setTimeout(() => { button.dataset.armed = '0'; button.classList.remove('danger-armed'); }, 3200);
         return;
       }
-      const result = await window.mocodeWork.mcpDelete(button.dataset.mcpDelete!);
+      const result = await window.mocode.mcpDelete(button.dataset.mcpDelete!);
       showToast(result.ok ? 'success' : 'error', result.message);
       await renderMcpView(container);
     });
@@ -6817,7 +6844,7 @@ async function submitMcpForm(): Promise<void> {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(name)) { showMcpFormError(t('mcpForm.errorName')); return; }
   const draft = collectMcpDraft();
   if (!draft) return;
-  const result = await window.mocodeWork.mcpSave({ name, originalName: mcpFormEditing, draft });
+  const result = await window.mocode.mcpSave({ name, originalName: mcpFormEditing, draft });
   if (!result.ok) { showMcpFormError(result.message); return; }
   showToast('success', result.message);
   closeMcpForm();
@@ -6834,7 +6861,7 @@ async function deleteEditingMcp(): Promise<void> {
     setTimeout(() => { button.dataset.armed = '0'; button.textContent = t('mcpForm.delete'); }, 3200);
     return;
   }
-  const result = await window.mocodeWork.mcpDelete(name);
+  const result = await window.mocode.mcpDelete(name);
   if (!result.ok) { showMcpFormError(result.message); return; }
   showToast('success', result.message);
   closeMcpForm();
@@ -6870,7 +6897,7 @@ function closeMcpImportModal(): void {
 async function submitMcpImport(): Promise<void> {
   const text = (mcpImportEl!.querySelector('#mcp-import-text') as HTMLTextAreaElement).value;
   const errorEl = mcpImportEl!.querySelector('#mcp-import-error') as HTMLElement;
-  const result = await window.mocodeWork.mcpImportJson(text);
+  const result = await window.mocode.mcpImportJson(text);
   if (!result.ok) {
     errorEl.textContent = result.message;
     errorEl.classList.remove('hidden');
@@ -7169,7 +7196,7 @@ function openModelForm(name?: string, prefill?: CatalogPrefill & { suggestedName
     return;
   }
   void (async () => {
-    const detail = await window.mocodeWork.getModel(name!);
+    const detail = await window.mocode.getModel(name!);
     if (generation !== modelFormGeneration || modelFormEditing !== name) return;
     if (!detail.ok || !detail.preset) {
       deleteButton.hidden = true;
@@ -7265,14 +7292,14 @@ async function submitModelForm(): Promise<void> {
   const generation = modelFormGeneration;
   saveButton.disabled = true;
   try {
-    const result = await window.mocodeWork.saveModel({ name, originalName, draft, activate });
+    const result = await window.mocode.saveModel({ name, originalName, draft, activate });
     // 用户已关掉或换成另一份表单时，保存照常完成，但不再替新表单报错或关窗。
     if (generation !== modelFormGeneration) return;
     if (!result.ok) { showFormError(result.message); return; }
     showToast('success', result.message);
     closeModelForm();
     await refreshModelList();
-    try { setModeButton(await window.mocodeWork.getConfig()); } catch { /* 忽略 */ }
+    try { setModeButton(await window.mocode.getConfig()); } catch { /* 忽略 */ }
     await renderSettingsModelSection();
   } catch (error) {
     if (generation === modelFormGeneration) showFormError(t('modelForm.saveFailed', { msg: (error as Error).message }));
@@ -7292,12 +7319,12 @@ async function deleteEditingModel(): Promise<void> {
     setTimeout(() => { button.dataset.armed = '0'; button.textContent = t('modelForm.delete'); }, 3200);
     return;
   }
-  const result = await window.mocodeWork.deleteModel(name);
+  const result = await window.mocode.deleteModel(name);
   if (!result.ok) { showFormError(result.message); return; }
   showToast('success', result.message);
   closeModelForm();
   await refreshModelList();
-  try { setModeButton(await window.mocodeWork.getConfig()); } catch { /* 忽略 */ }
+  try { setModeButton(await window.mocode.getConfig()); } catch { /* 忽略 */ }
   await renderSettingsModelSection();
 }
 
@@ -7343,7 +7370,7 @@ function renderSettingsBehaviorSection(): void {
       const key = button.dataset.setting;
       if (!key) return;
       const next = settingsState[key] !== true;
-      try { settingsState = await window.mocodeWork.setSettings({ [key]: next }); }
+      try { settingsState = await window.mocode.setSettings({ [key]: next }); }
       catch (error) { console.error('[settings]', error); showToast('error', t('toast.settingsSaveFailed')); return; }
       renderSettingsBehaviorSection();
       const item = SETTING_ITEMS.find((entry) => entry.key === key);
@@ -7357,7 +7384,7 @@ function renderSettingsBehaviorSection(): void {
     button.addEventListener('click', async () => {
       const effort = button.dataset.effort ?? '';
       if (!effort || settingsState.effort === effort) return;
-      try { settingsState = await window.mocodeWork.setSettings({ effort }); }
+      try { settingsState = await window.mocode.setSettings({ effort }); }
       catch (error) { console.error('[settings]', error); showToast('error', t('toast.settingsSaveFailed')); return; }
       renderSettingsBehaviorSection();
       const label = EFFORT_ITEMS.find((entry) => entry.value === effort);
@@ -7391,7 +7418,7 @@ const micButton = document.querySelector<HTMLButtonElement>('[data-voice-mic]');
  * 原因：`~/.mocode/config` 的每个键都会被 core 当环境变量读取，voice 是纯 work-app 的
  * UI 偏好；而且 setSettings 会顺带 restartAllAgents()，为一个本地开关重启所有 agent 不合理。
  */
-const VOICE_ENABLED_KEY = 'mocode-work-voice-enabled';
+const VOICE_ENABLED_KEY = 'mocode-voice-enabled';
 function readVoiceEnabled(): boolean {
   try { return localStorage.getItem(VOICE_ENABLED_KEY) === '1'; } catch { return false; }
 }
@@ -7477,7 +7504,7 @@ async function stopVoiceRecording(): Promise<void> {
   setVoiceButtonState('transcribing');
   voiceBusy = true;
   try {
-    const result = await window.mocodeWork.voiceTranscribe({ samples, sampleRate: recorder.ctx.sampleRate || 16000 });
+    const result = await window.mocode.voiceTranscribe({ samples, sampleRate: recorder.ctx.sampleRate || 16000 });
     if (!result.ok) showToast('error', result.message ?? t('voice.errTranscribe'));
     else if (!result.text) showToast('info', t('voice.empty'));
     else insertDictation(result.text);
@@ -7495,7 +7522,7 @@ async function startVoiceRecording(): Promise<void> {
   // 先确认模型就绪：没模型时连麦克风都别开，否则用户说完才看到报错。
   // 注意这里**不自动下载**——226MB 必须由用户在设置页里主动点「下载模型」。
   try {
-    const status = await window.mocodeWork.voiceStatus();
+    const status = await window.mocode.voiceStatus();
     if (!status.ready) {
       showToast('error', t('voice.needModel'));
       openSettings('voice');
@@ -7590,7 +7617,7 @@ function confirmVoiceDownload(): Promise<boolean> {
 async function renderSettingsVoiceSection(): Promise<void> {
   if (!settingsSection) return;
   let status: VoiceStatus = { ready: false, bytes: 0, dir: '', downloading: false };
-  try { status = await window.mocodeWork.voiceStatus(); }
+  try { status = await window.mocode.voiceStatus(); }
   catch (error) { console.error('[voice] status', error); }
   // 模型没下载就不允许开启：顺手把落盘的开关同步关掉，否则麦克风按钮会留在输入框边上，
   // 用户点开只得到一句「模型未就绪」。删除模型后重进设置页也走这条路径收敛。
@@ -7667,7 +7694,7 @@ async function renderSettingsVoiceSection(): Promise<void> {
         if (!(await confirmVoiceDownload())) return;
         button.disabled = true;
         try {
-          const result = await window.mocodeWork.voiceDownload();
+          const result = await window.mocode.voiceDownload();
           if (result.cancelled) { /* 取消不提示，静默重画 */ }
           else if (!result.ok) showToast('error', result.message ?? t('voice.errTranscribe'));
           else showToast('success', t('voice.downloaded'));
@@ -7679,14 +7706,14 @@ async function renderSettingsVoiceSection(): Promise<void> {
         return;
       }
       if (action === 'cancel') {
-        await window.mocodeWork.voiceCancelDownload();
+        await window.mocode.voiceCancelDownload();
         await renderSettingsVoiceSection();
         return;
       }
       if (action === 'remove') {
         const ok = window.confirm(t('voice.removeConfirm', { size: formatBytes(VOICE_MODEL_BYTES) }));
         if (!ok) return;
-        try { await window.mocodeWork.voiceRemoveModel(); showToast('success', t('voice.removed')); }
+        try { await window.mocode.voiceRemoveModel(); showToast('success', t('voice.removed')); }
         catch (error) { console.error('[voice] remove', error); }
         await renderSettingsVoiceSection();
       }
@@ -7804,13 +7831,13 @@ function renderSettingsAppearanceSection(): void {
   settingsSection.querySelector<HTMLButtonElement>('[data-desktop-pet]')?.addEventListener('click', async (event) => {
     const button = event.currentTarget as HTMLButtonElement;
     button.disabled = true;
-    try { settingsState = await window.mocodeWork.setSettings({ desktopPet: settingsState.desktopPet !== true }); renderSettingsAppearanceSection(); }
+    try { settingsState = await window.mocode.setSettings({ desktopPet: settingsState.desktopPet !== true }); renderSettingsAppearanceSection(); }
     catch (error) { button.disabled = false; showToast('error', String(error)); }
   });
   settingsSection.querySelectorAll<HTMLButtonElement>('[data-pet-character]').forEach(button => {
     button.addEventListener('click', async () => {
       button.disabled = true;
-      try { settingsState = await window.mocodeWork.setSettings({petCharacter: button.dataset.petCharacter!}); renderSettingsAppearanceSection(); }
+      try { settingsState = await window.mocode.setSettings({petCharacter: button.dataset.petCharacter!}); renderSettingsAppearanceSection(); }
       catch (error) { button.disabled = false; showToast('error', String(error)); }
     });
   });
@@ -7837,7 +7864,7 @@ function renderSettingsAppearanceSection(): void {
     const button = event.currentTarget as HTMLButtonElement;
     button.disabled = true;
     try {
-      const result = await window.mocodeWork.pickWallpaper();
+      const result = await window.mocode.pickWallpaper();
       if (result?.dataUrl) {
         wallpaperDataUrl = result.dataUrl;
         try { localStorage.setItem(WALLPAPER_KEY, '1'); } catch { /* 忽略 */ }
@@ -7848,7 +7875,7 @@ function renderSettingsAppearanceSection(): void {
     finally { renderSettingsAppearanceSection(); }
   });
   settingsSection.querySelector<HTMLButtonElement>('[data-wallpaper-clear]')?.addEventListener('click', async () => {
-    try { await window.mocodeWork.clearWallpaper(); } catch { /* 删不掉也把界面关掉，下次导入会覆盖同名文件 */ }
+    try { await window.mocode.clearWallpaper(); } catch { /* 删不掉也把界面关掉，下次导入会覆盖同名文件 */ }
     wallpaperDataUrl = null;
     setWallpaperEnabled(false);
     showToast('info', t('toast.wallpaperCleared'));
@@ -7976,7 +8003,7 @@ function openSettings(section?: SettingsSectionId): void {
   settingsButton?.setAttribute('aria-expanded', 'true');
   void (async () => {
     await refreshModelList();
-    try { settingsState = await window.mocodeWork.getSettings(); }
+    try { settingsState = await window.mocode.getSettings(); }
     catch (error) { console.error('[settings]', error); settingsState = {}; }
     // voice 不在主进程的 settings 快照里（它存在 localStorage），整份覆盖后必须补回来，
     // 否则每次重开设置页开关都会显示成关闭状态。
@@ -8008,9 +8035,9 @@ void initWallpaper();
 /* ── Sidebar collapse ─────────────────────────────────── */
 // 关键:不依赖 #sidebar-toggle 引用,也不依赖 button 元素 —— 改用 data-attr + 事件代理 + 每次现查 DOM,
 // 这样即便 setIcon() 后续又把 button 替换成 svg (或任何原因 DOM 变了) 也不会失效。
-const SIDEBAR_KEY = 'mocode-work-sidebar';
-const COLLAPSED_PROJECTS_KEY = 'mocode-work-collapsed-projects';
-const COLLAPSED_SECTIONS_KEY = 'mocode-work-collapsed-sections';
+const SIDEBAR_KEY = 'mocode-sidebar';
+const COLLAPSED_PROJECTS_KEY = 'mocode-collapsed-projects';
+const COLLAPSED_SECTIONS_KEY = 'mocode-collapsed-sections';
 const SIDEBAR_TOGGLE_SEL = '[data-sidebar-toggle]';
 const appBody = document.querySelector('.app-body') as HTMLElement;
 function setSidebarCollapsed(collapsed: boolean, persist = true): void {
@@ -8063,7 +8090,7 @@ try {
   if (raw) collapsedSections = new Set<string>(JSON.parse(raw) as string[]);
 } catch { /* 忽略 */ }
 /* ── Sidebar resize (拖拽调宽度) ───────────────────────── */
-const SIDEBAR_WIDTH_KEY = 'mocode-work-sidebar-width';
+const SIDEBAR_WIDTH_KEY = 'mocode-sidebar-width';
 const SIDEBAR_MIN = 200;
 const SIDEBAR_MAX = 480;
 const SIDEBAR_DEFAULT = 240;
@@ -8136,7 +8163,7 @@ if (sidebarResize) {
  * 窄屏（@media ≤ 60rem / 40rem）里 .inspector 有自己的固定宽度，媒体查询会赢，
  * 用户拖出来的值在窄屏不生效，这是刻意的：窄屏本来就该铺满。
  */
-const INSPECTOR_WIDTH_KEY = 'mocode-work-inspector-width';
+const INSPECTOR_WIDTH_KEY = 'mocode-inspector-width';
 const INSPECTOR_MIN = 260;
 const INSPECTOR_MAX = 720;
 const INSPECTOR_DEFAULT = 340;
@@ -8264,7 +8291,7 @@ function renderModelPickerIfOpen(): void {
 }
 
 async function refreshModelList(): Promise<void> {
-  try { modelList = await window.mocodeWork.listModels(); }
+  try { modelList = await window.mocode.listModels(); }
   catch (error) { modelList = []; console.error('[models]', error); }
   if (lastModelConfig) setModeButton(lastModelConfig);
 }
@@ -8356,12 +8383,12 @@ function renderModelPicker(): void {
       const wasActive = button.classList.contains('active');
       hideModelPicker();
       if (wasActive) return;
-      const result = await window.mocodeWork.switchModel(name);
+      const result = await window.mocode.switchModel(name);
       if (result.ok) {
         showToast('success', result.message);
         await refreshModelList();
         renderModelPicker();
-        const config = await window.mocodeWork.getConfig();
+        const config = await window.mocode.getConfig();
         setModeButton(config);
       } else {
         showToast('error', result.message);
@@ -8530,7 +8557,7 @@ async function openModelHover(name: string, anchor: HTMLElement): Promise<void> 
     // 下一次只改档位也会把旧的上下文/输出上限一并写回，覆盖刚保存的值。
     await modelHoverSaveQueue;
     if (generation !== modelHoverGeneration || modelHoverName !== name) return;
-    const detail = await window.mocodeWork.getModel(name);
+    const detail = await window.mocode.getModel(name);
     if (generation !== modelHoverGeneration || modelHoverName !== name) return;
     if (!detail.ok || !detail.preset) throw new Error(detail.message ?? t('modelForm.errorRead', { name }));
     modelHoverPreset = detail.preset;
@@ -8608,7 +8635,7 @@ async function saveModelHoverNow(request: ModelHoverSaveRequest): Promise<void> 
     syncModelHoverControls();
   }
   try {
-    const result = await window.mocodeWork.saveModel({ name, draft, activate: false });
+    const result = await window.mocode.saveModel({ name, draft, activate: false });
     if (!result.ok) throw new Error(result.message);
     if (visible && modelHoverName === name && modelHoverGeneration === request.generation) {
       modelHoverPreset = { ...modelHoverPreset!, ...draft };
@@ -8627,7 +8654,7 @@ async function saveModelHoverNow(request: ModelHoverSaveRequest): Promise<void> 
         badge.textContent = effort === 'auto' ? '' : effortLabel(effort);
         badge.classList.toggle('hidden', effort === 'auto');
       }
-      try { setModeButton(await window.mocodeWork.getConfig()); } catch { /* 配置查询失败不撤回已保存的预设 */ }
+      try { setModeButton(await window.mocode.getConfig()); } catch { /* 配置查询失败不撤回已保存的预设 */ }
     }
   } catch (error) {
     if (visible && modelHoverName === name && modelHoverGeneration === request.generation) {
@@ -8706,7 +8733,7 @@ document.addEventListener('click', (event) => {
 // init:刷新按钮显示当前模型 + 预热模型列表
 void (async () => {
   try {
-    const config = await window.mocodeWork.getConfig();
+    const config = await window.mocode.getConfig();
     // 语言来源优先级:localStorage(用户在本机切过) > ~/.mocode/config 的 MOCODE_LANGUAGE。
     // 必须在 setModeButton 之前跑 —— 否则首屏会先用旧语言渲染一遍再做一次重绘。
     initLangFromConfig(config.language);
@@ -8724,7 +8751,7 @@ searchPanel.addEventListener('click', (event) => { if (event.target === searchPa
 // 开启开关本身不会产生网络请求。
 setVoiceEnabled(readVoiceEnabled());
 applyVoiceButtonVisibility();
-window.mocodeWork.onVoiceProgress((progress) => {
+window.mocode.onVoiceProgress((progress) => {
   voiceProgress = progress;
   // 只在设置页停在「语音」分类时局部刷新进度，避免整页重绘抢走焦点。
   if (!settingsModal?.classList.contains('hidden') && settingsActiveSection === 'voice') {
@@ -8746,7 +8773,7 @@ sendButton.addEventListener('mousedown', (event) => {
 sendButton.addEventListener('click', () => {
   if (slashPicker.executeSelected()) return;
   const viewing = viewingTaskId();
-  if (isRunning(viewing) && !promptInput.value.trim() && !attachments.length) { window.mocodeWork.send({ type: 'cancel', id: viewing }); return; }
+  if (isRunning(viewing) && !promptInput.value.trim() && !attachments.length) { window.mocode.send({ type: 'cancel', id: viewing }); return; }
   promptInput.focus({ preventScroll: true });
   void submit();
 });
@@ -8802,7 +8829,7 @@ window.addEventListener('keydown', (event) => {
   if (cmd && event.key === '.') {
     event.preventDefault();
     const viewing = viewingTaskId();
-    if (isRunning(viewing)) { window.mocodeWork.send({ type: 'cancel', id: viewing }); showToast('info', t('toast.stoppedTask')); }
+    if (isRunning(viewing)) { window.mocode.send({ type: 'cancel', id: viewing }); showToast('info', t('toast.stoppedTask')); }
     return;
   }
   if (cmd && event.key.toLowerCase() === 'f') {
@@ -8823,12 +8850,12 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
-window.mocodeWork.onAgentEvent(handleAgentEvent);
-window.mocodeWork.onState((next) => updateState(next));
+window.mocode.onAgentEvent(handleAgentEvent);
+window.mocode.onState((next) => updateState(next));
 // 标题栏徽章 → 跳到「最久等待」的那个任务并把审批卡摆出来。
 // 主进程的系统通知被点击时也走同一条路径（见 handleAgentEvent 的 attention_open）。
 attentionBadge.addEventListener('click', () => { void jumpToPendingTask(); });
-void window.mocodeWork.getState().then((next) => {
+void window.mocode.getState().then((next) => {
   updateState(next);
   // 进程重启后不仅恢复侧栏选中态，也立即恢复该任务的可见输出与工具调用。
   if (next.selectedTaskId) void openTask(next.selectedTaskId);
@@ -8934,7 +8961,7 @@ function renderWorkspacePicker(): void {
   const applyProject = async (projectId: string, okMessage: string): Promise<void> => {
     const current = chipTask();
     if (!current) return;
-    const result = await window.mocodeWork.setTaskProject(current.id, projectId);
+    const result = await window.mocode.setTaskProject(current.id, projectId);
     if (!result.ok) { showToast('warn', result.message ?? t('toast.cannotChangeWorkspace')); return; }
     if (result.state) updateState(result.state);
     await openTask(current.id);
@@ -8948,7 +8975,7 @@ function renderWorkspacePicker(): void {
       if (!id || id === currentId) return;
       const project = state?.projects.find((p) => p.id === id);
       if (!chipTask()) {
-        updateState(await window.mocodeWork.selectProject(id));
+        updateState(await window.mocode.selectProject(id));
         showToast('success', t('toast.switchedProject', { name: project?.name ?? id }));
         return;
       }
@@ -8963,7 +8990,7 @@ function renderWorkspacePicker(): void {
   el.querySelector<HTMLButtonElement>('[data-workspace-open]')?.addEventListener('click', async () => {
     hideWorkspacePicker();
     try {
-      const next = await window.mocodeWork.pickProject();
+      const next = await window.mocode.pickProject();
       if (next) { updateState(next); showToast('success', t('toast.openedWorkspace')); }
     } catch (error) { showToast('error', (error as Error).message); }
   });
@@ -9007,4 +9034,4 @@ document.addEventListener('click', (event) => {
 // 只有用户手动切主题时才经 work:set-theme 同步过去。于是系统浅色 + 应用深色时，按钮的
 // hover 高亮按浅色算（近黑半透明），压在深色标题栏上完全看不见，切一次主题才对齐。
 syncTitleBarOverlay();
-window.mocodeWork.setTheme(currentSavedTheme());
+window.mocode.setTheme(currentSavedTheme());

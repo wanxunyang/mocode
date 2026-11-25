@@ -25,7 +25,7 @@ function git(root: string, args: string[]): string {
 }
 
 async function withRepo(run: (root: string) => Promise<void>): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-git-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-git-'));
   try {
     git(root, ['init', '-q']);
     // 测试仓库身份/签名/钩子全部隔离，不读取或改动用户仓库。
@@ -376,7 +376,7 @@ test('冲突态拒绝撤回，不抹掉冲突标记', async () => {
 });
 
 test('非仓库返回明确错误', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-not-git-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-not-git-'));
   try {
     const status = await gitStatus(root);
     assert.equal(status.ok, false);

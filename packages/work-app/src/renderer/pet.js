@@ -80,7 +80,7 @@ function showMessage(title, text, durationMs = 3500, withProgress = false, targe
   bubbleTaskId = targetId;
   message.textContent = title;
   detail.textContent = text;
-  bubble.title = targetId ? `查看任务：${text || task.title}` : '打开 MoCode Work';
+  bubble.title = targetId ? `查看任务：${text || task.title}` : '打开 MoCode';
   const total = task.plan?.total,
     done = task.plan?.done;
   const hasProgress = withProgress && Number.isFinite(total) && total > 0 && Number.isFinite(done);

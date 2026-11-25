@@ -95,7 +95,7 @@ const draftMemory = new Map<string, string>();
  * 需要中文时由用户在提交框上方显式切换，选择跨工作空间保留。
  */
 type GenerateLang = 'zh-CN' | 'en-US';
-const GENERATE_LANG_KEY = 'mocode-work-scm-generate-lang';
+const GENERATE_LANG_KEY = 'mocode-scm-generate-lang';
 let generateLang: GenerateLang = readGenerateLang();
 
 function readGenerateLang(): GenerateLang {
@@ -113,12 +113,12 @@ function draftFor(repoRoot: string): string {
   const key = draftKey(repoRoot);
   const cached = draftMemory.get(key);
   if (cached !== undefined) return cached;
-  try { return localStorage.getItem(`mocode-work-scm-draft:${key}`) ?? ''; } catch { return ''; }
+  try { return localStorage.getItem(`mocode-scm-draft:${key}`) ?? ''; } catch { return ''; }
 }
 function setDraft(repoRoot: string, value: string): void {
   const key = draftKey(repoRoot);
   draftMemory.set(key, value);
-  try { localStorage.setItem(`mocode-work-scm-draft:${key}`, value); } catch { /* 草稿仅作增强 */ }
+  try { localStorage.setItem(`mocode-scm-draft:${key}`, value); } catch { /* 草稿仅作增强 */ }
 }
 function suspendSourceControl(): void {
   if (refreshTimer !== null) clearInterval(refreshTimer);
@@ -177,7 +177,7 @@ function fileLabel(file: GitFileView): string {
 type ScmGroup = 'staged' | 'changes';
 /** 写操作：暂存类可逆，撤回类会还原文件内容（因此单独走确认）。 */
 type MutationAction = 'stage' | 'unstage' | 'stage-all' | 'unstage-all' | 'discard' | 'discard-all';
-const COLLAPSED_KEY = 'mocode-work-scm-collapsed';
+const COLLAPSED_KEY = 'mocode-scm-collapsed';
 
 /** 折叠偏好跨任务共用（只与仓库有关，与哪个任务在看无关），所以键里不带 taskId。 */
 let collapsedGroups = readCollapsedGroups();

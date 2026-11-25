@@ -26,7 +26,7 @@ export {
   type SupportedLang,
 } from './locales.js';
 
-const LANG_KEY = 'mocode-work-language';
+const LANG_KEY = 'mocode-language';
 
 function readStoredLang(): SupportedLang {
   try {
@@ -45,7 +45,7 @@ const subscribers = new Set<(lang: SupportedLang) => void>();
  */
 const isMac = ((): boolean => {
   try {
-    return (window as unknown as { mocodeWork?: { platform?: string } }).mocodeWork?.platform === 'darwin';
+    return (window as unknown as { mocode?: { platform?: string } }).mocode?.platform === 'darwin';
   } catch {
     return false;
   }
@@ -97,7 +97,7 @@ export function setLang(next: SupportedLang): void {
   } catch { /* 无 localStorage 则仅本次生效 */ }
   // 同步到 mocode 配置，使终端与其它界面保持一致；桥接缺失不阻断本地切换。
   try {
-    const bridge = (window as unknown as { mocodeWork?: { setLanguage?: (l: string) => void } }).mocodeWork;
+    const bridge = (window as unknown as { mocode?: { setLanguage?: (l: string) => void } }).mocode;
     bridge?.setLanguage?.(resolved);
   } catch { /* ignore */ }
   for (const cb of subscribers) cb(resolved);

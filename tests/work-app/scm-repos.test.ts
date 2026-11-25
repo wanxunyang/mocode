@@ -37,7 +37,7 @@ function commitAll(root: string, message: string): void {
 }
 
 async function withTemp(run: (root: string) => Promise<void>): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-scm-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-scm-'));
   try {
     await run(root);
   } finally {

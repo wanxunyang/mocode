@@ -88,7 +88,7 @@ if (blocked.length) {
     blocked.length > 5 ? `  …还有 ${blocked.length - 5} 个` : '',
     '',
     '处理办法（任选其一）：',
-    '  1. 关掉从 release/ 里启动的 MoCode Work（包括托盘里的残留进程）；',
+    '  1. 关掉从 release/ 里启动的 MoCode（包括托盘里的残留进程）；',
     '  2. 重启一次终端/机器 —— 孤儿句柄只能靠进程消失回收；',
     '  3. 确认没有其它打包任务在跑。',
     '',

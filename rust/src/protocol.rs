@@ -32,7 +32,7 @@ pub enum ApprovalAction {
 /// TUI → agent-host 的命令。内部标签 `type`,与 TS `HostCommand` 联合类型同形。
 ///
 /// 注意 TS 侧 `parseCommand` 要求 `id` 必须是字符串、`type` 必须是已知字面量,
-/// 否则整条命令被丢弃并回 `Invalid Mocode Work host command.`。故这里不要省略 id。
+/// 否则整条命令被丢弃并回 `Invalid MoCode host command.`。故这里不要省略 id。
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type")]
 pub enum HostCommand {

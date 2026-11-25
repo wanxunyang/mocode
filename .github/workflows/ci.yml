@@ -70,7 +70,7 @@ jobs:
 
       - name: Typecheck and build work-app
         if: matrix.stack == 'electron'
-        run: npm run typecheck --workspace mocode-work && npm run build --workspace mocode-work
+        run: npm run typecheck --workspace mocode-desktop && npm run build --workspace mocode-desktop
 
       - name: Typecheck and build pet-app
         if: matrix.stack == 'electron'

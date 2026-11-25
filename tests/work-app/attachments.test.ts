@@ -14,7 +14,7 @@ import {
 } from '../../packages/work-app/src/attachments.js';
 
 function withRoot(run: (root: string) => Promise<void>): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-attachments-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-attachments-'));
   return run(root).finally(() => fs.rmSync(root, { recursive: true, force: true }));
 }
 

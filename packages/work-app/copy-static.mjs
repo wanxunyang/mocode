@@ -59,8 +59,7 @@ try {
 } catch (error) {
   console.warn('[copy-static] 拷贝 MiSans 字体失败（未安装 misans 依赖？）：', error?.message ?? error);
 }
-// 应用图标(白底圆角正方形 + 像素兔)。源在 assets/,复制到 dist/assets/ 让 main.ts 通过 __dirname 找到。
-// 任务栏 / Dock 上那个图标实际是 electron.exe 的资源,需 electron-builder 打包时配 win.icon 才能换。
+// 将窗口和界面用的图标同步到 dist/assets/。安装包从 assets/ 读取各平台图标。
 if (existsSync(path.join(root, 'assets'))) {
   cpSync(path.join(root, 'assets'), path.join(root, 'dist', 'assets'), { recursive: true });
 }

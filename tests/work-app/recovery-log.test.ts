@@ -15,7 +15,7 @@ import { compactedHistorySummary, transcriptSource } from '../../packages/work-a
 
 /** 临时 root：同步 / 异步回调都支持（瘦身那几条要走 await）。 */
 async function withRoot(run: (root: string) => void | Promise<void>): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-recovery-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-recovery-'));
   try {
     await run(root);
   } finally {

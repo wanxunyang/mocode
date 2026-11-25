@@ -90,6 +90,9 @@ import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const appIconPath = path.join(__dirname, 'assets', 'icon.png');
+// 直接用 electron dist/main.js 启动时，Electron 不会从 package.json 读取产品名。
+app.name = 'MoCode';
 // 开发环境从 workspace/root node_modules 解析；安装版只读随包发布的独立资源目录。
 if (app.isPackaged) configureAttachmentModulePath(path.join(process.resourcesPath, 'mocode-ai'));
 /**
@@ -833,7 +836,7 @@ function defaultProjectRoot(): string {
 
 async function loadState(): Promise<StoredState> {
   try { const loaded = normalizeState(JSON.parse(readFileSync(statePath(), 'utf8'))); if (loaded) return loaded; } catch { /* First launch. */ }
-  const project = await projectFor(path.resolve(process.env.MOCODE_WORK_PROJECT ?? defaultProjectRoot()));
+  const project = await projectFor(path.resolve(process.env.MOCODE_DESKTOP_PROJECT ?? process.env.MOCODE_WORK_PROJECT ?? defaultProjectRoot()));
   return { version: 1, projects: [project], selectedProjectId: project.id, tasks: [] };
 }
 
@@ -1196,6 +1199,7 @@ function notifyNeedsAttention(task: TaskRecord, detail: string): void {
   const notification = new Notification({
     title: tMain('attention.notifyTitle'),
     body: tMain('attention.notifyBody', { steps: detail ? `${title} · ${detail}` : title }),
+    ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
   });
   // 点通知 = 把窗口拎到前台 + 让渲染层跳到这个任务并摆出审批卡。
   // 渲染层是唯一知道「审批面板怎么摆」的地方，所以这里只发一个跳转信号。
@@ -1360,14 +1364,14 @@ class LocalAgent {
       this.receive({
         type: 'event',
         event: 'host_log',
-        payload: { code: 'config_loaded', message: `[mocode-work] ${tMain('toast.configLoaded', { loaded: loaded.join(', ') })}` },
+        payload: { code: 'config_loaded', message: `[MoCode] ${tMain('toast.configLoaded', { loaded: loaded.join(', ') })}` },
       });
     }
     if (missing.length) {
       this.receive({
         type: 'event',
         event: 'host_log',
-        payload: { code: 'config_missing', message: `[mocode-work] ${tMain('toast.configMissing', { missing: missing.join(', ') })}` },
+        payload: { code: 'config_missing', message: `[MoCode] ${tMain('toast.configMissing', { missing: missing.join(', ') })}` },
       });
     }
 
@@ -1385,8 +1389,8 @@ class LocalAgent {
       payload: {
         code: spec.usesElectronNode ? 'host_electron_node' : 'host_system_node',
         message: spec.usesElectronNode
-          ? `[mocode-work] ${tMain('main.host.electronNode')}`
-          : `[mocode-work] ${tMain('main.host.systemNode', { command: spec.command })}`,
+          ? `[MoCode] ${tMain('main.host.electronNode')}`
+          : `[MoCode] ${tMain('main.host.systemNode', { command: spec.command })}`,
       },
     });
     const starting = this.client.start(spec, {
@@ -1758,13 +1762,10 @@ function installContextMenu(win: BrowserWindow): void {
 }
 
 function createWindow(): void {
-  // 应用图标(白底圆角正方形 + 像素兔)。dev 模式下用于窗口/Dock;Windows 任务栏 / 打包后的 .exe
-  // 图标是 electron-builder 资源,需要打包时配 win.icon 才能换,这里管不到。
-  const appIconPath = path.join(__dirname, 'assets', 'icon.png');
   // 窗口底色仍需跟随系统明暗：createWindow 到首帧渲染之间的空白期用的是它。
   const systemDark = nativeTheme.shouldUseDarkColors;
   windowRef = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 980, minHeight: 620, title: 'MoCode Work', backgroundColor: systemDark ? '#1b1c1f' : '#ffffff', autoHideMenuBar: true,
+    width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: systemDark ? '#1b1c1f' : '#ffffff', autoHideMenuBar: true,
     ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
     ...(process.platform === 'win32' ? {
       titleBarStyle: 'hidden' as const,
@@ -2033,7 +2034,7 @@ function resolveExistingPath(input: unknown, base?: unknown): string {
     if (existsSync(candidate)) return candidate;
   }
   // 直接拼接全部落空：agent 常按**子包目录**写路径（在 packages/work-app 里跑 electron-builder，
-  // 回复里就成了 `release/MoCode Work-1.1.0-setup.exe`），而工作区根是仓库根，拼出来必然不存在。
+  // 回复里就成了 `release/MoCode-1.1.0-setup.exe`），而工作区根是仓库根，拼出来必然不存在。
   // 这时按「路径后缀」在根下的浅层子目录里找一遍——用户点一下就能定位，不必自己去猜是哪个子包。
   return findByPathSuffix(roots, raw);
 }
@@ -2336,7 +2337,7 @@ function installIpc(): void {
   /**
    * 在文件管理器里**定位**一个文件（不是打开它）。
    *
-   * 存在的理由：agent 跑完构建会在回复里给出产物路径（`packages/work-app/release/MoCode Work-1.1.0-setup.exe`），
+   * 存在的理由：agent 跑完构建会在回复里给出产物路径（`packages/work-app/release/MoCode-1.1.0-setup.exe`），
    * 用户真正想做的是去那个目录把文件拿出来 —— 让他在预览面板里看一个 148MB 的二进制毫无意义，
    * 而手动从项目根逐级点进 release/ 又很繁琐。`showItemInFolder` 直接选中该文件。
    *
@@ -3229,7 +3230,7 @@ function rebuildAppMenu(): void {
       ],
     },
     { id: 'view', label: tMain('menu.view'), submenu: [{ role: 'reload', label: tMain('menu.reload') }, { role: 'toggleDevTools', label: tMain('menu.devTools') }] },
-    { id: 'help', label: tMain('menu.help'), submenu: [{ label: 'MoCode Work', enabled: false }] },
+    { id: 'help', label: tMain('menu.help'), submenu: [{ label: app.name, enabled: false }] },
   ]);
 }
 
@@ -3238,8 +3239,22 @@ function rebuildAppMenu(): void {
 // 与开始菜单快捷方式的 AUMID 一致；dev 下退到 electron.exe 自身路径。
 if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.mocode.work' : process.execPath);
 
+// 已有任务可能引用数据目录下的临时工作区。继续使用原目录，保留这些绝对路径。
+// Electron 启动时可能已经创建新目录，只有项目状态文件能表明新目录已被使用。
+if (!app.commandLine.hasSwitch('user-data-dir') && !existsSync(statePath())) {
+  const appData = app.getPath('appData');
+  const legacyDevData = path.join(appData, 'Electron');
+  const legacyUserData = !app.isPackaged && existsSync(path.join(legacyDevData, 'work-projects.json'))
+    ? legacyDevData
+    : path.join(appData, 'mocode-work');
+  if (existsSync(legacyUserData)) {
+    app.setPath('userData', legacyUserData);
+    app.setPath('sessionData', legacyUserData);
+  }
+}
+
 // 单实例锁：第二个实例直接退出并把焦点还给已有窗口。不加的话，残留实例还握着
-// %APPDATA%\mocode-work 的 GPU/disk 缓存锁，新实例启动时报一串
+// 用户数据目录里的 GPU/disk 缓存锁，新实例启动时报一串
 // 「Unable to move the cache: 拒绝访问 (0x5) / Gpu Cache Creation failed: -2」。
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -3254,6 +3269,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.whenReady().then(async () => {
+  if (!app.isPackaged && existsSync(appIconPath)) app.dock?.setIcon(appIconPath);
   // 首屏之前先把界面语言/主题从 ~/.mocode/config 回填到 process.env：
   // 原生菜单在 whenReady 里就构建了，而 loadMocodeConfig() 要到第一个任务启动才跑 ——
   // 不提前回填的话，config 里写着 en-US 的用户每次重启都会先看到一屏中文菜单。
@@ -3298,7 +3314,7 @@ app.whenReady().then(async () => {
   if (!browserCdpUrl) {
     pushRenderer('work:agent-event', {
       type: 'event', event: 'host_log',
-      payload: { code: 'browser_cdp_unavailable', message: `[mocode-work] ${tMain('toast.browserCdpMissing')}` },
+      payload: { code: 'browser_cdp_unavailable', message: `[MoCode] ${tMain('toast.browserCdpMissing')}` },
     });
   }
   // 启动即把终端访问过、且确实留有会话的工作空间并入侧栏「空间」——
@@ -3311,7 +3327,7 @@ app.whenReady().then(async () => {
   void compactRecoveryLogs(recoveryRoot()).then((n) => {
     if (n > 0) pushRenderer('work:agent-event', {
       type: 'event', event: 'host_log',
-      payload: { message: `[mocode-work] compacted ${n} recovery log(s)` },
+      payload: { message: `[MoCode] compacted ${n} recovery log(s)` },
     });
   }).catch(() => { /* 清理失败不影响任何功能 */ });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

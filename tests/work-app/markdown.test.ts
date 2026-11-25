@@ -57,7 +57,7 @@ test('逐字符前缀全量扫描：任何一帧都不得卡死', () => {
     '## 打包',
     '',
     '```',
-    'packages/work-app/release/MoCode Work-1.1.0-setup.exe   146MB',
+    'packages/work-app/release/MoCode-1.1.0-setup.exe   146MB',
     '```',
     '',
     '`verify-pack.mjs` 七项全过。',

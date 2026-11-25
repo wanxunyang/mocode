@@ -6,7 +6,12 @@
 
 export const zhCN = {
   // ── App / 品牌 ──
-  'app.emptyWordmark': '让 MoCode 为你工作',
+  'app.emptyWordmark': '今天想做点什么？',
+  'app.emptyWordmark.idea': '从一个想法开始',
+  'app.emptyWordmark.build': '说说你想实现什么',
+  'app.emptyWordmark.polish': '一起把代码写好',
+  'app.emptyWordmark.next': '先解决哪个问题？',
+  'app.emptyWordmark.pair': '和 MoCode 一起开工',
 
   // ── 侧栏导航 ──
   'nav.newTask': '新建任务',
@@ -44,7 +49,7 @@ export const zhCN = {
   'attention.barTitle': '需要你确认',
   'attention.barHint': 'agent 已暂停，处理后会继续',
   'attention.jump': '前往处理',
-  'attention.notifyTitle': 'MoCode Work：需要你确认',
+  'attention.notifyTitle': 'MoCode：需要你确认',
   'attention.notifyBody': '{steps}',
 
   // ── 无障碍标签（静态 HTML 兜底） ──
@@ -184,7 +189,7 @@ export const zhCN = {
   'about.modelPresets': '模型预设',
   'about.sessionDir': '会话目录',
   'about.sessionDirValue': '<工作区>/.mocode/sessions',
-  'about.title': 'MoCode Work',
+  'about.title': 'MoCode',
   'about.subtitle': '桌面客户端',
   'about.shortcuts': '快捷入口',
   'about.shortcutsTitle': '键盘快捷键',
@@ -1192,7 +1197,12 @@ export type LocaleKey = keyof typeof zhCN;
 
 export const enUS: Record<LocaleKey, string> = {
   // ── App / brand ──
-  'app.emptyWordmark': 'Let MoCode work for you',
+  'app.emptyWordmark': 'What are we building today?',
+  'app.emptyWordmark.idea': 'Start with an idea',
+  'app.emptyWordmark.build': 'Tell me what you want to build',
+  'app.emptyWordmark.polish': "Let's make the code better",
+  'app.emptyWordmark.next': 'What should we tackle first?',
+  'app.emptyWordmark.pair': "Let's get to work with MoCode",
 
   // ── Sidebar nav ──
   'nav.newTask': 'New Task',
@@ -1229,7 +1239,7 @@ export const enUS: Record<LocaleKey, string> = {
   'attention.barTitle': 'Needs your confirmation',
   'attention.barHint': 'The agent is paused and will continue once you respond',
   'attention.jump': 'Handle it',
-  'attention.notifyTitle': 'MoCode Work: needs you',
+  'attention.notifyTitle': 'MoCode: needs you',
   'attention.notifyBody': '{steps}',
 
   // ─ Accessibility labels (static HTML fallback) ──
@@ -1369,7 +1379,7 @@ export const enUS: Record<LocaleKey, string> = {
   'about.modelPresets': 'Model presets',
   'about.sessionDir': 'Session directory',
   'about.sessionDirValue': '<workspace>/.mocode/sessions',
-  'about.title': 'MoCode Work',
+  'about.title': 'MoCode',
   'about.subtitle': 'Desktop client',
   'about.shortcuts': 'Shortcuts',
   'about.shortcutsTitle': 'Keyboard shortcuts',
@@ -2009,7 +2019,7 @@ export const enUS: Record<LocaleKey, string> = {
   'main.host.noEntry': 'Cannot find the mocode agent host entry: {raw}',
   'main.host.electronNode': 'No system node found; running host with Electron’s built-in node — streaming may cut off mid-response. Installing Node.js ≥18 is recommended.',
   'main.host.systemNode': 'Running host with system node: {command}',
-  'main.host.continuousCrash': 'Agent Host crashed repeatedly; automatic restarts stopped. Confirm mocode works in the terminal, or create a new task and retry.',
+  'main.host.continuousCrash': 'Agent Host crashed repeatedly; automatic restarts stopped. Confirm that the MoCode CLI starts, or create a new task and retry.',
   'main.host.couldNotStart': 'The Agent Host couldn’t start; this round wasn’t sent. Please retry.',
   'main.host.crashed': 'Agent process exited unexpectedly (code {code}); the task was interrupted',
   'main.host.commFailed': 'Agent communication failed; the task was interrupted',

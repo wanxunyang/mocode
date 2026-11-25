@@ -1,37 +1,54 @@
-// 应用图标维护脚本 —— 透传版,避免误生成回旧的"白底圆角 + 像素兔"。
-//
-// 现在应用图标的来源是 assets/icon.png(由产品所有者维护/替换,例如设计师交付的 M-code logo)。
-// 本脚本只做两件事:
-//   1. 若提供了"更原始"的源图 assets/icon-source.png,则将其同步到 assets/icon.png
-//      (适用于设计师交付了一张更高分辨率 / 含透明通道的 PNG,需要标准化)。
-//   2. 否则什么都不写,只确认 icon.png 存在,并提示如何替换。
-//
-// 历史:此脚本早先是手写 PNG 编码器,会自动生成"白底圆角 + 草绿描边 + 像素兔"。
-//      M-code 品牌确定后,该硬编码方案不再适用,改成本透传脚本以保留重新生成的能力
-//      又避免误覆盖。
-import { cpSync, existsSync, statSync } from 'node:fs';
+// 从同一张 PNG 生成窗口和各平台打包图标。仅维护图标时调用，需要 Python 与 Pillow。
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const assetsDir = path.join(__dirname, '..', 'assets');
-const iconSrc = path.join(assetsDir, 'icon-source.png');
-const iconDst = path.join(assetsDir, 'icon.png');
+const assets = fileURLToPath(new URL('../assets/', import.meta.url));
+const optionalSource = path.join(assets, 'icon-source.png');
+const source = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : existsSync(optionalSource) ? optionalSource : path.join(assets, 'icon.png');
 
-if (existsSync(iconSrc)) {
-  cpSync(iconSrc, iconDst);
-  const sz = statSync(iconDst).size;
-  console.log(`[gen-app-icon] 已将 ${iconSrc} -> ${iconDst}(${sz} 字节)`);
-  process.exit(0);
+const generate = `
+from io import BytesIO
+from pathlib import Path
+import sys
+from PIL import Image
+
+source = Path(sys.argv[1])
+assets = Path(sys.argv[2])
+original = source.read_bytes()
+with Image.open(BytesIO(original)) as image:
+    if image.format != "PNG" or image.width != image.height or image.width < 1024:
+        raise SystemExit("Expected a square PNG of at least 1024 x 1024 pixels.")
+    master = image.convert("RGBA")
+
+sizes = (16, 24, 32, 48, 64, 96, 128, 256, 512)
+frames = {
+    size: master.resize((size, size), Image.Resampling.LANCZOS)
+    for size in sizes
 }
+linux_icons = assets / "icons"
+linux_icons.mkdir(exist_ok=True)
+for size, frame in frames.items():
+    frame.save(linux_icons / f"{size}x{size}.png")
 
-if (!existsSync(iconDst)) {
-  console.error(`[gen-app-icon] 缺少应用图标:请把 PNG 放到 ${iconDst} 或 ${iconSrc}`);
-  process.exit(1);
+master.save(
+    assets / "icon.ico",
+    sizes=[(size, size) for size in sizes if size <= 256],
+    append_images=[frame for size, frame in frames.items() if size <= 256],
+)
+mac_frames = [frames[size] for size in (32, 64, 128, 256, 512)]
+mac_frames.append(master.resize((1024, 1024), Image.Resampling.LANCZOS))
+master.save(assets / "icon.icns", append_images=mac_frames)
+(assets / "icon.png").write_bytes(original)
+`;
+
+const python = process.platform === 'win32' ? 'python' : 'python3';
+const result = spawnSync(python, ['-c', generate, source, assets], { stdio: 'inherit' });
+if (result.error) {
+  console.error(`[gen-app-icon] 无法启动 ${python}: ${result.error.message}`);
 }
-
-const sz = statSync(iconDst).size;
-console.log(
-  `[gen-app-icon] 应用图标已是最新: ${iconDst}(${sz} 字节)。\n` +
-    `  如需替换,直接覆盖该文件然后重新构建(dist 会自动同步)。`,
-);
+if (result.status !== 0) process.exit(result.status ?? 1);
+console.log(`[gen-app-icon] 已从 ${source} 生成窗口和安装包图标。`);

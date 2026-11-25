@@ -62,8 +62,8 @@ npm run eval:smoke
 ```powershell
 npm run build
 npm run check:electron-boundary
-npm run typecheck --workspace mocode-work
-npm run build --workspace mocode-work
+npm run typecheck --workspace mocode-desktop
+npm run build --workspace mocode-desktop
 npm run typecheck --workspace mocode-pet-app
 npm run build --workspace mocode-pet-app
 npm run smoke:runtime-host

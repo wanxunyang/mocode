@@ -48,7 +48,7 @@ type BrowserViewState = {
   error?: string;
 };
 
-contextBridge.exposeInMainWorld('mocodeWork', {
+contextBridge.exposeInMainWorld('mocode', {
   // 渲染层拿它决定快捷键文案里的修饰键写法(Windows/Linux → Ctrl,macOS → Command)。
   // 渲染进程没有 process,只能由 preload 透出。
   platform: process.platform,

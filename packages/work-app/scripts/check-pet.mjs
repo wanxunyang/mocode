@@ -158,7 +158,7 @@ try {
   await page.waitForTimeout(300);
   assert.equal(await page.evaluate(() => document.body.dataset.action), '');
   await page.evaluate(
-    () => (window.testTask = { id: 'run', status: 'running', title: '构建 MoCode Work', plan: { done: 2, total: 5 } }),
+    () => (window.testTask = { id: 'run', status: 'running', title: '构建 MoCode', plan: { done: 2, total: 5 } }),
   );
   await page.waitForFunction(() => document.body.dataset.status === 'running');
   await page.waitForTimeout(500);

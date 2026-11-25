@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FakeContainer, installGlobals } from './dom-stub.js';
 
-const STORAGE_KEY = 'mocode-work-scm-collapsed';
+const STORAGE_KEY = 'mocode-scm-collapsed';
 
 const repo = {
   root: 'F:/proj',

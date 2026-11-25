@@ -1757,7 +1757,7 @@ for await (const line of input) {
   try {
     const command = parseCommand(JSON.parse(line));
     if (!command) {
-      error('Invalid MoCode Work host command.');
+      error('Invalid MoCode host command.');
     } else {
       const pending = withCurrentSessionIdProvider(
         () => sessionId || undefined,

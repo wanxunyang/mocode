@@ -21,7 +21,7 @@ export type FileLinkKind = 'file' | 'artifact' | 'directory';
 /**
  * **产物类**扩展名：不看内容，点了就在文件管理器里定位。
  *
- * 为什么要单独一类：agent 跑完构建后会说「安装包：packages/work-app/release/MoCode Work-1.1.0-setup.exe」，
+ * 为什么要单独一类：agent 跑完构建后会说「安装包：packages/work-app/release/MoCode-1.1.0-setup.exe」，
  * 而用户真正想做的是去那个目录拿文件，不是在面板里读一个 148MB 的二进制。
  * 这类文件只在「带出产物」时出现，所以宁可把列表列全，也别让用户再自己逐层点目录。
  */
@@ -59,7 +59,7 @@ const FILE_EXTENSIONS = new Set([
 const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){1,32}\.[A-Za-z0-9]{1,8}/g;
 
 /**
- * 产物路径的候选形态：末段**允许含空格**（`MoCode Work-1.1.0-setup.exe`、`Setup 1.1.0.exe`）。
+ * 产物路径的候选形态：末段**允许含空格**（`Example App-1.1.0-setup.exe`、`Setup 1.1.0.exe`）。
  *
  * 普通路径不允许空格是有意的（「见 docs/a.md 或 b.txt」会把中间那句汉语吃进来），
  * 但安装包 / 产物名带版本号与空格是常态，所以放宽只发生在末段、且由扩展名白名单兜住

@@ -3,26 +3,34 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MoCode Work</title>
+    <title>MoCode</title>
     <link rel="stylesheet" href="tokens.css" />
     <link rel="stylesheet" href="style.css" />
     <script>
       // 首屏前同步应用主题，避免加载闪烁。优先级:localStorage > 系统偏好。
       (function () {
         try {
-          var saved = localStorage.getItem('mocode-work-theme');
+          // 启动时迁移旧版偏好，首屏和 renderer 都使用新键。
+          var legacyPrefix = 'mocode-work-';
+          for (var legacyKey of Object.keys(localStorage)) {
+            if (!legacyKey.startsWith(legacyPrefix)) continue;
+            var key = 'mocode-' + legacyKey.slice(legacyPrefix.length);
+            if (localStorage.getItem(key) === null) localStorage.setItem(key, localStorage.getItem(legacyKey));
+            localStorage.removeItem(legacyKey);
+          }
+          var saved = localStorage.getItem('mocode-theme');
           var systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
           var theme = saved || (systemDark ? 'dark' : 'light');
           var effectiveTheme = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
           document.documentElement.dataset.theme = effectiveTheme;
           // 主题色（accent）同样在首屏前落地：它是纯渲染层偏好，不需要走 IPC。
-          document.documentElement.dataset.accent = localStorage.getItem('mocode-work-accent') || 'moss';
+          document.documentElement.dataset.accent = localStorage.getItem('mocode-accent') || 'moss';
           // 同步语言属性，避免首屏语言标记闪烁。
-          document.documentElement.lang = localStorage.getItem('mocode-work-language') || 'zh-CN';
+          document.documentElement.lang = localStorage.getItem('mocode-language') || 'zh-CN';
           // 壁纸参数先落地：图片本身要等主进程异步给 dataURL（见 renderer.ts 的 initWallpaper），
           // 这里先把 blur/dim/scale/alpha 与开关写上，避免首帧从“无参数”跳到“用户参数”。
           var tuning = {};
-          try { tuning = JSON.parse(localStorage.getItem('mocode-work-wallpaper-tuning') || '{}') || {}; } catch { tuning = {}; }
+          try { tuning = JSON.parse(localStorage.getItem('mocode-wallpaper-tuning') || '{}') || {}; } catch { tuning = {}; }
           var root = document.documentElement;
           var clamp = function (value, min, max, fallback) {
             var n = Number(value);
@@ -63,7 +71,7 @@
         <button class="sidebar-floating-toggle" id="sidebar-toggle-floating" data-sidebar-toggle data-i18n-title="sidebar.expand" data-i18n-aria="sidebar.expand"><svg class="icon" data-icon="panel-left"></svg></button>
         <div class="workspace-actions" aria-label="视图操作" data-i18n-aria="a11y.viewActions"><button id="show-tools" data-i18n-title="tools.title" data-i18n-aria="tools.title" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-menu"><svg class="icon" data-icon="grid"></svg></button><div id="tools-menu" class="tools-menu hidden" role="menu"><button id="show-files" role="menuitem"><svg class="icon" data-icon="files"></svg><span data-i18n="tools.files">文件</span></button><button id="show-source-control" role="menuitem"><svg class="icon" data-icon="branch"></svg><span data-i18n="scm.title">源代码管理</span></button><button id="show-browser" role="menuitem"><svg class="icon" data-icon="globe"></svg><span data-i18n="tools.browser">浏览器</span></button><button id="show-terminal" role="menuitem"><svg class="icon" data-icon="terminal"></svg><span data-i18n="tools.terminal">终端</span></button><button id="show-changes" role="menuitem"><svg class="icon" data-icon="changes"></svg><span data-i18n="tools.changes">改动</span></button><button id="show-checks" role="menuitem"><svg class="icon" data-icon="checks"></svg><span data-i18n="tools.checks">检查</span></button></div></div>
           <section id="empty-state" class="empty-state">
-          <h1 class="empty-lockup"><img class="empty-mark" src="../assets/icon-mark.png" alt="" aria-hidden="true" /><span class="empty-wordmark" data-i18n="app.emptyWordmark">让 MoCode 为你工作</span></h1>
+          <h1 class="empty-lockup"><img class="empty-mark" src="../assets/icon-mark.png" alt="" aria-hidden="true" /><span class="empty-wordmark">今天想做点什么？</span></h1>
         </section>
         <!-- .thread 是会话区的排版槽位：flex:1 吃掉输入卡之外的剩余高度。
              #conversation 与 #conv-rail 都挂在这里 —— 前者的滚动盒由 flex 定高（不再靠

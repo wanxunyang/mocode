@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(appRoot, '..', '..');
+const { name, productName } = JSON.parse(readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 
 const args = process.argv.slice(2);
 const skipSmoke = args.includes('--skip-smoke');
@@ -24,13 +25,18 @@ const explicitDir = dirIndex >= 0 ? args[dirIndex + 1] : undefined;
 /** electron-builder 的解包目录名与可执行文件名都跟着平台走。 */
 function platformLayout() {
   if (process.platform === 'win32') {
-    return { unpacked: 'win-unpacked', exe: 'MoCode Work.exe' };
+    return { unpacked: 'win-unpacked', exe: `${productName}.exe`, resources: 'resources' };
   }
   if (process.platform === 'darwin') {
     // arch 后缀只在 arm64 的产物目录上出现，两个都试。
-    return { unpacked: ['mac-arm64', 'mac', 'mac-universal'], exe: 'MoCode Work.app/Contents/MacOS/MoCode Work' };
+    const contents = `${productName}.app/Contents`;
+    return {
+      unpacked: ['mac-arm64', 'mac', 'mac-universal'],
+      exe: `${contents}/MacOS/${productName}`,
+      resources: `${contents}/Resources`,
+    };
   }
-  return { unpacked: 'linux-unpacked', exe: 'mocode-work' };
+  return { unpacked: 'linux-unpacked', exe: name, resources: 'resources' };
 }
 
 const layout = platformLayout();
@@ -44,7 +50,7 @@ if (!unpackedDir) {
   throw new Error(`找不到解包目录，试过：${candidates.join(', ')}（先跑 npm run pack:dir）`);
 }
 
-const resources = path.join(unpackedDir, 'resources');
+const resources = path.join(unpackedDir, layout.resources);
 const failures = [];
 const ok = (message) => console.log(`  ok    ${message}`);
 const bad = (message) => {
@@ -237,10 +243,11 @@ function runHostSmoke(exe, hostEntry, cwd) {
 
 // ── 5. 安装包体积（顺便当产物是否更新的证据）──
 console.log('\n产物');
-const installers = readdirSync(path.join(appRoot, 'release')).filter((name) => /\.(exe|dmg|AppImage|deb)$/.test(name));
+const releaseDir = path.dirname(unpackedDir);
+const installers = readdirSync(releaseDir).filter((name) => /\.(exe|dmg|AppImage|deb)$/.test(name));
 if (installers.length) {
   for (const name of installers) {
-    const size = statSync(path.join(appRoot, 'release', name)).size;
+    const size = statSync(path.join(releaseDir, name)).size;
     ok(`${name}  ${(size / 1024 / 1024).toFixed(0)}MB`);
   }
 } else {

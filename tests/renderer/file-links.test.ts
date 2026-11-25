@@ -2,7 +2,7 @@
  * 正文路径链接化：哪些文本算路径、算成哪种链接（预览还是去文件夹拿）。
  *
  * 回归背景：agent 跑完构建后在回复里写
- * 「安装包：packages/work-app/release/MoCode Work-1.1.0-setup.exe（148MB）」，
+ * 「安装包：packages/work-app/release/Example App-1.1.0-setup.exe（148MB）」，
  * 用户点不动、只能自己从项目根逐级点进 release/ 把文件找出来。两个原因各自独立，
  * 都必须钉住：①`.exe` 这类产物扩展名不在白名单；②产物名中间有空格，
  * 而原有候选正则只允许 `[A-Za-z0-9_.-]` 组成的段。
@@ -22,13 +22,13 @@ import {
 const paths = (text: string): string[] => findFilePaths(text).map((hit) => hit.path);
 
 test('带空格与版本号的安装包能被整条识别（这是「点了取不到」的主因）', () => {
-  const text = '安装包：packages/work-app/release/MoCode Work-1.1.0-setup.exe （148MB）';
-  assert.deepEqual(paths(text), ['packages/work-app/release/MoCode Work-1.1.0-setup.exe']);
+  const text = '安装包：packages/work-app/release/Example App-1.1.0-setup.exe （148MB）';
+  assert.deepEqual(paths(text), ['packages/work-app/release/Example App-1.1.0-setup.exe']);
 });
 
 test('产物名里的空格不会把后面的普通路径一起吞进来', () => {
-  const text = '产物 release/MoCode Work.exe 与源码 src/index.ts 都变了';
-  assert.deepEqual(paths(text), ['release/MoCode Work.exe', 'src/index.ts']);
+  const text = '产物 release/Example App.exe 与源码 src/index.ts 都变了';
+  assert.deepEqual(paths(text), ['release/Example App.exe', 'src/index.ts']);
 });
 
 test('普通路径的空格放宽不外溢：两个路径之间隔着汉语时不会连成一条', () => {
@@ -37,7 +37,7 @@ test('普通路径的空格放宽不外溢：两个路径之间隔着汉语时�
 });
 
 test('产物扩展名归到 artifact（点击 → 文件管理器定位），文本/代码归到 file（点击 → 面板预览）', () => {
-  assert.equal(kindOfPath('release/MoCode Work-1.1.0-setup.exe'), 'artifact');
+  assert.equal(kindOfPath('release/Example App-1.1.0-setup.exe'), 'artifact');
   assert.equal(kindOfPath('dist/app.zip'), 'artifact');
   assert.equal(kindOfPath('out/v1.2.0.dmg'), 'artifact');
   assert.equal(kindOfPath('src/index.ts'), 'file');
@@ -56,10 +56,10 @@ test('目录以 `/` 收尾：归到 directory（点击直接打开该文件夹�
 });
 
 test('同一条路径上的产物与目录候选不会重复命中', () => {
-  const hits = findFilePaths('安装包 release/MoCode Work-1.1.0-setup.exe 与目录 release/win-unpacked/ 都在这里');
+  const hits = findFilePaths('安装包 release/Example App-1.1.0-setup.exe 与目录 release/win-unpacked/ 都在这里');
   assert.deepEqual(
     hits.map((hit) => `${hit.kind}:${hit.path}`),
-    ['artifact:release/MoCode Work-1.1.0-setup.exe', 'directory:release/win-unpacked/'],
+    ['artifact:release/Example App-1.1.0-setup.exe', 'directory:release/win-unpacked/'],
   );
 });
 

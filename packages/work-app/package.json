@@ -1,7 +1,8 @@
 {
-  "name": "mocode-work",
+  "name": "mocode-desktop",
+  "productName": "MoCode",
   "version": "1.1.0",
-  "description": "MoCode Work desktop client backed by the local MoCode Agent runtime.",
+  "description": "MoCode desktop client backed by the local MoCode Agent runtime.",
   "private": true,
   "type": "module",
   "main": "dist/main.js",
@@ -43,7 +44,6 @@
   },
   "build": {
     "appId": "com.mocode.work",
-    "productName": "MoCode Work",
     "copyright": "Copyright © MoCode",
     "directories": {
       "output": "release",
@@ -77,7 +77,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "MoCode Work",
+      "shortcutName": "MoCode",
       "artifactName": "${productName}-${version}-setup.${ext}"
     },
     "mac": {

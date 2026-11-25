@@ -26,7 +26,7 @@ function write(root: string, file: string, content: string): void {
 }
 
 async function withRepo(run: (root: string) => Promise<void>): Promise<void> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-work-history-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mocode-desktop-history-'));
   try {
     git(root, ['init', '-q', '-b', 'main']);
     git(root, ['config', 'user.name', 'MoCode Test']);

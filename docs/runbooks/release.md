@@ -1,6 +1,6 @@
 # 发版 Runbook
 
-适用于根包 `mocode-ai`。`@mocode/protocol`、`@mocode/runtime` 和 `mocode-work` 当前 private，不发布；`mocode-pet-app` 是独立版本和独立发布单元，不随根包自动升级。
+适用于根包 `mocode-ai`。`@mocode/protocol`、`@mocode/runtime` 和 `mocode-desktop` 当前 private，不发布；`mocode-pet-app` 是独立版本和独立发布单元，不随根包自动升级。
 
 ## 1. 前置与风险
 
