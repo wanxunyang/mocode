@@ -1125,8 +1125,7 @@ export async function openMemoryGraph(): Promise<void> {
     const response = await request({ type: 'memory', action: 'owner_graph_search', query }, { signal: lifetime.signal });
     if (lifetime.signal.aborted || version !== searchVersion) return;
     const error = errorOf(response);
-    const searchPayload = payloadOf(response);
-    const results = searchPayload.results;
+    const results = payloadOf(response).results;
     if (error || !Array.isArray(results)) {
       modal.side.innerHTML = errorBlock(error ?? api.t('panel.failed'));
       return;
@@ -1136,9 +1135,7 @@ export async function openMemoryGraph(): Promise<void> {
       if (!node) return [];
       return [`<li><button type="button" class="memory-graph-jump" data-graph-result="${api.escapeHtml(node.id)}">${api.escapeHtml(node.name)}</button><p>${api.escapeHtml(str(node.workspaceName) || api.t('memory.graphLegendGlobal'))}${result.fact ? ` · ${api.escapeHtml(str(result.fact))}` : ''}</p></li>`];
     });
-    const mode = searchPayload.searchMode === 'hybrid'
-      ? `<p class="memory-graph-meta">${api.escapeHtml(api.t('memory.graphSearchHybrid'))}</p>` : '';
-    modal.side.innerHTML = rows.length ? `${mode}<ul class="memory-graph-links">${rows.join('')}</ul>` : emptyBlock(api.t('memory.none'));
+    modal.side.innerHTML = rows.length ? `<ul class="memory-graph-links">${rows.join('')}</ul>` : emptyBlock(api.t('memory.none'));
     modal.side.querySelectorAll<HTMLButtonElement>('[data-graph-result]').forEach((button) =>
       button.onclick = () => void focus(button.dataset.graphResult ?? ''));
   };

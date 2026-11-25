@@ -88,9 +88,8 @@ import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, 
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
-import { GraphEmbeddingService } from './embedding/service.js';
+import { MemoryEmbeddingService } from './embedding/service.js';
 import type { EmbeddingAction } from './embedding/models.js';
-import type { OwnerGraphSearchDocument, OwnerGraphSearchHit } from '@mocode/protocol/host';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appIconPath = path.join(__dirname, 'assets', 'icon.png');
@@ -925,7 +924,7 @@ function workspaceForTask(task: TaskRecord): Project | undefined {
   return task.projectId ? state.projects.find((item) => item.id === task.projectId) : scratchProject();
 }
 
-function readOwnerMemoryGraph(query?: string, semantic = false): Promise<Record<string, unknown>> {
+function readOwnerMemoryGraph(query?: string): Promise<Record<string, unknown>> {
   const task = taskById(state.selectedTaskId);
   const currentRoot = task ? workspaceForTask(task)?.root : state.projects.find((item) => item.id === state.selectedProjectId)?.root;
   const scratchRoot = path.join(app.getPath('userData'), 'scratch');
@@ -952,19 +951,15 @@ function readOwnerMemoryGraph(query?: string, semantic = false): Promise<Record<
       try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }
     });
     child.stdin?.on('error', reject);
-    child.stdin?.end(JSON.stringify({ workspaces, currentRoot, query, semantic }));
+    child.stdin?.end(JSON.stringify({ workspaces, currentRoot, query }));
   });
 }
 
-let embeddingService: GraphEmbeddingService | undefined;
-function graphEmbedding(): GraphEmbeddingService {
-  return embeddingService ??= new GraphEmbeddingService(path.join(app.getPath('userData'), 'models', 'graph-search'), {
+let embeddingService: MemoryEmbeddingService | undefined;
+function memoryEmbedding(): MemoryEmbeddingService {
+  // 保留已有安装路径和模型选择。
+  return embeddingService ??= new MemoryEmbeddingService(path.join(app.getPath('userData'), 'models', 'graph-search'), {
     fetchFile: (url, options) => net.fetch(url, options),
-    documents: async () => {
-      const { documents } = await readOwnerMemoryGraph(undefined, true);
-      if (!Array.isArray(documents)) throw new Error('embedding documents unavailable');
-      return documents as OwnerGraphSearchDocument[];
-    },
     progress: (progress) => pushRenderer('work:embedding-progress', progress),
   });
 }
@@ -1550,7 +1545,11 @@ class LocalAgent {
     }
     if (value.type === 'compact') this.compacting = true;
     try {
-      await this.client.send(value);
+      await this.client.send(
+        value.type === 'run' || (value.type === 'memory' && value.action === 'search')
+          ? { ...value, memorySemantic: memoryEmbedding().enabled }
+          : value,
+      );
       this.crashStreak = 0;
       if (value.type === 'run') this.runActive = true;
       return true;
@@ -1649,7 +1648,30 @@ class LocalAgent {
     return this.runActive || this.compacting;
   }
 
+  private async respondToMemorySemantic(id: string, payload: HostEnvelope['payload']): Promise<void> {
+    let hits: string[] = [];
+    try {
+      if (typeof payload?.query === 'string' && Array.isArray(payload.documents) &&
+          typeof payload.budgetMs === 'number' && Number.isFinite(payload.budgetMs)) {
+        const documents = payload.documents.slice(0, 1600).flatMap((doc: unknown) => {
+          if (!doc || typeof doc !== 'object' || !('id' in doc) || !('text' in doc) ||
+              typeof doc.id !== 'string' || doc.id.length > 300 || typeof doc.text !== 'string') return [];
+          return [{ id: doc.id, text: doc.text.slice(0, 2000) }];
+        });
+        const budget = Math.max(50, Math.min(1800, payload.budgetMs - 40));
+        hits = await memoryEmbedding().searchMemory(payload.query.slice(0, 600), documents, budget);
+      }
+    } catch {
+      // 向量推理失败时，宿主仍会使用已算出的关键词结果。
+    }
+    await this.client.send({ type: 'memory_semantic_result', id, hits }).catch(() => {});
+  }
+
   private receive(envelope: HostEnvelope): void {
+    if (envelope.event === 'memory_semantic_query') {
+      if (envelope.requestId) void this.respondToMemorySemantic(envelope.requestId, envelope.payload);
+      return;
+    }
     if (envelope.event === 'runtime_ready') {
       this.supportsComposerOptions = envelope.payload?.supportsComposerOptions === true;
       this.supportsComposerCatalog = envelope.payload?.supportsComposerCatalog === true;
@@ -2798,9 +2820,9 @@ function installIpc(): void {
     }
     return readSettings();
   });
-  ipcMain.handle('work:embedding-status', () => graphEmbedding().status());
+  ipcMain.handle('work:embedding-status', () => memoryEmbedding().status());
   ipcMain.handle('work:embedding-action', (_event, action: EmbeddingAction, modelId?: string) => {
-    const service = graphEmbedding();
+    const service = memoryEmbedding();
     if (!['download', 'enable', 'disable', 'remove', 'cancel'].includes(action) ||
         (modelId !== undefined && typeof modelId !== 'string')) {
       return { ok: false, message: 'invalid-action', status: service.status() };
@@ -3172,15 +3194,7 @@ function installIpc(): void {
     if (type === 'memory' && (value.action === 'owner_graph' || value.action === 'owner_graph_search')) {
       const query = value.action === 'owner_graph_search' && typeof value.query === 'string' ? value.query.slice(0, 300) : undefined;
       try {
-        const service = query ? graphEmbedding() : undefined;
-        const received = service?.enabled
-          ? await readOwnerMemoryGraph(query, true).catch(() => readOwnerMemoryGraph(query))
-          : await readOwnerMemoryGraph(query);
-        const { documents, ...lexical } = received;
-        const result = query && service && Array.isArray(documents) && Array.isArray(lexical.results)
-          ? await service.search(lexical.results as OwnerGraphSearchHit[], query, documents as OwnerGraphSearchDocument[])
-            .catch(() => lexical)
-          : lexical;
+        const result = await readOwnerMemoryGraph(query);
         pushRenderer('work:agent-event', { type: 'event', event: 'memory_report', requestId: id,
           payload: { action: value.action, ...result } });
       } catch {

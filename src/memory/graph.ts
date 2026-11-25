@@ -29,6 +29,7 @@ import type { MemoryScope } from './store.js';
 import { isSingleValueProfile, isKnownRelation, normalizeRelation } from './relation-vocab.js';
 // R8.3/R8.5:写入总闸与条目库共用同一份状态(独立叶子模块,避免 graph → store 的运行时环)。
 import { memoryWriteBlockReason } from './write-gate.js';
+import { canSearchSemantically, hybridMemoryIds } from './semantic-search.js';
 
 /** 边的溯源类型:谁让这条事实成立(可信度的来源先验)。 */
 export type EdgeProvenance = 'user_said' | 'user_confirmed' | 'tool_observed' | 'reflection';
@@ -932,9 +933,9 @@ function termHits(terms: string[], text: string): number {
  * 边级相关度检索。仅 active 边;按 scope 过滤。排序:score 降序、其次边 id(稳定)。
  * 要求至少一个 query term 直接命中才返回(邻接边依附于直接命中,不会凭空出现)。
  */
-export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): FactHit[] {
+function prepareGraphFactSearch(query: string, opts: FactSearchOptions) {
   const terms = [...new Set(tokenize(query))];
-  if (terms.length === 0) return [];
+  if (terms.length === 0) return undefined;
   const exactQuery = query.trim().toLowerCase().replace(/\\/g, '/');
   const scope = opts.scope ?? 'all';
   const limit = Math.max(1, opts.limit ?? 8);
@@ -973,10 +974,23 @@ export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): F
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || a.edge.id.localeCompare(b.edge.id));
 
+  const exact = [...global.values(), ...project.values()].some((entity) =>
+    [entity.id, entity.name, ...entity.aliases].some(
+      (name) => name.trim().toLowerCase().replace(/\\/g, '/') === exactQuery,
+    ),
+  );
+  return { activeEdges, direct, entityOf, scoreEdge, limit, neighborCap, exact };
+}
+
+function finishGraphFactSearch(
+  state: NonNullable<ReturnType<typeof prepareGraphFactSearch>>,
+  ranking = state.direct,
+): FactHit[] {
+  const { activeEdges, entityOf, scoreEdge, limit, neighborCap } = state;
   const chosen: FactHit[] = [];
   const chosenIds = new Set<string>();
   const hitEndpoints = new Set<string>();
-  for (const { edge, score } of direct.slice(0, limit)) {
+  for (const { edge, score } of ranking.slice(0, limit)) {
     chosen.push({
       edge,
       srcEntity: entityOf(edge.src, edge.scope) ?? null,
@@ -991,7 +1005,7 @@ export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): F
 
   // 一跳邻接:命中实体相连的其它 active 边,固定降权(0.45× 直接边的保底分),补足上下文。
   if (neighborCap > 0 && chosen.length > 0) {
-    const directTop = direct[0]?.score ?? 1;
+    const directTop = ranking[0]?.score ?? 1;
     const neighborScore = Math.max(1, Math.round(directTop * 0.45));
     const extras = activeEdges
       .filter((e) => !chosenIds.has(e.id) && (hitEndpoints.has(e.src) || hitEndpoints.has(e.dst)))
@@ -1010,6 +1024,43 @@ export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): F
     }
   }
   return chosen;
+}
+
+export function searchGraphFacts(query: string, opts: FactSearchOptions = {}): FactHit[] {
+  const state = prepareGraphFactSearch(query, opts);
+  return state ? finishGraphFactSearch(state) : [];
+}
+
+export async function searchGraphFactsHybrid(query: string, opts: FactSearchOptions = {}): Promise<FactHit[]> {
+  const state = prepareGraphFactSearch(query, opts);
+  if (!state) return [];
+  if (!canSearchSemantically(query, state.exact)) return finishGraphFactSearch(state);
+  const key = (edge: GraphEdge) => `${edge.scope}:${edge.id}`;
+  const documents = new Map(state.activeEdges.filter((edge) => edge.fact?.trim()).map((edge) => [key(edge), edge]));
+  const ids = await hybridMemoryIds(
+    state.direct.map(({ edge }) => key(edge)),
+    [...documents].map(([id, edge]) => ({
+      id,
+      text: [
+        state.entityOf(edge.src, edge.scope)?.name,
+        edge.relation,
+        state.entityOf(edge.dst, edge.scope)?.name,
+        edge.fact.slice(0, 900),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    })),
+    query,
+    state.limit,
+  );
+  const byId = new Map(state.activeEdges.map((edge) => [key(edge), edge]));
+  return finishGraphFactSearch(
+    state,
+    ids.flatMap((id) => {
+      const edge = byId.get(id);
+      return edge ? [{ edge, score: state.scoreEdge(edge) || 1 }] : [];
+    }),
+  );
 }
 
 export interface NeighborResult {

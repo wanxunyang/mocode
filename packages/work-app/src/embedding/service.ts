@@ -3,20 +3,19 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { utilityProcess, type UtilityProcess } from 'electron';
-import type { OwnerGraphSearchDocument, OwnerGraphSearchHit } from '@mocode/protocol/host';
-import { downloadEmbeddingAssets, EMBEDDING_INDEX_FILE, fileHasSize, writeEmbeddingJson, type EmbeddingFetch } from './assets.js';
+import type { MemorySemanticDocument } from '@mocode/protocol/host';
+import { downloadEmbeddingAssets, EMBEDDING_INDEX_FILE, MEMORY_EMBEDDING_INDEX_FILE, fileHasSize, writeEmbeddingJson, type EmbeddingFetch } from './assets.js';
 import {
   DEFAULT_EMBEDDING_MODEL, EMBEDDING_MODELS, type EmbeddingAction, type EmbeddingModel, type EmbeddingOperation,
   type EmbeddingSettingsResult, type EmbeddingSettingsStatus,
 } from './models.js';
-import { fuseEmbeddingRanks } from './ranking.js';
 import type { EmbeddingWorkerReply, EmbeddingWorkerRequest } from './worker.js';
 
 class SearchWorker {
   private readonly worker: UtilityProcess;
   private readonly exited: Promise<void>;
   private readonly pending = new Map<number, {
-    resolve: (hits: OwnerGraphSearchHit[]) => void;
+    resolve: (hits: string[]) => void;
     reject: (error: Error) => void;
   }>();
   private sequence = 0;
@@ -26,7 +25,7 @@ class SearchWorker {
   constructor(model: EmbeddingModel, directory: string) {
     // Windows 会复用进程内已加载的同名 DLL，语音和文本检索使用不同版本的 onnxruntime。
     this.worker = utilityProcess.fork(fileURLToPath(new URL('./worker.js', import.meta.url)), [model.id, directory],
-      { serviceName: 'MoCode Graph Embeddings', stdio: ['ignore', 'ignore', 'inherit'] });
+      { serviceName: 'MoCode Memory Embeddings', stdio: ['ignore', 'ignore', 'inherit'] });
     this.worker.on('message', (reply: EmbeddingWorkerReply) => {
       const pending = this.pending.get(reply.id);
       this.pending.delete(reply.id);
@@ -47,7 +46,7 @@ class SearchWorker {
     this.pending.clear();
   }
 
-  request(documents: OwnerGraphSearchDocument[], query?: string): Promise<OwnerGraphSearchHit[]> {
+  request(documents: MemorySemanticDocument[], query?: string): Promise<string[]> {
     if (this.stopped) return Promise.reject(new Error('embedding worker unavailable'));
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
@@ -67,17 +66,16 @@ class SearchWorker {
   }
 }
 
-export class GraphEmbeddingService {
+export class MemoryEmbeddingService {
   private activeId: string | null;
   private worker: SearchWorker | null = null;
   private candidate: SearchWorker | null = null;
   private operation: EmbeddingOperation | null = null;
   private download: AbortController | null = null;
-  private searchPending = false;
+  private pendingQueries = 0;
   private closed = false;
 
   constructor(private readonly directory: string, private readonly options: {
-    documents: () => Promise<OwnerGraphSearchDocument[]>;
     progress: (progress: EmbeddingOperation | null) => void;
     fetchFile: EmbeddingFetch;
   }) {
@@ -149,7 +147,7 @@ export class GraphEmbeddingService {
     const candidate = new SearchWorker(model, this.modelDirectory(model));
     this.candidate = candidate;
     try {
-      await candidate.request(await this.options.documents());
+      await candidate.request([]);
       if (this.closed) throw new Error('embedding service closed');
       await this.saveActive(model.id);
       const old = this.worker;
@@ -181,7 +179,7 @@ export class GraphEmbeddingService {
       if (action === 'disable') await this.stopActive();
       if (action === 'remove') {
         if (this.activeId === model.id) await this.stopActive();
-        for (const file of [...model.assets.map((asset) => asset.name), EMBEDDING_INDEX_FILE]) {
+        for (const file of [...model.assets.map((asset) => asset.name), EMBEDDING_INDEX_FILE, MEMORY_EMBEDDING_INDEX_FILE]) {
           await rm(path.join(this.modelDirectory(model), file), { force: true });
         }
       }
@@ -201,13 +199,11 @@ export class GraphEmbeddingService {
     return done(true);
   }
 
-  async search(lexical: OwnerGraphSearchHit[], query: string, documents: OwnerGraphSearchDocument[])
-    : Promise<{ results: OwnerGraphSearchHit[]; searchMode: 'keyword' | 'hybrid' }> {
-    const fallback = { results: lexical, searchMode: 'keyword' } as const;
+  async searchMemory(query: string, documents: MemorySemanticDocument[], budgetMs: number): Promise<string[]> {
     const model = this.active;
-    if (!model || !documents.length || this.searchPending || this.closed) return fallback;
+    if (!model || !documents.length || this.pendingQueries >= 2 || this.closed) return [];
     const worker = this.worker ??= new SearchWorker(model, this.modelDirectory(model));
-    this.searchPending = true;
+    this.pendingQueries++;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const pending = worker.request(documents, query).catch(async () => {
       if (this.worker === worker) {
@@ -215,13 +211,12 @@ export class GraphEmbeddingService {
         await worker.close().catch(() => {});
       }
       return [];
-    }).finally(() => { this.searchPending = false; });
+    }).finally(() => { this.pendingQueries--; });
     try {
-      const semantic = await Promise.race([pending, new Promise<OwnerGraphSearchHit[]>((resolve) => {
-        timeout = setTimeout(() => resolve([]), 3500);
+      const semantic = await Promise.race([pending, new Promise<string[]>((resolve) => {
+        timeout = setTimeout(() => resolve([]), budgetMs);
       })]);
-      if (this.worker !== worker || !semantic.length) return fallback;
-      return { results: fuseEmbeddingRanks(lexical, semantic), searchMode: 'hybrid' };
+      return this.worker === worker ? semantic : [];
     } finally {
       clearTimeout(timeout);
     }

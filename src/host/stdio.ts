@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
+import type { HostComposerCatalog, HostMemorySemanticQuery, HostMode } from '@mocode/protocol/host';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -23,7 +23,6 @@ import { composerReferenceRoute } from './composer-references.js';
 import { buildSystemMessage, syncSystemMessage } from '../prompt/system-prompt.js';
 import {
   buildMemoryTailSnapshot,
-  buildTurnRecallSection,
   captureMemoryBaseline,
   flushAdoptionSuppressions,
   flushProactiveStats,
@@ -40,6 +39,9 @@ import {
 import { finalizeCurrentEpisode } from '../repl/episode-finalize.js';
 import { inspectAnchorIssue, listAnchorIssues, refreshReviewedAnchor } from '../memory/anchor-review.js';
 import { applyReviewedOrphan, orphanReviewReport } from '../memory/graph-review.js';
+import { buildHybridTurnRecallSection } from '../memory/turn-recall.js';
+import { searchEntriesHybrid } from '../memory/store.js';
+import { withMemorySemanticSearch } from '../memory/semantic-search.js';
 import { ToolPolicyController } from '../tools/policy.js';
 import { routeToolGroups } from '../tools/router.js';
 import { getToolRouteGroupNames, type ToolRouteGroupName } from '../config/profiles.js';
@@ -70,7 +72,6 @@ import {
   loadAllGraph,
   promoteEdge,
   readAudit,
-  searchEntries,
   snapshotTranscript,
 } from '../memory/index.js';
 import { readRecallStats } from '../memory/recall-stats.js';
@@ -118,6 +119,7 @@ let contextState = createContextState({ archiveHistory: true });
 const approvals = new Map<string, ApprovalWaiter>();
 /** 独立 AI 请求按面板 requestId 取消；不得复用任务 run 的 activeRun。 */
 const commitMessageRequests = new Map<string, AbortController>();
+const semanticRequests = new Map<string, (hits: string[]) => void>();
 
 function runtime(): Runtime {
   if (!runtimeFacade) throw new Error('Runtime is not initialized.');
@@ -129,6 +131,25 @@ function write(envelope: HostEnvelope): void {
 }
 function emit(event: string, payload: Record<string, unknown> = {}, requestId?: string): void {
   write({ type: 'event', event, payload, requestId });
+}
+
+function requestMemorySemantic(request: HostMemorySemanticQuery): Promise<string[]> {
+  if (closing) return Promise.resolve([]);
+  const id = randomUUID();
+  return new Promise((resolve) => {
+    const finish = (hits: string[]) => {
+      semanticRequests.delete(id);
+      clearTimeout(timer);
+      resolve(hits);
+    };
+    const timer = setTimeout(() => finish([]), request.budgetMs);
+    semanticRequests.set(id, finish);
+    try {
+      emit('memory_semantic_query', { ...request }, id);
+    } catch {
+      finish([]);
+    }
+  });
 }
 function error(message: string, requestId?: string): void {
   write({ type: 'error', error: message, requestId });
@@ -582,7 +603,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     const memoryTail = buildMemoryTailSnapshot(memoryEnabled);
     const memoryRecall =
       memoryEnabled && isTurnRecallEnabled()
-        ? buildTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
+        ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
     const result = await runtime().run({
       turn: 'new',
@@ -1477,7 +1498,9 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
         {
           action: 'search',
           query,
-          entries: searchEntries(query, { limit: command.limit ?? 8, status: 'any' }).map(memoryEntryPayload),
+          entries: (await searchEntriesHybrid(query, { limit: command.limit ?? 8, status: 'any' })).map(
+            memoryEntryPayload,
+          ),
         },
         command.id,
       );
@@ -1673,6 +1696,9 @@ async function handle(command: HostCommand): Promise<void> {
       return run(command);
     case 'cancel':
       return cancel(command);
+    case 'memory_semantic_result':
+      semanticRequests.get(command.id)?.(command.hits);
+      return;
     case 'compact':
       return compact(command);
     case 'approval':
@@ -1734,6 +1760,7 @@ function startHeartbeat(): NodeJS.Timeout | undefined {
 }
 
 function requestShutdownCancellation(): void {
+  for (const finish of semanticRequests.values()) finish([]);
   activeRun?.controller.abort(hostClosedReason);
   for (const controller of commitMessageRequests.values()) controller.abort(hostClosedReason);
   runtimeFacade?.cancel(hostClosedReason);
@@ -1761,7 +1788,10 @@ for await (const line of input) {
     } else {
       const pending = withCurrentSessionIdProvider(
         () => sessionId || undefined,
-        async () => handle(command),
+        async () =>
+          (command.type === 'run' || command.type === 'memory') && command.memorySemantic
+            ? withMemorySemanticSearch(requestMemorySemantic, () => handle(command))
+            : handle(command),
       );
       pendingCommands.add(pending);
       void pending.then(

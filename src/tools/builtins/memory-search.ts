@@ -1,6 +1,6 @@
 import type { Tool } from '../types.js';
 import {
-  searchEntries,
+  searchEntriesHybrid,
   loadStalenessMap,
   type MemoryType,
   type MemoryStatus,
@@ -8,7 +8,7 @@ import {
   type EntryStaleness,
 } from '../../memory/store.js';
 import { describeAnchorState, evaluateAnchors, type EntryAnchorState } from '../../memory/anchor.js';
-import { searchGraphFacts } from '../../memory/graph.js';
+import { searchGraphFactsHybrid } from '../../memory/graph.js';
 import { searchSharedExperiences } from '../../memory/owner-graph.js';
 import { recordRecallSearch } from '../../memory/recall-stats.js';
 
@@ -76,11 +76,15 @@ export const memorySearchTool: Tool = {
   async execute(args) {
     const query = String(args.query ?? '').trim();
     if (!query) return '错误:缺少 query。';
-    const r = searchEntries(query, {
+    const entries = searchEntriesHybrid(query, {
       type: typeof args.type === 'string' ? (args.type as MemoryType) : undefined,
       status: typeof args.status === 'string' ? (args.status as MemoryStatus | 'any') : undefined,
       limit: typeof args.limit === 'number' ? args.limit : undefined,
     });
+    const facts = searchGraphFactsHybrid(query, { scope: 'all', limit: GRAPH_FACTS_LIMIT, neighbors: 4 }).catch(
+      () => [],
+    );
+    const r = await entries;
     // R14:派生条目的失效判定要拿全库做源查找(源可能在另一 scope,也可能已被硬删),
     // 不能在命中结果集内自洽判断。searchEntries 已 bump 过 recall,这里再 loadAll
     // 拿到的是同一份(含脏集增量),不会引入不一致。
@@ -120,7 +124,7 @@ export const memorySearchTool: Tool = {
     }
     try {
       const evidenceIds = new Set(shared.flatMap((item) => item.localEvidenceIds));
-      const hits = searchGraphFacts(query, { scope: 'all', limit: GRAPH_FACTS_LIMIT, neighbors: 4 });
+      const hits = await facts;
       graphHit = hits.length > 0;
       const direct = hits.filter(
         (hit) => hit.edge.scope !== 'project' || !hit.edge.reusable || !evidenceIds.has(hit.edge.id),

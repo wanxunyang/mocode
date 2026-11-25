@@ -3,25 +3,25 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Tokenizer } from '@huggingface/tokenizers';
 import { InferenceSession, Tensor } from 'onnxruntime-node';
-import type { OwnerGraphSearchDocument, OwnerGraphSearchHit } from '@mocode/protocol/host';
-import { checkEmbeddingAsset, EMBEDDING_INDEX_FILE, writeEmbeddingJson } from './assets.js';
+import type { MemorySemanticDocument } from '@mocode/protocol/host';
+import { checkEmbeddingAsset, MEMORY_EMBEDDING_INDEX_FILE, writeEmbeddingJson } from './assets.js';
 import { EMBEDDING_MODELS } from './models.js';
 
 export interface EmbeddingWorkerRequest {
   id: number;
-  documents: OwnerGraphSearchDocument[];
+  documents: MemorySemanticDocument[];
   query?: string;
 }
 
-export type EmbeddingWorkerReply = { id: number; hits: OwnerGraphSearchHit[] } | { id: number; error: string };
+export type EmbeddingWorkerReply = { id: number; hits: string[] } | { id: number; error: string };
 
 const [modelId, directory] = process.argv.slice(-2);
 const model = EMBEDDING_MODELS.find((entry) => entry.id === modelId)!;
 if (!model || !directory || !process.parentPort) throw new Error('invalid embedding process arguments');
-const indexPath = path.join(directory, EMBEDDING_INDEX_FILE);
 const MAX_TOKENS = 512;
 const BATCH_SIZE = 12;
 const VECTOR_LIMIT = 10;
+const MEMORY_CACHE_LIMIT = 2200;
 const bytesPerVector = model.dimension * Float32Array.BYTES_PER_ELEMENT;
 
 async function init() {
@@ -77,7 +77,7 @@ async function embed(texts: string[]): Promise<Float32Array[]> {
   });
 }
 
-async function readVectorCache(): Promise<Map<string, Float32Array>> {
+async function readVectorCache(indexPath: string): Promise<Map<string, Float32Array>> {
   const entries = new Map<string, Float32Array>();
   try {
     const raw = JSON.parse(await readFile(indexPath, 'utf8')) as { dimension?: number; entries?: Record<string, unknown> };
@@ -96,10 +96,10 @@ async function readVectorCache(): Promise<Map<string, Float32Array>> {
   return entries;
 }
 
+const indexPath = path.join(directory, MEMORY_EMBEDDING_INDEX_FILE);
 let cache: Map<string, Float32Array> | undefined;
-async function indexDocuments(documents: OwnerGraphSearchDocument[]) {
-  await (backend ??= init());
-  const previous = cache ??= await readVectorCache();
+async function indexDocuments(documents: MemorySemanticDocument[]) {
+  const previous = cache ?? await readVectorCache(indexPath);
   const rows = documents.map((doc) => ({ doc, key: createHash('sha256').update(doc.text).digest('hex') }));
   const next = new Map<string, Float32Array>();
   const missing = new Map<string, string>();
@@ -114,28 +114,37 @@ async function indexDocuments(documents: OwnerGraphSearchDocument[]) {
     const vectors = await embed(batch.map(([, text]) => text));
     batch.forEach(([key], index) => next.set(key, vectors[index]!));
   }
-  cache = next;
-  if (missing.size || next.size !== previous.size) {
-    const entries = Object.fromEntries([...next].map(([key, vector]) => [key, Buffer.from(vector.buffer).toString('base64')]));
+  const saved = new Map(previous);
+  // 工作区、类型和状态过滤会改变当前候选集，内容向量可跨查询复用。
+  for (const [key, vector] of next) {
+    saved.delete(key);
+    saved.set(key, vector);
+  }
+  while (saved.size > MEMORY_CACHE_LIMIT) saved.delete(saved.keys().next().value!);
+  cache = saved;
+  if (missing.size || saved.size !== previous.size) {
+    const entries = Object.fromEntries([...saved].map(([key, vector]) => [key, Buffer.from(vector.buffer).toString('base64')]));
     await writeEmbeddingJson(indexPath, { dimension: model.dimension, entries }).catch(() => {});
   }
-  return rows;
+  return { rows, vectors: next };
 }
 
-async function search(request: EmbeddingWorkerRequest): Promise<OwnerGraphSearchHit[]> {
-  const rows = await indexDocuments(request.documents);
-  if (!request.query || !rows.length) return [];
+async function search(request: EmbeddingWorkerRequest): Promise<string[]> {
+  await (backend ??= init());
+  if (!request.query || !request.documents.length) return [];
+  const { rows, vectors } = await indexDocuments(request.documents);
   const [query] = await embed([model.queryPrefix + request.query]);
-  const best = new Map<string, OwnerGraphSearchHit>();
+  const best = new Map<string, number>();
   for (const { doc, key } of rows) {
-    const vector = cache!.get(key)!;
+    const vector = vectors.get(key)!;
     let score = 0;
     for (let i = 0; i < vector.length; i++) score += vector[i]! * query![i]!;
-    if (score >= model.threshold && score > (best.get(doc.id)?.score ?? -Infinity)) {
-      best.set(doc.id, { id: doc.id, score, fact: doc.fact });
+    if (score >= model.threshold && score > (best.get(doc.id) ?? -Infinity)) {
+      best.set(doc.id, score);
     }
   }
-  return [...best.values()].sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).slice(0, VECTOR_LIMIT);
+  return [...best].sort(([a, aScore], [b, bScore]) => bScore - aScore || a.localeCompare(b))
+    .slice(0, VECTOR_LIMIT).map(([id]) => id);
 }
 
 const port = process.parentPort;

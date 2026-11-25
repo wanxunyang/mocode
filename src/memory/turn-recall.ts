@@ -25,6 +25,12 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildMemorySearchIndex } from './search-index.js';
+import {
+  canSearchSemantically,
+  entrySemanticDocuments,
+  hybridMemoryIds,
+  MEMORY_SEMANTIC_TURN_MS,
+} from './semantic-search.js';
 import { evaluateAnchors } from './anchor.js';
 import { recordMemoryDelivery } from './adoption.js';
 import { loadAll, type MemoryEntry } from './store.js';
@@ -66,27 +72,28 @@ export interface TurnRecallOptions {
  *
  * 与 `searchEntries` 的关键差异:纯读。不改 recallCount,不写任何文件。
  */
-export function buildTurnRecallSection(query: string, opts: TurnRecallOptions = {}): string {
-  if (opts.enabled === false) return '';
+function prepareTurnRecall(query: string, opts: TurnRecallOptions) {
+  if (opts.enabled === false) return undefined;
   const q = (query ?? '').trim();
-  if (q.length < MIN_QUERY_CHARS) return '';
+  if (q.length < MIN_QUERY_CHARS) return undefined;
 
   const pool = loadAll().filter(
     (e) => e.status === 'active' && e.type !== 'episode' && !(opts.excludeIds?.has(e.id) ?? false),
   );
-  if (pool.length === 0) return '';
+  if (pool.length === 0) return undefined;
 
   // 计「检索过」而不是「命中过」:否则 turns === hits 恒成立,分母失去意义。
   // 真正想知道的是"每轮召回到底有多少轮能拿东西",所以两者必须分开计。
   countTurn();
 
   const index = buildMemorySearchIndex(pool);
-  const byId = new Map(pool.map((e) => [e.id, e]));
   const limit = Math.max(1, Math.min(opts.limit ?? MAX_TURN_RECALL, MAX_TURN_RECALL));
-  const hits = index
-    .search(q, limit)
-    .map((hit) => byId.get(hit.id))
-    .filter((e): e is MemoryEntry => e !== undefined);
+  return { pool, limit, q, lexical: index.search(q, limit).map(({ id }) => id) };
+}
+
+function renderTurnRecall(pool: MemoryEntry[], ids: string[], hybrid: boolean): string {
+  const byId = new Map(pool.map((e) => [e.id, e]));
+  const hits = ids.flatMap((id) => byId.get(id) ?? []);
   if (hits.length === 0) return '';
 
   countHits(hits.length);
@@ -94,9 +101,29 @@ export function buildTurnRecallSection(query: string, opts: TurnRecallOptions = 
   const lines = hits.map(formatEntry);
   return [
     '## Possibly relevant memory (recalled for this turn)',
-    'Retrieved by keyword match against the current question, not by your own request — open the full body with memory_search(id) when you act on one. If an entry contradicts what the code now says, the code wins.',
+    `Retrieved by ${hybrid ? 'keyword and semantic matching' : 'keyword match'} against the current question, not by your own request — open the full body with memory_search(id) when you act on one. If an entry contradicts what the code now says, the code wins.`,
     ...lines,
   ].join('\n');
+}
+
+export function buildTurnRecallSection(query: string, opts: TurnRecallOptions = {}): string {
+  const prepared = prepareTurnRecall(query, opts);
+  return prepared ? renderTurnRecall(prepared.pool, prepared.lexical, false) : '';
+}
+
+export async function buildHybridTurnRecallSection(query: string, opts: TurnRecallOptions = {}): Promise<string> {
+  const prepared = prepareTurnRecall(query, opts);
+  if (!prepared) return '';
+  const { pool, lexical, limit, q } = prepared;
+  const key = q.toLowerCase();
+  const exact = pool.some((entry) => [entry.id, entry.name].some((value) => value.toLowerCase() === key));
+  if (!canSearchSemantically(q, exact)) return renderTurnRecall(pool, lexical, false);
+  const ids = await hybridMemoryIds(lexical, entrySemanticDocuments(pool), q, limit, MEMORY_SEMANTIC_TURN_MS);
+  return renderTurnRecall(
+    pool,
+    ids,
+    ids.some((id, index) => id !== lexical[index]),
+  );
 }
 
 /** 单条渲染。stale 打标沿用 R2/R14 的口径:两类失效对模型的要求不同。 */

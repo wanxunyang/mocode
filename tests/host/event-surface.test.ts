@@ -31,6 +31,7 @@ function findRepoRoot(): string {
 
 const repoRoot = findRepoRoot();
 const hostSource = readFileSync(path.join(repoRoot, 'src/host/stdio.ts'), 'utf8');
+const mainSource = readFileSync(path.join(repoRoot, 'packages/work-app/src/main.ts'), 'utf8');
 const rendererSource = readFileSync(path.join(repoRoot, 'packages/work-app/src/renderer/renderer.ts'), 'utf8');
 /**
  * 面板回执事件（sessions_report / rollback_applied / …）不走 renderer 的 switch：
@@ -109,7 +110,14 @@ test('host 发出的每个事件都有渲染层分支（否则静默失效）', 
     'session_resumed',
     'session_forked',
   ]);
-  const allowedMissing = new Set(['run_finished', ...globalChannel, ...panel, ...protocolOnly]);
+  const mainOnly = 'memory_semantic_query';
+  assert.ok(emitted.has(mainOnly));
+  assert.match(
+    mainSource,
+    /if \(envelope\.event === 'memory_semantic_query'\) \{\s*if \(envelope\.requestId\) void this\.respondToMemorySemantic\(envelope\.requestId, envelope\.payload\);\s*return;/,
+  );
+  assert.ok(!cases.has(mainOnly), '记忆向量检索的语料只供主进程调用本地模型');
+  const allowedMissing = new Set(['run_finished', mainOnly, ...globalChannel, ...panel, ...protocolOnly]);
   const missing = [...emitted].filter((name) => !cases.has(name) && !allowedMissing.has(name)).sort();
   assert.deepEqual(
     missing,

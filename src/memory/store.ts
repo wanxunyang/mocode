@@ -24,6 +24,7 @@ import {
   EPISODE_CONSOLIDATED_DECAY_DAYS,
 } from '../tools/constants.js';
 import { buildMemorySearchIndex } from './search-index.js';
+import { canSearchSemantically, entrySemanticDocuments, hybridMemoryIds } from './semantic-search.js';
 import { buildAnchors, evaluateAnchors, type AnchorInput, type EntryAnchorState, type MemoryAnchor } from './anchor.js';
 import { memoryWriteBlockReason, type MemoryWriteBlocked } from './write-gate.js';
 import { appendAudit } from './audit.js';
@@ -746,7 +747,7 @@ export interface SearchOpts {
  * summary 5 > body 1。命中即 bump recallCount/lastRecalledAt 写回(遗忘衰减依据)。
  * 空查询:按旧行为返回前 limit 条(全命中)。
  */
-export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry[] {
+function prepareEntrySearch(query: string, opts: SearchOpts) {
   const all = loadAll();
   const status = opts.status ?? 'active';
   const pool = all
@@ -772,6 +773,10 @@ export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry
       if (e) top.push(e);
     }
   }
+  return { pool, top, status, limit, searchN };
+}
+
+function finishEntrySearch(top: MemoryEntry[], status: MemoryStatus | 'any', limit: number): MemoryEntry[] {
   if (status === 'any' && top.length > 0) {
     // 稳定排序:同组内保持 BM25 分数序,只是把 active 整体提到非 active 之前。
     const rank = (e: MemoryEntry): number => (e.status === 'active' ? 0 : 1);
@@ -798,6 +803,30 @@ export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry
   // 脏集长期不落盘会随进程退出丢失。攒够阈值就地刷一次。
   if (pendingRecall.size >= PENDING_RECALL_FLUSH_THRESHOLD) flushRecallStats();
   return top;
+}
+
+export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry[] {
+  const { top, status, limit } = prepareEntrySearch(query, opts);
+  return finishEntrySearch(top, status, limit);
+}
+
+export async function searchEntriesHybrid(query: string, opts: SearchOpts = {}): Promise<MemoryEntry[]> {
+  const { pool, top, status, limit, searchN } = prepareEntrySearch(query, opts);
+  const key = query.trim().toLowerCase();
+  const exact = pool.some((entry) => [entry.id, entry.name].some((value) => value.toLowerCase() === key));
+  if (!canSearchSemantically(query, exact)) return finishEntrySearch(top, status, limit);
+  const byId = new Map(pool.map((entry) => [entry.id, entry]));
+  const ids = await hybridMemoryIds(
+    top.map(({ id }) => id),
+    entrySemanticDocuments(pool),
+    query,
+    searchN,
+  );
+  return finishEntrySearch(
+    ids.flatMap((id) => byId.get(id) ?? []),
+    status,
+    limit,
+  );
 }
 
 /** 索引(无 body、不 bump recall)。 */

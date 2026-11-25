@@ -132,9 +132,15 @@ export function parseCommand(value: unknown): HostCommand | null {
       attachments: parseAttachments(input.attachments),
       ...(mode ? { mode } : {}),
       ...(typeof input.autoApprove === 'boolean' ? { autoApprove: input.autoApprove } : {}),
+      ...(input.memorySemantic === true ? { memorySemantic: true } : {}),
     };
   }
   if (input.type === 'cancel') return { id, type: 'cancel' };
+  if (input.type === 'memory_semantic_result') {
+    if (!Array.isArray(input.hits)) return null;
+    const hits = input.hits.slice(0, 20).filter((hit): hit is string => typeof hit === 'string' && hit.length <= 300);
+    return { id, type: 'memory_semantic_result', hits };
+  }
   if (input.type === 'composer_catalog') return { id, type: 'composer_catalog' };
   if (input.type === 'compact')
     return {
@@ -215,6 +221,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       id,
       type: 'memory',
       action,
+      ...(input.memorySemantic === true ? { memorySemantic: true } : {}),
       query: optionalString(input.query, 200),
       entryId: optionalString(input.entryId, 200),
       ...(action === 'anchor_detail' || action === 'refresh_anchor'

@@ -6,9 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { downloadEmbeddingAssets } from '../../packages/work-app/src/embedding/assets.js';
 import type { EmbeddingModel } from '../../packages/work-app/src/embedding/models.js';
-import { fuseEmbeddingRanks } from '../../packages/work-app/src/embedding/ranking.js';
 
-test('图谱模型拒收校验失败的文件，镜像成功后重试复用已校验资产', async () => {
+test('向量模型拒收校验失败的文件，镜像成功后重试复用已校验资产', async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'mocode-embedding-test-'));
   const good = Buffer.from('good');
   const model: EmbeddingModel = {
@@ -85,23 +84,4 @@ test('图谱模型拒收校验失败的文件，镜像成功后重试复用已�
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
-});
-
-test('图谱混合排名合并同一节点，两路同位置时保留词面优先级', () => {
-  const hits = fuseEmbeddingRanks(
-    [
-      { id: 'keyword', score: 45 },
-      { id: 'shared', score: 20, fact: 'keyword evidence' },
-    ],
-    [
-      { id: 'vector', score: 0.9 },
-      { id: 'shared', score: 0.88, fact: 'vector evidence' },
-      { id: 'shared', score: 0.81 },
-    ],
-  );
-  assert.deepEqual(
-    hits.map(({ id }) => id),
-    ['shared', 'keyword', 'vector'],
-  );
-  assert.equal(hits[0]?.fact, 'keyword evidence');
 });

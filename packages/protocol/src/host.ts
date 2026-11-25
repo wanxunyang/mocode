@@ -16,10 +16,19 @@ export interface OwnerGraphSearchHit {
   fact?: string;
 }
 
-export interface OwnerGraphSearchDocument {
+export interface MemorySemanticDocument {
   id: string;
   text: string;
+}
+
+export interface OwnerGraphSearchDocument extends MemorySemanticDocument {
   fact?: string;
+}
+
+export interface HostMemorySemanticQuery {
+  query: string;
+  documents: MemorySemanticDocument[];
+  budgetMs: number;
 }
 
 export interface HostAttachment {
@@ -93,8 +102,10 @@ export type HostCommand =
       mode?: HostMode;
       /** 本轮自动批准常规工具操作。 */
       autoApprove?: boolean;
+      memorySemantic?: boolean;
     }
   | { id: string; type: 'cancel' }
+  | { id: string; type: 'memory_semantic_result'; hits: string[] }
   | { id: string; type: 'compact'; focus?: string; sessionId?: string }
   /**
    * 回答一次人工介入。`submitted` 是自由文本回答（ask_human 的 input 形态），
@@ -160,6 +171,7 @@ export type HostCommand =
       id: string;
       type: 'memory';
       action: HostMemoryAction;
+      memorySemantic?: boolean;
       query?: string;
       entryId?: string;
       entryScope?: 'global' | 'project';

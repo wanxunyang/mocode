@@ -8,6 +8,7 @@ import type { EmbeddingAsset, EmbeddingModel } from './models.js';
 
 const HOSTS = ['https://huggingface.co', 'https://hf-mirror.com'];
 export const EMBEDDING_INDEX_FILE = 'vectors-v1.json';
+export const MEMORY_EMBEDDING_INDEX_FILE = 'memory-vectors-v1.json';
 export type EmbeddingFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export function fileHasSize(file: string, bytes: number): boolean {
