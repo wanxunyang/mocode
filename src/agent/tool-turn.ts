@@ -4,6 +4,7 @@ import type { AgentRunOptions, ContentPart } from './run-contracts.js';
 import type { AgentRuntimeContext } from './runtime-context.js';
 import type { HistoryManager, TerminationPolicy } from './stages/contracts.js';
 import { isToolResultsNoise, parseArgs } from './tool-helpers.js';
+import { beginBatchInterrupt } from './batch-interrupt.js';
 import { t } from '../i18n/index.js';
 import type { ModelOpening, ModelStreamState } from './model-turn.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
@@ -68,9 +69,20 @@ export interface ToolTurnInput {
   cancellationLifecycle: { checkpoint(): void };
   terminationPolicy: TerminationPolicy;
   rebuildHistoryIndexes(): void;
+  /**
+   * 引导在模型流式期间到达时，工具批尚未注册，触发侧无对象可 abort。
+   * coordinator 会先暂存这批消息，并要求这里在任何旧工具真正执行前预先打断本批。
+   */
+  interruptBeforeDispatch?: boolean;
+  /**
+   * 执行本批工具。`toolSignal` 是本批专用的打断信号（见 batch-interrupt.ts）：
+   * 用户运行中发来补充时会立刻 abort 它，工具以 ABORTED 终态收尾，配对不破。
+   * 调用方必须用它执行工具，而不是 opts.signal —— 后者一 abort 就等于取消整轮。
+   */
   dispatch(
     workingHistory: ChatMessage[],
     modelAttachments: NonNullable<ToolOutcome['modelAttachments']>,
+    toolSignal: AbortSignal,
   ): Promise<void>;
 }
 
@@ -90,6 +102,7 @@ export async function runToolTurn(input: ToolTurnInput): Promise<void> {
     cancellationLifecycle,
     terminationPolicy,
     rebuildHistoryIndexes,
+    interruptBeforeDispatch = false,
     dispatch,
   } = input;
   const { hooks, signal } = opts;
@@ -101,7 +114,7 @@ export async function runToolTurn(input: ToolTurnInput): Promise<void> {
     stream.gotText = false;
     stream.lastChar = '';
   }
-  const needsOpening = opening && (!stream.gotText || !result.content?.trim());
+  const needsOpening = !interruptBeforeDispatch && opening && (!stream.gotText || !result.content?.trim());
   if (needsOpening) {
     // UI 兜底只陈述已知动作，不伪造模型正文或把工具参数写进模型历史。
     const call = result.toolCalls[0];
@@ -110,7 +123,7 @@ export async function runToolTurn(input: ToolTurnInput): Promise<void> {
     turnLifecycle.emitTrace('opening_fallback', { tool: call.name, ...(opening === 'steering' ? { opening } : {}) });
   }
   if (needsOpening || (stream.mode !== 'idle' && stream.lastChar !== '\n')) hooks.onTextEnd?.();
-  if (opening) {
+  if (opening && !interruptBeforeDispatch) {
     for (const call of result.toolCalls) hooks.onToolCall?.(call.name);
     hooks.onChatDone?.();
   }
@@ -134,7 +147,17 @@ export async function runToolTurn(input: ToolTurnInput): Promise<void> {
     }
 
     const modelAttachments: NonNullable<ToolOutcome['modelAttachments']> = [];
-    await dispatch(workingHistory, modelAttachments);
+    // 本批的打断作用域：用户在这批工具运行中发来补充时，立刻 abort toolSignal，
+    // 工具以 ABORTED 终态收尾（配对不破），本轮不取消——下一步马上取走补充。
+    const batchInterrupt = beginBatchInterrupt(signal);
+    // 引导可能在模型还在流式输出时就到达。那时触发侧尚找不到 active batch，不能只靠
+    // interruptActiveBatches；在本次 dispatch 第一次让出事件循环前预先 abort，旧调用一个也不跑。
+    if (interruptBeforeDispatch) batchInterrupt.interrupt();
+    try {
+      await dispatch(workingHistory, modelAttachments, batchInterrupt.signal);
+    } finally {
+      batchInterrupt.release();
+    }
 
     const notesMtimeAfter = ctx.getNotesMtime();
     if (notesMtimeAfter !== notesMtimeBefore) {

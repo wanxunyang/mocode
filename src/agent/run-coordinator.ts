@@ -29,7 +29,8 @@ import {
   isParallelTool,
   isParallelOrchestrationCall,
   isResourceLockedCall,
-  deniedOutcome,
+  interruptedOutcome,
+  permissionDeniedOutcome,
   readDiffContext,
   pushToolResult,
   unregisteredToolOutcome,
@@ -237,12 +238,28 @@ export async function runAgentCoreLegacy(
     'The user sent additional messages while this task was running. Treat these messages as updates to the same ongoing task. ' +
     'Consider the original request and all subsequent user updates together, preserving earlier requirements that were not changed. ' +
     'Where a newer update conflicts with an earlier requirement, the newer one supersedes it; the earlier one is void, so do not satisfy both. ' +
+    'Tool calls that were still running when the message arrived were interrupted on purpose: ' +
+    'their results may be partial or marked aborted. Do not retry an interrupted call unless the update makes it necessary. ' +
     'Use the existing conversation, completed work, and tool results to continue from the current progress. ' +
     'Do not abandon unfinished work or restart from scratch merely because a new message arrived. ' +
     'Only stop or replace the original task when the user explicitly asks to cancel, stop, or switch tasks. ' +
     'Before the final response, check that both the original request and the applicable updates have been addressed.';
-  const acceptUserMessages = (): boolean => {
+  /**
+   * 在 model → tool 边界先取走、但还不能写进 history 的引导。
+   *
+   * assistant 的 tool_calls 与对应 tool 结果之间不能插 user 消息；否则下一次请求会因协议配对
+   * 非法而 400。所以模型流式期间到达的消息先暂存在这里，旧工具批全部 ABORTED 配对提交后，
+   * 再由 acceptUserMessages() 追加成真实 user 轮。
+   */
+  const bufferedUserMessages: Array<string | ContentPart[]> = [];
+  const collectUserMessages = (): boolean => {
     const messages = opts.drainUserMessages?.() ?? [];
+    if (messages.length > 0) bufferedUserMessages.push(...messages);
+    return messages.length > 0;
+  };
+  const acceptUserMessages = (): boolean => {
+    collectUserMessages();
+    const messages = bufferedUserMessages.splice(0);
     for (const content of messages) {
       historyManager.appendUserTurn(content);
       // 收集原文，压行与条数上限由 composeTaskContract 统一处理（规则集中在一处）。
@@ -379,7 +396,11 @@ export async function runAgentCoreLegacy(
           if (result.toolCalls.length !== 1 || result.finishReason === 'length') {
             shortPath?.reject('unexpected_tool');
           }
-          await runToolTurn({
+          // 引导可能在本次模型流式输出期间到达。此刻工具批还没注册，host/TUI 的即时
+          // interrupt 找不到对象；先取走消息但暂不写 history，并让即将开始的旧批从第一条起
+          // 全部 ABORTED。runToolTurn 提交完整配对后再追加 user 轮，下一模型步先给 steering opening。
+          const interruptToolsBeforeDispatch = collectUserMessages();
+          const toolTurnPromise = runToolTurn({
             opts,
             ctx,
             historyManager,
@@ -393,7 +414,13 @@ export async function runAgentCoreLegacy(
             cancellationLifecycle,
             terminationPolicy,
             rebuildHistoryIndexes,
-            dispatch: async (history, modelAttachments) => {
+            interruptBeforeDispatch: interruptToolsBeforeDispatch,
+            dispatch: async (history, modelAttachments, toolSignal) => {
+              // 本批专用打断信号(见 batch-interrupt.ts)：用户运行中发来补充会立刻 abort 它。
+              // 在闭包内以同名 signal 覆盖外层的 opts.signal —— 闭包里所有 `signal` 都是
+              // 「本批工具」语义：工具执行与权限预检随补充立即收尾（ABORTED 终态，配对不破）。
+              // 轮级取消判断都在闭包外（opts.signal），不会被误判成整轮中止。
+              const signal = toolSignal;
               // 工具分组执行(保 tool_calls 原顺序)：safe parallel 工具照常并发；连续
               // resource-locked mutation 先按序完成权限预检，再按 canonical resource lock 启动。
               // registry 对所有真实资源访问统一持锁，所以不同 Agent 间的 read/write/process 也不会竞态。
@@ -609,6 +636,29 @@ export async function runAgentCoreLegacy(
                     },
                   );
                 };
+                // 模型流式期间已收到引导：旧批所有调用只发布工具行与 ABORTED 配对，
+                // add_tool_groups 等控制调用也不得生效。下一步才按新契约重新决定要跑什么。
+                if (signal.aborted) {
+                  for (const call of calls) hooks.onToolHeader?.(call);
+                  for (let index = 0; index < calls.length; index++) {
+                    const call = calls[index];
+                    const outcome = interruptedOutcome();
+                    opts.onToolOutcome?.(call.name, parseArgs(call.arguments) ?? {}, outcome);
+                    traceToolEnd(call, index, outcome);
+                    hooks.onToolResult?.(call, outcome.output, null, null, 1, undefined, outcome);
+                    pushToolResult(
+                      history,
+                      call,
+                      outcome.output,
+                      relprune,
+                      lifecycle,
+                      scheduler,
+                      runtimeContextState,
+                      false,
+                    );
+                  }
+                  return;
+                }
                 const controlIndexes: number[] = [];
                 const otherIndexes: number[] = [];
                 calls.forEach((tc, index) =>
@@ -675,6 +725,25 @@ export async function runAgentCoreLegacy(
                       );
                       // done 紧跟最后一个只读结果(控制调用在尾部时与旧事件序完全一致)。
                       if (index === lastReadonlyIndex) hooks.onToolDone?.();
+                      continue;
+                    }
+
+                    if (signal.aborted) {
+                      const tc = calls[index];
+                      const outcome = interruptedOutcome();
+                      opts.onToolOutcome?.(tc.name, parseArgs(tc.arguments) ?? {}, outcome);
+                      hooks.onToolResult?.(tc, outcome.output, null, null, 1, undefined, outcome);
+                      pushToolResult(
+                        history,
+                        tc,
+                        outcome.output,
+                        relprune,
+                        lifecycle,
+                        scheduler,
+                        runtimeContextState,
+                        false,
+                      );
+                      traceToolEnd(tc, index, outcome);
                       continue;
                     }
 
@@ -939,7 +1008,9 @@ export async function runAgentCoreLegacy(
                       const argumentsValid =
                         tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
                       let denied: ToolOutcome | undefined;
-                      if (tool && argumentsValid) {
+                      if (signal.aborted) {
+                        denied = interruptedOutcome();
+                      } else if (tool && argumentsValid) {
                         const perm = await ctx.checkPermission(tool, parsed ?? {}, signal, {
                           prompt: opts.permissionPrompt,
                         });
@@ -956,7 +1027,8 @@ export async function runAgentCoreLegacy(
                             ...(tc.id ? { providerToolCallId: tc.id } : {}),
                           },
                         );
-                        if (perm === 'deny') denied = deniedOutcome(tc.name);
+                        // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
+                        if (perm === 'deny') denied = permissionDeniedOutcome(tc.name, signal);
                       }
                       entries.push({
                         tc,
@@ -1072,7 +1144,9 @@ export async function runAgentCoreLegacy(
                       const argumentsValid =
                         tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
                       let denied: ToolOutcome | undefined;
-                      if (tool && argumentsValid) {
+                      if (signal.aborted) {
+                        denied = interruptedOutcome();
+                      } else if (tool && argumentsValid) {
                         const perm = await ctx.checkPermission(tool, parsed ?? {}, signal, {
                           prompt: opts.permissionPrompt,
                         });
@@ -1089,7 +1163,8 @@ export async function runAgentCoreLegacy(
                             ...(tc.id ? { providerToolCallId: tc.id } : {}),
                           },
                         );
-                        if (perm === 'deny') denied = deniedOutcome(tc.name);
+                        // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
+                        if (perm === 'deny') denied = permissionDeniedOutcome(tc.name, signal);
                       }
                       entries.push({
                         tc,
@@ -1168,6 +1243,26 @@ export async function runAgentCoreLegacy(
                   } else {
                     // 单步串行(mutation / run_command / use_skill)——逐个执行,保快照序
                     const tc = calls[i];
+                    // 前一条串行调用因引导收尾后，后续旧调用不得再进入权限/执行路径。
+                    if (signal.aborted) {
+                      hooks.onToolHeader?.(tc);
+                      const outcome = interruptedOutcome();
+                      opts.onToolOutcome?.(tc.name, parseArgs(tc.arguments) ?? {}, outcome);
+                      hooks.onToolResult?.(tc, outcome.output, null, null, 1, undefined, outcome);
+                      pushToolResult(
+                        history,
+                        tc,
+                        outcome.output,
+                        relprune,
+                        lifecycle,
+                        scheduler,
+                        runtimeContextState,
+                        false,
+                      );
+                      traceToolEnd(tc, i, outcome);
+                      i++;
+                      continue;
+                    }
                     // plan 模式防御 backstop:schema 已剔除这些工具,正常不会进这里;防后端幻觉调用——
                     // 不执行,直接返错回灌(让模型看到「plan 模式禁用」并停止),绝不写盘 / 跑命令。
                     if (ctx.getAgentMode() === 'plan' && planDisabledTools.has(tc.name)) {
@@ -1211,7 +1306,8 @@ export async function runAgentCoreLegacy(
                       );
                       if (perm === 'deny') {
                         hooks.onToolHeader?.(tc);
-                        const outcome = deniedOutcome(tc.name);
+                        // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
+                        const outcome = permissionDeniedOutcome(tc.name, signal);
                         hooks.onToolResult?.(tc, outcome.output, null, null, 1, undefined, outcome);
                         pushToolResult(
                           history,
@@ -1298,6 +1394,13 @@ export async function runAgentCoreLegacy(
               }
             },
           });
+          try {
+            await toolTurnPromise;
+          } finally {
+            // 工具结果已经按原序提交（或异常时已由 runToolTurn 回滚），此刻才可以把暂存/批中
+            // 到达的引导追加到 history。立即 checkpoint，后续请求被 Ctrl+C 取消也不会丢掉修正。
+            acceptUserMessages();
+          }
           if (shortPath && !shortPath.fallback) {
             if (step === 0 && (!stream.gotText || !result.content?.trim())) shortPath.reject('opening_missing');
             if (hasLiveUserUpdates) shortPath.reject('user_update');

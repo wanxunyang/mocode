@@ -95,6 +95,27 @@ export function deniedOutcome(name: string): ToolOutcome {
   };
 }
 
+/** 批次被引导打断时的统一终态；每个 provider tool_call 都必须拿到这一条配对结果。 */
+export function interruptedOutcome(): ToolOutcome {
+  return {
+    status: 'aborted',
+    code: 'ABORTED',
+    retryable: false,
+    output: t('command.interrupted'),
+    changedFiles: [],
+    durationMs: 0,
+  };
+}
+
+/**
+ * 权限确认期间被引导打断：信号已 abort 时 checkPermission 返回 'deny'，但那不是用户拒绝。
+ * 两者必须区分——回灌「用户拒绝了工具」会让模型去追问为什么被拒，而不是接着处理这条补充。
+ */
+export function permissionDeniedOutcome(name: string, signal?: AbortSignal): ToolOutcome {
+  if (signal?.aborted) return interruptedOutcome();
+  return deniedOutcome(name);
+}
+
 /** 编辑距离(Levenshtein);名字很短时用上限截断避免 O(n²) 浪费。 */
 function editDistance(a: string, b: string, max = 4): number {
   if (Math.abs(a.length - b.length) > max) return max + 1;

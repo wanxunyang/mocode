@@ -5,6 +5,7 @@ import * as mouse from '../ui/mouse.js';
 import { promptComposer } from '../ui/composer.js';
 import { ensurePasteDetector, pasteState } from '../ui/prompt-internal/paste.js';
 import { appendCurrentSessionRuntimeEvent } from '../session/index.js';
+import { interruptActiveBatches } from '../agent/batch-interrupt.js';
 
 /** stdin 的 keypress 事件接口(emitKeypressEvents 后发,不在 ReadStream 类型里)。 */
 interface KeypressEmitter {
@@ -30,7 +31,13 @@ const steeringMessages: string[] = [];
 const queuedTurns: string[] = [];
 
 export function submitSteeringMessage(text: string): void {
-  if (text.trim() && !text.trimStart().startsWith('/')) steeringMessages.push(text);
+  if (!text.trim() || text.trimStart().startsWith('/')) return;
+  steeringMessages.push(text);
+  // 立刻打断正在跑的工具批次：用户此刻补的话通常是在改方向，让当前那批工具
+  // 用满超时/跑完几十秒纯属浪费，响应要快。批次被打断的工具以 ABORTED 终态回灌
+  // （配对不破，本轮不取消），下一步开头就取走这条补充并输出 steering 开场白。
+  // 没有批次在跑时返回 0，行为与以前完全一致（等下个 step 边界取走）。
+  interruptActiveBatches(currentAbort?.signal);
 }
 
 export function drainSteeringMessages(): string[] {

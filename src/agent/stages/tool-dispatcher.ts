@@ -10,7 +10,8 @@ import { withReadFileBatch } from '../../tools/builtins/read-file.js';
 import { defaultToolRuntime, type ToolOutcome, type ToolRuntime } from '../../tools/registry.js';
 import { validateToolArguments } from '../../tools/validation.js';
 import {
-  deniedOutcome,
+  interruptedOutcome,
+  permissionDeniedOutcome,
   isParallelTool,
   isParallelOrchestrationCall,
   isResourceLockedCall,
@@ -148,6 +149,30 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       });
     }
 
+    // 引导若在模型流式期间到达，本批 signal 会在 dispatch 前就被置为 aborted。
+    // 这里必须整批短路，尤其不能让 add_tool_groups 这类调度器内建控制调用绕过 ToolRuntime
+    // 继续生效。先建齐工具行，再按 provider 原序回灌 ABORTED，history 配对与 UI 顺序都稳定。
+    if (request.signal?.aborted) {
+      for (const call of calls) request.onEvent({ type: 'header', call });
+      for (let index = 0; index < calls.length; index++) {
+        const outcome = interruptedOutcome();
+        record(index, outcome);
+        request.onEvent({
+          type: 'host_outcome',
+          call: calls[index],
+          parsed: parseArgs(calls[index].arguments) ?? {},
+          outcome,
+        });
+        resultEvent(index, outcome, null);
+        traceEnd(index, outcome);
+      }
+      return {
+        orderedResults: orderedResults as OrderedToolCallResult[],
+        changedFiles: [],
+        modelAttachments: [],
+      };
+    }
+
     const controlIndexes: number[] = [];
     const otherIndexes: number[] = [];
     calls.forEach((call, index) =>
@@ -187,6 +212,22 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
           resultEvent(index, outcome, null);
           // done 紧跟最后一个只读结果(控制调用在尾部时与旧事件序完全一致)。
           if (index === lastReadonlyIndex) request.onEvent({ type: 'done' });
+          continue;
+        }
+
+        // 并行只读等待期间可能收到引导；尚未处理的控制/串行调用一律只做 ABORTED 配对，
+        // 不能在旧方向上继续扩容工具或发布「禁用」这类误导性结果。
+        if (request.signal?.aborted) {
+          const outcome = interruptedOutcome();
+          record(index, outcome);
+          request.onEvent({
+            type: 'host_outcome',
+            call: calls[index],
+            parsed: parseArgs(calls[index].arguments) ?? {},
+            outcome,
+          });
+          resultEvent(index, outcome, null);
+          traceEnd(index, outcome);
           continue;
         }
 
@@ -364,12 +405,15 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
           const tool = toolRuntime.findTool(call.name);
           const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
           let denied: ToolOutcome | undefined;
-          if (tool && argumentsValid) {
+          if (request.signal?.aborted) {
+            denied = interruptedOutcome();
+          } else if (tool && argumentsValid) {
             const decision = await checkPermission(tool, parsed ?? {}, request.signal, {
               prompt: request.permissionPrompt,
             });
             request.onEvent({ type: 'permission', call, callIndex: index + offset, decision });
-            if (decision === 'deny') denied = deniedOutcome(call.name);
+            // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
+            if (decision === 'deny') denied = permissionDeniedOutcome(call.name, request.signal);
           }
           entries.push({
             call,
@@ -441,12 +485,15 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
           const tool = toolRuntime.findTool(call.name);
           const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
           let denied: ToolOutcome | undefined;
-          if (tool && argumentsValid) {
+          if (request.signal?.aborted) {
+            denied = interruptedOutcome();
+          } else if (tool && argumentsValid) {
             const decision = await checkPermission(tool, parsed ?? {}, request.signal, {
               prompt: request.permissionPrompt,
             });
             request.onEvent({ type: 'permission', call, callIndex: index + offset, decision });
-            if (decision === 'deny') denied = deniedOutcome(call.name);
+            // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
+            if (decision === 'deny') denied = permissionDeniedOutcome(call.name, request.signal);
           }
           entries.push({
             call,
@@ -488,6 +535,18 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       }
 
       const call = calls[index];
+      // 串行批中前一条被引导打断后，后续调用还没有开始；直接配对 ABORTED，绝不再做
+      // 权限确认、模式拒绝或真实执行。
+      if (request.signal?.aborted) {
+        request.onEvent({ type: 'header', call });
+        const outcome = interruptedOutcome();
+        record(index, outcome);
+        request.onEvent({ type: 'host_outcome', call, parsed: parseArgs(call.arguments) ?? {}, outcome });
+        resultEvent(index, outcome, null);
+        traceEnd(index, outcome);
+        index++;
+        continue;
+      }
       if (request.policy.mode === 'plan' && getPlanDisabledTools().has(call.name)) {
         request.onEvent({ type: 'header', call });
         const output = `错误:计划模式下禁用工具 ${call.name}(仅读探查,不改动文件 / 不跑命令)`;
@@ -516,7 +575,8 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         request.onEvent({ type: 'permission', call, callIndex: index, decision });
         if (decision === 'deny') {
           request.onEvent({ type: 'header', call });
-          const outcome = deniedOutcome(call.name);
+          // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
+          const outcome = permissionDeniedOutcome(call.name, request.signal);
           record(index, outcome);
           resultEvent(index, outcome, null);
           traceEnd(index, outcome);

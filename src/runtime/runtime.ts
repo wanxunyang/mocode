@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { runAgentCore } from '../agent/core.js';
+import { linkAbortSignal } from '../agent/batch-interrupt.js';
 import {
   createAgentRuntimeContext,
   defaultAgentRuntimeContext,
@@ -278,6 +279,10 @@ export class Runtime {
     }
 
     const controller = new AbortController();
+    // 登记 caller → 内部 signal 的转发关系：引导打断按根信号定向，打断方拿到的是
+    // caller signal（host 的 activeRun.controller / 终端的运行态 listener），执行方持有的
+    // 是本函数内部的 controller。没有这条边，定向会失效、退化成打断全部批次。
+    linkAbortSignal(controller.signal, callerSignal);
     const relayAbort = (): void => controller.abort(callerSignal?.reason);
     if (callerSignal?.aborted) relayAbort();
     else callerSignal?.addEventListener('abort', relayAbort, { once: true });

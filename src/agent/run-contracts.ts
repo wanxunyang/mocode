@@ -104,7 +104,7 @@ export interface AgentRunResult {
 
 export interface AgentRunOptions {
   history: ChatMessage[];
-  /** Drain live user updates only at complete model/tool boundaries. */
+  /** Drain live user updates at model/tool boundaries; coordinator preserves tool-call/result adjacency before appending them. */
   drainUserMessages?: () => Array<string | ContentPart[]>;
   pipeline?: AgentPipeline;
   stageOverrides?: Partial<Record<AgentStageName, AgentStageImplementation>>;
