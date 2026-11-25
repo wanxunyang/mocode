@@ -54,39 +54,6 @@ body { font-size: var(--text-md); overflow: hidden; }
  * （浅色用纸色压淡、深色用近黑压暗），浓度由 --wallpaper-veil 给一个 0–0.8 的不透明度。
  * 纯色块被父级的 blur 处理过也没有观感差异，四边又早在屏幕外。 */
 #wallpaper-layer .wallpaper-veil { position: absolute; inset: 0; background: var(--surface-content); opacity: var(--wallpaper-veil, 0.18); }
-/* app-shell 必须盖在壁纸层之上（见下方 .app-shell 规则里的 z-index）；它本身没有背景色，
- * 所以这里的层级只影响命中顺序，不影响哪块面透出。 */
-
-/* 主区、侧栏、顶栏是壁纸上的框架面。各面板的壁纸态样式见对应组件。 */
-/* 三个框架面统一带走时过渡：壁纸图是异步到的，dataset 翻到 on 的瞬间如果背景色硬跳，
- * 画面会先白一下再淡入图片。 */
-.workspace, .sidebar, .titlebar { transition: background-color var(--dur-long) var(--ease-out); }
-:root[data-wallpaper="on"] .workspace {
-  background: color-mix(in oklab, var(--surface-content) var(--wallpaper-alpha, 72%), transparent);
-}
-/* 壁纸态将主区上沿和左沿的描边换成随圆角弯曲的内阴影，透明描边维持原有尺寸。 */
-:root[data-wallpaper="on"] .workspace {
-  border-color: transparent;
-  box-shadow: inset 10px 0 10px -10px oklch(0% 0 0 / 0.22), inset 0 10px 10px -10px oklch(0% 0 0 / 0.22);
-}
-/* 侧栏与页眉比输出区**再实一点**：这三块原本共用一个 --wallpaper-alpha，
- * 同档下只剩令牌本身的明度差（surface-app / sunken 比 surface-content 低两三个点），
- * 壁纸一铺就被抹平，框架和内容读作同一层。
- *
- * 侧栏与页眉必须**完全同一档**（两者都读 --wallpaper-alpha-frame，不在各自规则里
- * 单独写 calc —— 一旦写两遍，改一处就会让这两块不再齐平）。
- * 只在与输出区之间留差值：+12 个百分点。滑块默认 72% → 框架 84%，输出区 72%。
- * 偏移取固定值而非比例，拖滑块时两档同步移动，层次不会随滑块位置翻过来；
- * min(100%, ...) 兜住滑块拉到最右时的越界。 */
-:root[data-wallpaper="on"] {
-  --wallpaper-alpha-frame: min(100%, calc(var(--wallpaper-alpha, 72%) + 12%));
-}
-:root[data-wallpaper="on"] .sidebar {
-  background-color: color-mix(in oklab, var(--surface-app) var(--wallpaper-alpha-frame), transparent);
-}
-:root[data-wallpaper="on"] .titlebar {
-  background: color-mix(in oklab, var(--surface-sunken) var(--wallpaper-alpha-frame), transparent);
-}
 /* 壁纸态：侧栏里的选中条与悬停底改为半透明。
  * accent-soft 是接近白的淡色(oklch 96%),实心画在壁纸上会读作一块「贴上去的色块」,
  * 越亮越像没做完的占位框。降到 45% 后它与侧栏面同处一层,只留一层 tint;
@@ -134,15 +101,58 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* 输入框不要聚焦描边 —— 保持"普通输入框"观感 */
 #prompt:focus-visible { outline: none; }
 
-.app-shell { display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; z-index: 1; }
-.app-body { display: flex; flex: 1; min-height: 0; }
+.app-shell { --titlebar-height: 38px; display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; z-index: 1; }
+.app-body {
+  --sidebar-layout-width: var(--sidebar-width, 260px);
+  --workspace-corner-radius: var(--radius-xl);
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.app-body.sidebar-collapsed { --sidebar-layout-width: 0px; --workspace-corner-radius: 0px; }
+/* 主区像一张圆角纸盖在整块窗底上。两层底色合成后再一起透出壁纸，弧线处的透明度一致。 */
+.app-backdrop {
+  position: absolute;
+  inset: calc(-1 * var(--titlebar-height)) 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--surface-app);
+  transition: opacity var(--dur-long) var(--ease-out);
+}
+.app-backdrop::before {
+  content: "";
+  position: absolute;
+  inset: var(--titlebar-height) 0 0 var(--sidebar-layout-width);
+  background: var(--surface-content);
+  border-radius: var(--workspace-corner-radius) 0 0 var(--workspace-corner-radius);
+}
+:root[data-wallpaper="on"] .app-backdrop { opacity: var(--wallpaper-alpha, 72%); }
+/* 在合成底色下加一层框架色，让侧栏和顶栏少透一些壁纸。 */
+:root[data-wallpaper="on"] .app-body::before {
+  --corner-end-x: calc(var(--sidebar-layout-width) + var(--workspace-corner-radius));
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--titlebar-height)) 0 0;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--surface-app) 40%, transparent);
+  clip-path: shape(
+    from 0 0, hline to 100%, vline to var(--titlebar-height),
+    hline to var(--corner-end-x),
+    arc to var(--sidebar-layout-width) calc(var(--titlebar-height) + var(--workspace-corner-radius))
+      of var(--workspace-corner-radius) ccw,
+    vline to calc(100% - var(--workspace-corner-radius)),
+    arc to var(--corner-end-x) 100% of var(--workspace-corner-radius) ccw,
+    hline to 0, close
+  );
+}
 /* 顶栏:浅灰横条,占据 titleBarOverlay 区域(38px),整条可拖。
    之前 overlay 透明导致最上面看着没东西,加这条显式可视的"标题栏",
    并在 padding / margin 上跟 sidebar 的 padding-top 接上,避免出现 8px 的 orphan 不可拖 strip。 */
 .titlebar {
-  height: 38px;
-  flex: 0 0 38px;
-  background: var(--surface-sunken);
+  height: var(--titlebar-height);
+  flex: 0 0 var(--titlebar-height);
   -webkit-app-region: drag;
   display: flex;
   align-items: center;
@@ -153,11 +163,6 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
      env(titlebar-area-*) 由 Window Controls Overlay 提供：100% - x - width 就是控制按钮占的宽度；
      不支持 env 的环境退回固定 138px（三枚按钮的标准宽度）。 */
   padding-right: calc(100% - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100% - 138px)) + var(--space-md));
-  /* 框架色:与侧栏同面,和主区的"纸"拉开一档 —— 顶栏+侧栏是一个整体框架。 */
-  background: var(--surface-app);
-  /* 这里**不画**底边线:它是横贯整窗的一条,会连带画出顶栏与侧栏之间那段(壁纸下很扎眼)。
-     这条线改由 .workspace 的 border-top 承担 —— 从侧栏右沿起画,恰好只是
-     「顶栏 / agent 输出区」这一条分隔线。 */
 }
 .titlebar-brand {
   display: inline-flex;
@@ -191,22 +196,7 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 .app-body.sidebar-collapsed .sidebar { display: none; }
 
 /* ── Sidebar ─────────────────────────────────────────── */
-/* 侧栏 = 框架面(--surface-app),主区 = 纸面(--surface-content)。
-   两者必须能一眼分开:这是"有设计的 app"和"一堆白块"的分界线。 */
-.sidebar { width: var(--sidebar-width, 260px); flex: 0 0 var(--sidebar-width, 260px); display: flex; flex-direction: column; background: var(--surface-app); background-clip: padding-box; border-right: 1px solid transparent; padding: var(--space-xs) var(--space-xs) var(--space-xs); gap: var(--space-2xs); color: var(--text-default); position: relative; }
-/* 从侧栏延伸出与主区左侧圆角吻合的框架底色，壁纸态下也保持同一透明度。 */
-.sidebar::before, .sidebar::after {
-  content: "";
-  position: absolute;
-  left: 100%;
-  width: var(--radius-md);
-  height: var(--radius-md);
-  background-color: inherit;
-  mask-image: radial-gradient(circle at var(--corner-center), transparent calc(var(--radius-md) - 0.5px), #000 calc(var(--radius-md) + 0.5px));
-  pointer-events: none;
-}
-.sidebar::before { top: 0; --corner-center: bottom right; }
-.sidebar::after { bottom: 0; --corner-center: top right; }
+.sidebar { width: var(--sidebar-layout-width); flex: 0 0 var(--sidebar-layout-width); display: flex; flex-direction: column; border-right: 1px solid transparent; padding: var(--space-xs); gap: var(--space-2xs); color: var(--text-default); position: relative; }
 /* 侧栏右沿的拖拽手柄:跨在 sidebar 边界,鼠标变 ew-resize。
    手柄本身**不可见**：hover / 拖动时都不再冒出一条高亮竖条(以前 hover 变亮、active 变粗,
    看着像边界在闪)；唯一的反馈就是光标变成 ew-resize。 */
@@ -469,14 +459,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *   共用它,与会话态那条"尽可能宽"的输入卡解耦 —— 空态只有输入框,铺满整宽太散。
  *   想让空态更瘦/更宽只改这一处:660px(固定) / min(660px, 100%)(宽窗固定、窄窗跟着收) 都行。
  *   ⚠ min() 取的是两者中**较小**的那个:若百分比项一直小于像素项,像素值永远不会生效 */
-/* 主区统一绘制上沿和左沿，侧栏右缘保留的 1px 让出描边位置。 */
-.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; background: var(--surface-content); border: var(--rule-hair); border-width: 1px 0 0; overflow: hidden; display: flex; flex-direction: column; }
-.app-body:not(.sidebar-collapsed) .workspace {
-  margin-left: -1px;
-  border-left-width: 1px;
-  border-top-left-radius: var(--radius-md);
-  border-bottom-left-radius: var(--radius-md);
-}
+.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; border-top: 1px solid transparent; border-radius: var(--workspace-corner-radius) 0 0 var(--workspace-corner-radius); overflow: hidden; display: flex; flex-direction: column; }
 /* 右上角视图操作:做成实底小按钮(面 + 细边 + 微阴影)。
    以前是"裸图标 hover 才出一块灰",在纸面上像没画完的草稿。 */
 .workspace-actions { position: absolute; z-index: var(--z-raised); top: var(--space-md); right: var(--space-md); display: flex; gap: var(--space-2xs); }
@@ -856,9 +839,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  * 检查清单、代码预览），而它就开在会话流右侧 —— 透出太多时下面的正文会和面板内容
  * 叠在一起，两套字互相干扰，那是真的看不清。稳定可读优先于「透出壁纸」的观感。
  *
- * 档位以侧栏为参照系：侧栏 = --wallpaper-alpha-frame（alpha + 12），面板取
- * alpha + 18，比框架再高 6 个点。层次仍是「输出区最透 → 侧栏/页眉 → 面板最实」，
- * 拖滑块时两档同步平移，不会翻过来。min(100%, …) 兜住滑块拉满。
+ * 面板底色在壁纸表面不透明度的基础上加 18 个百分点，最高为 100%。
  *
  * 终端页是唯一例外（见本段末尾那条 :has 规则）：它的透明是用户点名要的，而
  * xterm 在 allowTransparency 下不再画 canvas 底，.terminal-stage 就是唯一的墙纸窗口 ——
@@ -2130,14 +2111,14 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 
 /* ── Responsive ──────────────────────────────────────── */
 @media (max-width: 60rem) {
-  .sidebar { width: 180px; flex-basis: 180px; }
+  .app-body { --sidebar-layout-width: 180px; }
   .inspector { width: 280px; }
   .workspace:has(.inspector:not(.hidden)) .workspace-actions { right: calc(280px + var(--space-md) + var(--space-xs)); }
   /* 窄屏宽度由上面这条定死，拖拽无效 → 手柄不出现，别给假的可拖感。 */
   .inspector-resize { display: none; }
 }
 @media (max-width: 40rem) {
-  .sidebar { width: 56px; flex-basis: 56px; }
+  .app-body { --sidebar-layout-width: 56px; }
   .brand span, .nav-item span:last-child, .project-group-name, .project-group-chevron, .sidebar-group-title, .sidebar-group-count, .sidebar-group-chevron, .task-title { display: none; }
   .brand { font-size: var(--text-sm); }
   .inspector { width: 100%; }
@@ -2243,12 +2224,13 @@ body.inspector-resizing * { cursor: ew-resize !important; }
    却又要能翻回去看见 —— 自动压缩若不落这一行,GUI 里它等于从未发生过。 */
 .thread-notice {
   align-self: center; box-sizing: border-box; width: 100%;
-  margin: var(--space-xs) 0 var(--space-md); padding: var(--space-2xs) var(--space-md);
+  padding: var(--space-2xs) var(--space-md);
   border-left: 2px solid var(--border-strong); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: var(--surface-sunken); color: var(--text-muted);
   font-size: var(--text-xs); line-height: 1.6; font-variant-numeric: tabular-nums;
   white-space: pre-wrap; word-break: break-word;
 }
+.compacted-history { margin: var(--space-xs) 0 var(--space-md); }
 .compacted-history > summary { cursor: pointer; }
 .compacted-history > div {
   margin-top: var(--space-xs);
