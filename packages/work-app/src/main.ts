@@ -1320,6 +1320,21 @@ function recordCrash(kind: string, detail: string): void {
   } catch { /* 记不下来也不能影响主流程 */ }
 }
 
+/*
+ * 主进程兜底：漏网的异常不该让整个窗口消失。
+ *
+ * Electron 主进程遇到未捕获异常默认直接退出，用户看到的就是「应用自己关了」，
+ * 而我们连一行记录都拿不到。这里记下现场并继续跑 —— 一个异常通常只影响当时那一次操作，
+ * 留着主进程至少还能让用户把话说完再重启。真·致命错误仍会被 Electron 自己带走，
+ * 我们只是多留一份证据。
+ */
+process.on('uncaughtException', (error) => {
+  recordCrash('main-uncaught', error instanceof Error ? (error.stack ?? error.message) : String(error));
+});
+process.on('unhandledRejection', (error) => {
+  recordCrash('main-unhandled-rejection', error instanceof Error ? (error.stack ?? error.message) : String(error));
+});
+
 function updateTaskFromAgent(envelope: HostEnvelope): void {
   const requestId = typeof envelope.requestId === 'string' ? envelope.requestId : undefined;
   const task = taskById(requestId);
@@ -1911,7 +1926,9 @@ function createWindow(): void {
     webPreferences: { preload: path.join(__dirname, 'renderer', 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   if (process.platform === 'win32') {
-    installWindowsFrameFix(windowRef);
+    // 这个子类回调在原生栈上跑，抛出的异常会以 0xc000041d 直接杀掉整个进程
+    // （见 windows-window-frame.ts 的注释）。装不上或中途降级都要留下现场。
+    installWindowsFrameFix(windowRef, (message) => recordCrash('window-frame-fix', message));
     windowRef.show();
   }
   windowRef.setMenuBarVisibility(false);
