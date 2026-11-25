@@ -23,7 +23,7 @@ export const zhCN = {
   'sidebar.search': '搜索 ({mod}+K)',
   'sidebar.theme': '切换主题',
   'sidebar.tasks': '任务',
-  'sidebar.recentTasks': '最近任务',
+  'sidebar.recentTasks': '最近',
   'sidebar.spaces': '空间',
   'sidebar.emptyTasks': '无任务',
   'sidebar.newTaskNoSpace': '新建无空间的任务',
@@ -1189,7 +1189,6 @@ export const zhCN = {
   'memory.scope.global': '全局',
   'memory.recall': '召回 {n} 次',
   'memory.updated': '更新 {when}',
-  'memory.entryCount': '{n} 条',
 
 } as const;
 
@@ -2374,7 +2373,6 @@ export const enUS: Record<LocaleKey, string> = {
   'memory.scope.global': 'Global',
   'memory.recall': 'recalled {n}×',
   'memory.updated': 'updated {when}',
-  'memory.entryCount': '{n} entries',
 
 };
 
