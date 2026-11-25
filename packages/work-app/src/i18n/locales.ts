@@ -411,6 +411,8 @@ export const zhCN = {
 
   // ── 消息气泡操作 ──
   'msg.copy': '复制内容',
+  'msg.showMore': '显示更多',
+  'msg.showLess': '收起',
   'msg.regenerate': '基于这条重新生成',
   'msg.branch': '从这里分叉出新会话',
   'msg.rollback': '回滚到这条消息之前',
@@ -517,6 +519,10 @@ export const zhCN = {
   'composer.truncated': '已截断',
   'composer.imageFallback': '图片',
   'composer.pastedImage': '粘贴图片-{stamp}.png',
+  'composer.foldText': '将长文本折叠为卡片',
+  'composer.editFoldedText': '编辑折叠的文本',
+  'composer.foldedText': '文本片段 · {n} 字符',
+  'composer.removeFoldedText': '移除文本片段',
   'composer.compactNeedsSession': '有对话记录后可压缩',
   'composer.compactUnchanged': '当前对话没有可压缩的内容',
   'composer.planMode': '计划模式',
@@ -1598,6 +1604,8 @@ export const enUS: Record<LocaleKey, string> = {
 
   // ── Message bubble actions ──
   'msg.copy': 'Copy',
+  'msg.showMore': 'Show more',
+  'msg.showLess': 'Show less',
   'msg.regenerate': 'Regenerate from here',
   'msg.branch': 'Branch into a new conversation from here',
   'msg.rollback': 'Roll back to before this',
@@ -1702,6 +1710,10 @@ export const enUS: Record<LocaleKey, string> = {
   'composer.truncated': 'Truncated',
   'composer.imageFallback': 'image',
   'composer.pastedImage': 'pasted-image-{stamp}.png',
+  'composer.foldText': 'Fold long text into a card',
+  'composer.editFoldedText': 'Edit folded text',
+  'composer.foldedText': 'Text snippet · {n} characters',
+  'composer.removeFoldedText': 'Remove text snippet',
   'composer.compactNeedsSession': 'Available after the conversation starts',
   'composer.compactUnchanged': 'There is no context to compact in this conversation',
   'composer.planMode': 'Plan mode',

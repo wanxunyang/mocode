@@ -5,7 +5,7 @@ import { isToolErrorOutput } from '../tools/result.js';
 import { jailResolve } from '../sandbox/index.js';
 import * as layout from '../ui/layout.js';
 import * as batch from '../ui/batch.js';
-import { displayWidth, padEndDisplay, summarizeToolCall, summarizeToolResult } from '../ui/render.js';
+import { summarizeToolCall, summarizeToolResult } from '../ui/render.js';
 import { renderChip } from '../attachments/image.js';
 import { t } from '../i18n/index.js';
 import { PROMPT } from './commands.js';
@@ -19,23 +19,6 @@ const SUMMARY_REPLAY_MAX_CHARS = 3000;
 
 /** side channel:history 中 user 消息的 index → 附件列表,供 renderHistory 复显文件名。runTurn 在 push 前设。 */
 export const messageAttachments = new Map<number, ImageAttachment[]>();
-
-export function formatUserMessage(lines: string[], trailingBlank = true): string {
-  const cols = layout.getGeo().cols;
-  const promptW = displayWidth(PROMPT);
-  const indent = ' '.repeat(promptW);
-  const { userBg, reset } = ui;
-  return (
-    lines
-      .map((l, i) => {
-        const prefix = i === 0 ? PROMPT : indent;
-        const full = prefix + l;
-        const padded = padEndDisplay(full, cols);
-        return `${userBg}${padded}${reset}`;
-      })
-      .join('\n') + (trailingBlank ? '\n\n' : '\n')
-  );
-}
 
 const toLf = (s: string): string => s.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
@@ -182,8 +165,7 @@ export function renderHistory(history: ChatMessage[], useLiveAttachments = true)
       // 上一条 agent 正文 → 本条用户气泡:contentWriteMdOnce 会裁掉 markdown 尾部空行,
       // 不归一的话气泡紧贴正文(实时对话由 REPL 循环顶部的 normalizeInputBoundary 保证恰好 1 条空行)。
       layout.normalizeInputBoundary();
-      const lines = textOf((m as { content?: unknown }).content).split('\n');
-      layout.contentWrite(formatUserMessage(lines));
+      layout.contentWriteUserMessage(textOf((m as { content?: unknown }).content), PROMPT);
       const atts = useLiveAttachments ? messageAttachments.get(idx) : undefined;
       if (atts && atts.length > 0) {
         for (const a of atts) {

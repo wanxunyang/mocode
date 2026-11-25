@@ -132,10 +132,12 @@
           </div>
           <div class="composer">
             <div id="attachment-list" class="attachment-list"></div>
+            <div id="composer-text-list" class="attachment-list composer-text-list"></div>
             <textarea id="prompt" rows="1" data-i18n-placeholder="composer.placeholder" data-i18n-aria="composer.promptLabel" aria-autocomplete="list" aria-haspopup="listbox" aria-controls="slash-picker"></textarea>
             <div class="composer-actions">
               <div class="left-actions">
                 <button class="plus-button icon-button-square" id="add-attachment" type="button" data-i18n-title="composer.addAttachment" data-i18n-aria="composer.addAttachment"><svg class="icon" data-icon="plus"></svg></button>
+                <button class="plus-button icon-button-square hidden" id="fold-composer-text" type="button" data-i18n-title="composer.foldText" data-i18n-aria="composer.foldText"><svg class="icon" data-icon="files"></svg></button>
                 <button class="permission-button" id="permission-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="permission-menu">
                   <svg class="icon" data-icon="shield"></svg><span class="permission-label" data-i18n="composer.permissionDefault">默认权限</span><svg class="icon permission-chevron" data-icon="chevron-down"></svg>
                 </button>
@@ -438,6 +440,16 @@
         </div>
       </section>
     </div>
+    <dialog id="composer-text-dialog" class="modal-card composer-text-dialog" aria-labelledby="composer-text-title">
+      <form method="dialog">
+        <header class="modal-head"><b id="composer-text-title" data-i18n="composer.editFoldedText">编辑折叠的文本</b></header>
+        <div class="modal-body"><textarea id="composer-text-input" spellcheck="false" aria-labelledby="composer-text-title" autofocus></textarea></div>
+        <footer class="modal-foot">
+          <button class="btn-ghost" type="submit" value="cancel" data-i18n="taskModal.cancel">取消</button>
+          <button class="btn-primary" type="submit" value="save" data-i18n="taskModal.save">保存</button>
+        </footer>
+      </form>
+    </dialog>
     <!-- xterm 是 UMD 包：渲染层没有打包器，靠这两个 <script> 把 Terminal / FitAddon 挂到 window。
          必须在 renderer.js 之前加载。copy-static.mjs 把这两个文件从 node_modules 拷到 dist/renderer/vendor。 -->
     <link rel="stylesheet" href="vendor/xterm.css" />

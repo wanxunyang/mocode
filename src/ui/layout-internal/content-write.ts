@@ -4,12 +4,13 @@
 import { stdout } from 'node:process';
 import { charWidth, truncateAnsi, ansiDisplayWidth, remapWrappedPoint } from '../render.js';
 import { ui } from '../theme.js';
+import { UserMessageView } from '../user-message.js';
 import * as content from '../content.js';
 import { reset as resetBatches, shiftBatchesAfter, shiftBatchesForReflow } from '../batch.js';
 import { renderMarkdownWithMeta } from '../markdown.js';
 import { state } from './state.js';
 import { isStdoutMuted } from '../output-sink.js';
-import { esc, cup, getGeo, setRegion, runningCaretPos } from './screen.js';
+import { esc, cup, getGeo, getEffectiveContentBottom, setRegion, runningCaretPos } from './screen.js';
 import { viewportAbsStart, repaintViewport } from './scroll.js';
 
 // ── 流式 markdown 渲染节流(2026-10-05)──
@@ -428,6 +429,49 @@ export function contentWriteMdOnce(s: string): void {
   if (state.scrollOffset === 0) repaintViewport();
 }
 
+/** 提交用户气泡并返回撤回时需要移除的行数，含此后追加的附件和分隔行。 */
+export function contentWriteUserMessage(text: string, prompt: string, trailingBlank = true): () => number {
+  if (!state.active || !ui.isTTY) {
+    contentWrite(`${prompt}${text}${trailingBlank ? '\n\n' : '\n'}`);
+    return () => 0;
+  }
+  if (state.mdActive) commitMd();
+  const g = getGeo();
+  const before = content.totalRows();
+  const rowsToRewind = content.appendUserMessage(new UserMessageView(text, prompt), g.cols);
+  if (trailingBlank) content.breakRow();
+  const total = content.totalRows();
+  if (state.scrollOffset > 0) {
+    state.scrollOffset = Math.max(
+      0,
+      Math.min(state.scrollOffset + total - before, total - getEffectiveContentBottom()),
+    );
+  }
+  syncContentCursor();
+  if (state.scrollOffset === 0) repaintViewport();
+  return rowsToRewind;
+}
+
+export function activateUserMessage(absLine: number): boolean {
+  const activate = content.userMessageActionAt(absLine);
+  if (!activate) return false;
+  if (state.mdActive) flushMdSegment();
+  const viewportStart = viewportAbsStart();
+  const result = activate(getGeo().cols);
+  if (!result) return false;
+  const { change, paged } = result;
+  shiftBatchesForReflow(change.start, change.oldCount, change.newCount);
+  // 翻段时给顶部的历史消息横幅留一行，以免遮住新段的第一行。
+  const start = paged ? Math.max(0, change.start - 1) : Math.min(viewportStart, change.start + change.newCount - 1);
+  const height = getEffectiveContentBottom();
+  const maxOffset = Math.max(0, content.totalRows() - height);
+  state.scrollOffset = Math.max(0, maxOffset - start);
+  state.selection = null;
+  syncContentCursor();
+  repaintViewport();
+  return true;
+}
+
 /** 清空内容区(保留底栏):全屏清 + 重设区域 + 续写位归 (1,1) + 清缓冲 + 回尾。底栏由调用方随后重画。 */
 export function clearContent(): void {
   if (!state.active) return;
@@ -483,8 +527,7 @@ export function rewindContent(rowsToRewind: number): void {
   if (!state.active || rowsToRewind <= 0) return;
   content.rewind(rowsToRewind);
   const g = getGeo();
-  state.contentRow = Math.max(g.contentTop, state.contentRow - rowsToRewind);
-  state.contentCol = 1;
+  syncContentCursor();
   // 钳 scrollOffset:不能让 viewport 视点超出新 totalRows
   const maxOff = Math.max(0, content.totalRows() - g.contentBottom);
   state.scrollOffset = Math.min(state.scrollOffset, maxOff);
@@ -796,7 +839,7 @@ function remapLineForReflow(line: number, change: content.ReflowChange): number 
   return change.start + Math.round(relative * Math.max(0, change.newCount - 1));
 }
 
-/** 终端尺寸变化后更新正文布局。列宽变化时先重排欢迎块、再重排 markdown 段;仅高度变化时只重算屏幕锚点。 */
+/** 终端尺寸变化后更新正文布局。列宽变化时依次重排欢迎块、markdown 段和用户气泡。 */
 export function reflowContentForResize(cols: number, colsChanged: boolean): void {
   // 节流后 mdBuf 可能仍有未渲的 chunk:reflowMarkdown 拿 segment.source(上次 setLines 时
   // 的 source)按新列宽重排,若 source 滞后于 mdBuf,重排的是旧文本,而紧接着的一次
@@ -841,6 +884,11 @@ export function reflowContentForResize(cols: number, colsChanged: boolean): void
     // 滚动回看时保持原窗口尾部的语义锚点，不因段行数变化跳到最新内容。
     state.scrollOffset = Math.max(0, Math.min(total - mappedViewportEnd - 1, Math.max(0, total - g.contentBottom)));
   }
+  syncContentCursor();
+}
+
+function syncContentCursor(): void {
+  const g = getGeo();
   state.contentRow = Math.min(content.committedRows() + 1, g.contentBottom);
   const currentRaw = content.currentRowRaw();
   state.contentCol = currentRaw === null ? 1 : ansiDisplayWidth(currentRaw) + 1;
@@ -848,7 +896,7 @@ export function reflowContentForResize(cols: number, colsChanged: boolean): void
   if (activeStart !== null) {
     // segmentStartRow 始终描述“回尾视图”中的段起点；即便用户正在滚动回看，
     // 后续流式 chunk 也应继续按尾部坐标推进，不能把历史 viewport 的 offset 算进来。
-    const tailViewportStart = Math.max(0, total - g.contentBottom);
+    const tailViewportStart = Math.max(0, content.totalRows() - g.contentBottom);
     state.segmentStartRow = Math.max(1, Math.min(g.contentBottom, activeStart - tailViewportStart + 1));
   }
 }

@@ -56,6 +56,7 @@ import {
 } from './scroll.js';
 import {
   contentWrite,
+  activateUserMessage,
   contentInsertAfter,
   contentDeleteFrom,
   contentReplaceLine,
@@ -92,6 +93,7 @@ export {
 } from './scroll.js';
 export {
   contentWrite,
+  contentWriteUserMessage,
   writeBanner,
   rewriteBanner,
   bannerHeight,
@@ -447,6 +449,11 @@ function handleMouseEvent(e: mouse.MouseEvent): void {
     // 否则原行为:清选区。batch 反查通过 content lineAt + dynamic import(避免 layout↔batch 循环依赖)。
     const absClick = state.selection.anchorLine; // 起止同行同列,取任一;未拖动时 line = anchor = end
     const colClick = state.selection.anchorCol;
+    const inStickyBanner = e.row === 1 && state.scrollOffset > 0 && content.lastUserMessageBefore(absClick);
+    if (!inStickyBanner && activateUserMessage(absClick)) {
+      repaint();
+      return;
+    }
     void (async (): Promise<void> => {
       try {
         // 代码块复制按钮:命中 header 右侧「复制」即把代码原文写剪贴板(优先于选区/batch 展开)。

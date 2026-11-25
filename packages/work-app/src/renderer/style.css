@@ -1343,6 +1343,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .message.user .message-content { display: flex; flex-direction: column; align-items: flex-end; max-width: 80%; position: relative; }
 .message.user .message-body {
   display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 11px 15px;
   background: var(--surface-app);
   border: var(--rule-hair);
@@ -1354,6 +1356,23 @@ textarea::placeholder { color: var(--text-subtle); }
   word-break: break-word;
   overflow-wrap: anywhere;
 }
+.user-message-preview { --preview-lines: 12; }
+.message-body:not(.is-expanded) .user-message-preview { max-height: calc(var(--preview-lines) * 1lh); overflow: clip; }
+.user-message-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  margin-top: var(--space-xs);
+  padding: 0;
+  color: var(--text-default);
+  font-size: var(--text-sm);
+}
+.user-message-toggle[hidden] { display: none; }
+.user-message-toggle:hover { color: var(--text-strong); }
+.user-message-toggle .icon { width: 14px; height: 14px; }
+.user-message-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.user-message-ellipsis { color: var(--text-default); line-height: 1; }
+.message-body.is-expanded .user-message-ellipsis { display: none; }
 /* 用户消息的操作按钮 hover 时显示在气泡下方 */
 .message.user .message-label { padding: var(--space-2xs) 0 0; }
 /* 助手消息 = 署名行(头像 + 名称) | 正文 | 操作按钮，全部共享同一条左右边界。
@@ -1806,6 +1825,9 @@ textarea::placeholder { color: var(--text-subtle); }
 /* ── Attachments / image preview ───────────────────────── */
 .attachment-list { display: flex; flex-wrap: wrap; gap: var(--space-2xs); padding: var(--space-2xs) var(--space-sm) 0; }
 .attachment-list:empty { display: none; }
+.composer-text-list { max-height: 100px; overflow-y: auto; }
+.composer-text-chip { padding: 4px 6px; border: 0; background: transparent; text-align: left; }
+.composer-text-chip:hover { background: var(--surface-hover); }
 .attachment-chip { display: flex; align-items: center; gap: var(--space-2xs); max-width: 280px; padding: 4px; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--text-default); font-size: var(--text-2xs); }
 .attachment-preview { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2xs); padding: 0; text-align: left; }
 .attachment-preview.image-preview-trigger .image-thumb { width: 32px; height: 32px; flex: 0 0 32px; border-radius: var(--radius-sm); }
@@ -2423,6 +2445,10 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .modal { position: fixed; z-index: var(--z-modal); inset: 0; display: grid; place-items: center; padding: var(--space-md); background: var(--color-scrim); backdrop-filter: blur(8px); animation: fade-in var(--dur-short) var(--ease-out) both; }
 .modal.hidden { display: none; }
 .modal-card { width: min(460px, 92%); max-height: 86vh; display: flex; flex-direction: column; overflow: hidden; border: var(--rule-hair); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-raised); animation: dialog-in var(--dur-short) var(--ease-out) both; }
+.composer-text-dialog { width: min(680px, 92vw); margin: auto; padding: 0; }
+.composer-text-dialog:not([open]) { display: none; }
+.composer-text-dialog::backdrop { background: var(--color-scrim); }
+#composer-text-input { height: min(50vh, 420px); max-height: none; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-sunken); }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-sm) var(--space-md); border-bottom: var(--rule-soft); font-family: var(--font-display); font-size: var(--text-md); font-weight: 500; letter-spacing: -0.01em; color: var(--color-ink); }
 .modal-head .icon-button { width: 26px; height: 26px; }
 .modal-body { padding: var(--space-md); display: grid; gap: var(--space-md); overflow: auto; }

@@ -3,7 +3,7 @@
  *
  * 存折行后的物理行,每行自洽带色,供 layout.repaintViewport 单行直出、无需继承 SGR 状态。
  * contentWrite 逐字符喂入(feedChar / feedSgr / breakRow);setLines 替换当前段(md 流式渲染用)。
- * markdown 段额外保留未折行 source，终端列宽变化时可重新渲染对应物理行；普通行仍沿用原模型。
+ * markdown 和用户消息保留未折行的文本，终端列宽变化时可重排；其它行仍沿用原模型。
  *
  * **SGR 自洽模型**:每行存 `rowStartSgr + curRaw + \x1B[0m`:
  *  - rowStartSgr:本行起始时继承的活跃 SGR 前缀(来自上一行末状态);
@@ -19,6 +19,7 @@
  * 上限 20000 行防无限增长(超限丢头部,批量 trim)。
  */
 import type { RenderedCodeBlock } from './markdown.js';
+import type { UserMessageView } from './user-message.js';
 
 const MAX_ROWS = 20000;
 
@@ -32,6 +33,7 @@ interface ReflowSegment {
   start: number;
   rowCount: number;
   source: string;
+  userMessage?: UserMessageView;
   /** 段内代码块定位(相对行号 + 复制按钮列 + 原文),随每次 setLines/reflow 重算,供鼠标命中复制。 */
   codeBlocks?: RenderedCodeBlock[];
 }
@@ -61,9 +63,11 @@ let segMark: {
 /** rows 头部裁剪后同步修正可重排段；被裁掉一部分的段失去完整逻辑边界，直接作废。 */
 function shiftReflowSegmentsAfterHeadTrim(removed: number): void {
   if (removed <= 0) return;
-  reflowSegments = reflowSegments
-    .filter((segment) => segment.start >= removed)
-    .map((segment) => ({ ...segment, start: segment.start - removed }));
+  reflowSegments = reflowSegments.filter((segment) => {
+    if (segment.start < removed) return false;
+    segment.start -= removed;
+    return true;
+  });
   if (segMark) {
     if (segMark.rowIdx < removed) {
       reflowSegments = reflowSegments.filter((segment) => segment.id !== segMark?.reflowId);
@@ -224,8 +228,60 @@ export function setLines(lines: string[], source?: string, codeBlocks?: Rendered
   hasCurrent = false;
 }
 
+export function appendUserMessage(view: UserMessageView, cols: number): () => number {
+  if (hasCurrent && curRaw) breakRow();
+  const segment: ReflowSegment = {
+    id: nextSegmentId++,
+    start: rows.length,
+    rowCount: 0,
+    source: '',
+    userMessage: view,
+  };
+  const lines = view.render(cols);
+  segment.rowCount = lines.length;
+  // 提交前先登记段，使头部裁剪能同步更新它的起点。
+  reflowSegments.push(segment);
+  setLines(lines);
+  ensureCurrentRow();
+  return () => (reflowSegments.includes(segment) ? totalRows() - segment.start : 0);
+}
+
+export function userMessageActionAt(
+  absLine: number,
+): ((cols: number) => { change: ReflowChange; paged: boolean } | undefined) | undefined {
+  const segment = reflowSegments.find((item) => item.userMessage?.hasAction(absLine - item.start));
+  const view = segment?.userMessage;
+  if (!segment || !view) return undefined;
+  const row = absLine - segment.start;
+  return (cols) => {
+    if (!reflowSegments.includes(segment)) return undefined;
+    const action = view.activate(row);
+    if (!action) return undefined;
+    return { change: replaceReflowRows(segment, view.render(cols)), paged: action !== 'toggle' };
+  };
+}
+
+function replaceReflowRows(segment: ReflowSegment, next: string[]): ReflowChange {
+  const start = Math.max(0, Math.min(rows.length, segment.start));
+  const oldCount = Math.max(0, Math.min(segment.rowCount, rows.length - start));
+  const oldLines = rows.slice(start, start + oldCount);
+  rows.splice(start, oldCount, ...next);
+  const delta = next.length - oldCount;
+  segment.start = start;
+  segment.rowCount = next.length;
+  if (delta !== 0) {
+    for (const later of reflowSegments) {
+      if (later.id !== segment.id && later.start >= start + oldCount) later.start += delta;
+    }
+    if (segMark && segMark.reflowId !== segment.id && segMark.rowIdx >= start + oldCount) {
+      segMark.rowIdx += delta;
+    }
+  }
+  return { start, oldCount, newCount: next.length, delta, oldLines, newLines: next };
+}
+
 /**
- * 按新列宽重排所有仍保有完整 markdown 源的段。
+ * 按新列宽重排仍保有完整原文的 markdown 段及用户气泡。
  *
  * 每个 change 的 start 都是应用前面 change 后的当前绝对行坐标，调用方可据此逐段修正
  * batch/选区等物理行索引。普通 contentWrite 行仍保持原物理行语义，不参与重排。
@@ -237,35 +293,12 @@ export function reflowMarkdown(
   const width = Math.max(1, Math.floor(cols));
   const changes: ReflowChange[] = [];
   for (const segment of [...reflowSegments].sort((a, b) => a.start - b.start)) {
-    if (!segment.source) continue;
-    const start = Math.max(0, Math.min(rows.length, segment.start));
-    const oldCount = Math.max(0, Math.min(segment.rowCount, rows.length - start));
-    const oldLines = rows.slice(start, start + oldCount);
-    const rendered = render(segment.source, width);
+    if (!segment.source && !segment.userMessage) continue;
+    const rendered = segment.userMessage ? segment.userMessage.render(width) : render(segment.source, width);
     const next = Array.isArray(rendered) ? rendered : rendered.lines;
     segment.codeBlocks = Array.isArray(rendered) ? [] : rendered.codeBlocks;
-    rows.splice(start, oldCount, ...next);
-    const delta = next.length - oldCount;
-    segment.start = start;
-    segment.rowCount = next.length;
-    if (delta !== 0 || oldLines.some((line, index) => line !== next[index])) {
-      changes.push({
-        start,
-        oldCount,
-        newCount: next.length,
-        delta,
-        oldLines,
-        newLines: [...next],
-      });
-    }
-    if (delta !== 0) {
-      for (const later of reflowSegments) {
-        if (later.id !== segment.id && later.start >= start + oldCount) later.start += delta;
-      }
-      if (segMark && segMark.reflowId !== segment.id && segMark.rowIdx >= start + oldCount) {
-        segMark.rowIdx += delta;
-      }
-    }
+    const change = replaceReflowRows(segment, next);
+    if (change.delta !== 0 || change.oldLines.some((line, index) => line !== next[index])) changes.push(change);
   }
   const headTrim = trimRows();
   if (headTrim > 0) {
@@ -340,7 +373,9 @@ export function normalizeTrailingBlankRows(count: number): void {
     rows.push(rowStartSgr + curRaw + '\x1B[0m');
   }
   const isBlank = (line: string): boolean => line.replace(/\x1b\[[0-9;]*m/g, '').trim().length === 0;
-  while (rows.length > 0 && isBlank(rows[rows.length - 1])) rows.pop();
+  const lastSegment = reflowSegments.at(-1);
+  const minLength = lastSegment?.userMessage ? lastSegment.start + lastSegment.rowCount : 0;
+  while (rows.length > minLength && isBlank(rows[rows.length - 1])) rows.pop();
   for (let i = 0; i < Math.max(0, count); i++) rows.push('\x1B[0m');
   curSgr = '';
   rowStartSgr = '';
@@ -389,8 +424,8 @@ export function replaceLine(abs: number, line: string): void {
 
 /**
  * 找「绝对行索引 < absStart 的最近一条用户消息」的文本(用于滚动回看时的「我刚发的
- * 请求」sticky banner)。算法:从 absStart - 1 往上扫,识别「用户气泡行」(由 repl
- * formatUserMessage 写入,剥 SGR 后首字符 = ❯);再从此行往下吞连续的同类行
+ * 请求」sticky banner)。算法:从 absStart - 1 往上扫,识别「用户气泡行」
+ * (剥 SGR 后首字符 = ❯);再从此行往下吞连续的同类行
  * 收集多行消息,join('\n')。
  *
  * 检测 user-bubble 行靠「剥 SGR 后以 ❯ 开头」而非 userBg SGR 前缀:rowStartSgr 继承自

@@ -67,13 +67,7 @@ import type { ToolRouteGroupName } from '../config/profiles.js';
 import { PROMPT, buildSlashCommands, LLM_ERROR_HINT_KEYS, isCommandShape, suggestCommand } from './commands.js';
 import { dispatchCommand } from './commands/registry.js';
 import { settlePlanStatus, refreshStatusBase, runningStateFor } from './status-bar.js';
-import {
-  messageAttachments,
-  formatUserMessage,
-  textOf,
-  queryHistoryFromMessages,
-  renderHistory,
-} from './message-format.js';
+import { messageAttachments, textOf, queryHistoryFromMessages, renderHistory } from './message-format.js';
 import {
   startRunningListener,
   stopRunningListener,
@@ -158,12 +152,10 @@ function syncPendingAttachChips(): void {
 
 // ── onRunningKey / onRunningMousePaste / startRunningListener / stopRunningListener 已移到 ./running-input.ts ──
 
-// formatUserMessage 已移到 ./message-format.ts
-
 /** 把多行提交输入回显进内容区(❯ 首行,续行按 prompt 宽度缩进)。仅 TUI 态回显(非 TTY 由 readline 自带回显)。 */
-function echoInput(lines: string[], trailingBlank = true): void {
-  if (!layout.isActive()) return;
-  layout.contentWrite(formatUserMessage(lines, trailingBlank));
+function echoInput(text: string, trailingBlank = true): () => number {
+  if (!layout.isActive()) return () => 0;
+  const rowsToRewind = layout.contentWriteUserMessage(text, PROMPT, trailingBlank);
   // 多模态附件:每张一行 chip 跟在 user bubble 后(原 /rollback /resume 复显一致);
   // 被降采样的图下一行给完整说明(脚栏只有 ↓WxH badge,正式归属处要说清原图尺寸)。
   for (const a of pendingAttachments) {
@@ -176,16 +168,13 @@ function echoInput(lines: string[], trailingBlank = true): void {
       layout.contentWrite(`  ${ui.yellow}${msg}${ui.reset}\n`);
     }
   }
-  // 有附件时 formatUserMessage 的尾空行落在 chip 之前(气泡→空行→chip),chip 与 agent
+  // 有附件时气泡的尾空行落在 chip 之前(气泡→空行→chip),chip 与 agent
   // 正文之间还需补一个空行,否则回复紧贴截图 chip(无附件时尾空行本就是分隔,不用补)。
   if (pendingAttachments.length > 0) layout.contentWrite('\n');
-  // 用户气泡会填满终端整列宽；Windows Terminal 在末列进入 pending-wrap 后，紧随的 LF
-  // 偶尔只更新内部滚屏状态，导致上一轮耗时行与新气泡暂时黏连。缓冲中的物理行始终正确，
-  // 提交后立即按缓冲重绘，避免必须等滚动或 Agent 结束时的 repaint 才显示正确边界。
-  layout.repaintViewport();
   // chip 已在气泡下正式回显 → 清脚栏 pending 提示(不清 pendingAttachments:路由未完成,
   // flush 在 runTurn 里;若 500ms 撤回窗口内被 recall,rewindContent 后会重新 sync 回来)。
   if (pendingAttachments.length > 0) layout.setPendingAttachChips([], '');
+  return rowsToRewind;
 }
 
 /**
@@ -835,7 +824,7 @@ export async function startRepl(
         runtime,
         () =>
           drainSteeringMessages().map((text) => {
-            echoInput(text.split('\n'));
+            echoInput(text);
             queryHistory.push(text);
             terminalTurn?.addUser(text);
             return text;
@@ -1071,7 +1060,7 @@ export async function startRepl(
     // 命令被刻意改写成别的内容后转发给 agent(如 /init)。这类不算"未知命令"。
     let forwardToAgent = false;
     // 语言命令把视觉分隔放在确认文案之后；避免回显后先空一行、下一条命令却紧贴确认。
-    echoInput(input, cmd !== '/language');
+    const rowsToRewind = echoInput(joined, cmd !== '/language');
     const state = runningStateFor(cmd);
     const placeholder = state.placeholder;
     refreshStatusBase(history);
@@ -1179,18 +1168,13 @@ export async function startRepl(
       continue; // 与其他命令一致:回 INPUT 态由循环顶部的 normalizeInputBoundary + enterInputMode 负责
     }
 
-    // N 行 message + 2 行尾随空(含 \n\n 留下的 open current 行) + 每附件 1 行 chip
-    // + 每降采样附件 1 行完整说明 + 有附件时 chip 区与 agent 正文间的 1 行分隔空行。
-    const downscaledCount = pendingAttachments.filter((a) => a.downscaledFrom).length;
-    const bubbleRows =
-      input.length + 2 + pendingAttachments.length + downscaledCount + (pendingAttachments.length > 0 ? 1 : 0);
     // 排队消息入队时即已确认 → 跳过 500ms 撤回窗口,直接发送。
     const shouldCommit = await awaitPendingRecall(input);
     if (!shouldCommit) {
       // 撤回:气泡从内容区擦掉 + 行放回输入框(下轮 promptWithSlashMenu 经 initialLines 消费)+ 切回 INPUT 视觉。
       // pendingAttachments **保留** —— 撤回的是输入文本不是意图,再发时随消息一起带走
       // (runTurn 入口的 pendingAttachments.flush 仍按现有逻辑把附件塞进 userInput)。
-      layout.rewindContent(bubbleRows);
+      layout.rewindContent(rowsToRewind());
       pendingPrefill = input;
       syncPendingAttachChips(); // 撤回:echoInput 清掉的脚栏 chip 按保留的 pendingAttachments 恢复
       layout.enterInputMode(t('repl.idle'));
@@ -1207,7 +1191,7 @@ export async function startRepl(
       // queryHistory 在 runTurn 前已 push,撤回的 query 未真正执行,撤销;
       // pendingAttachments 保留(路由完成前未 flush),再发时随消息一起带走。
       queryHistory.pop();
-      layout.rewindContent(bubbleRows);
+      layout.rewindContent(rowsToRewind());
       pendingPrefill = input;
       syncPendingAttachChips(); // 撤回:脚栏 chip 按保留的 pendingAttachments 恢复
       layout.enterInputMode(t('repl.idle'));

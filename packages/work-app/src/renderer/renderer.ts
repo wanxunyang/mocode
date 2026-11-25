@@ -11,6 +11,7 @@ import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-pr
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
+import { isLongComposerText, mergeComposerText } from './composer-text.js';
 import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
 import { initPanels, handlePanelEvent, renderPanel, requestPanelCommand, type PanelKind } from './panels.js';
 import { initSourceControl, refreshSourceControl, reopenSourceControl, closeSourceControl, type GitRepoView, type GitStatusView, type SourceControlTarget } from './source-control.js';
@@ -124,6 +125,7 @@ function applyLanguage(): void {
   // 系统提示行（「上下文已压缩」）是生成时按当时语言写死的文案 —— 结构存在 data-notice 里，
   // 这里就地按新语言重算一次，否则切语言后会话流里会残留旧语言的句子。
   relabelNotices();
+  conversation.querySelectorAll<HTMLButtonElement>('.user-message-toggle').forEach(relabelUserMessageToggle);
   renderAttachments();
   // 改动清单卡片的标题 / title / aria 也是生成时写死的 → 就地按新语言重画一遍
   // （卡片挂在各自那条助手消息尾部，没法靠「清签名 + 重建」统一重生成）。
@@ -350,6 +352,10 @@ const permissionMenu = $('#permission-menu');
 const permissionItems = Array.from(permissionMenu.querySelectorAll<HTMLButtonElement>('[data-auto-approve]'));
 const slashPanel = $('#slash-picker');
 const attachmentList = $('#attachment-list'); const searchPanel = $('#search-panel'); const searchInput = $('#search-input') as HTMLInputElement;
+const composerTextList = $('#composer-text-list');
+const foldComposerTextButton = $('#fold-composer-text');
+const composerTextDialog = $<HTMLDialogElement>('#composer-text-dialog');
+const composerTextInput = $<HTMLTextAreaElement>('#composer-text-input');
 const contextUsageEl = $('#context-usage') as HTMLButtonElement;
 const contextUsagePopover = $('#context-usage-popover');
 const contextUsageDetailsEl = $('#context-usage-details');
@@ -2073,6 +2079,48 @@ let userTurnIndex = 0;
  */
 const messageText = new WeakMap<HTMLElement, string>();
 const messageAttachments = new WeakMap<HTMLElement, Attachment[]>();
+const userMessageViews = new WeakMap<HTMLElement, HTMLElement>();
+
+function relabelUserMessageToggle(toggle: HTMLButtonElement): void {
+  toggle.querySelector('span')!.textContent = t(toggle.getAttribute('aria-expanded') === 'true' ? 'msg.showLess' : 'msg.showMore');
+}
+
+function setUserMessageExpanded(toggle: HTMLButtonElement, expanded: boolean): void {
+  toggle.parentElement?.classList.toggle('is-expanded', expanded);
+  toggle.setAttribute('aria-expanded', String(expanded));
+  relabelUserMessageToggle(toggle);
+}
+
+function userMessageBody(message: HTMLElement, text: string): HTMLElement {
+  const body = document.createElement('div');
+  body.className = 'message-body';
+  const preview = document.createElement('div');
+  preview.className = 'user-message-preview';
+  preview.id = `user-message-text-${userTurnIndex}`;
+  const fullText = document.createElement('div');
+  fullText.textContent = text;
+  preview.append(fullText);
+  const ellipsis = document.createElement('div');
+  ellipsis.className = 'user-message-ellipsis';
+  ellipsis.textContent = '…';
+  ellipsis.setAttribute('aria-hidden', 'true');
+  ellipsis.hidden = true;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'user-message-toggle';
+  toggle.hidden = true;
+  toggle.setAttribute('aria-controls', preview.id);
+  toggle.innerHTML = `<span></span>${icon('chevron-down')}`;
+  body.append(preview, ellipsis, toggle);
+  setUserMessageExpanded(toggle, false);
+  toggle.addEventListener('click', () => {
+    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+    setUserMessageExpanded(toggle, expanded);
+    if (!expanded) toggle.scrollIntoView({ block: 'nearest' });
+  });
+  userMessageViews.set(message, fullText);
+  return body;
+}
 
 function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] = []): HTMLElement {
   setEmptyStateVisible(false);
@@ -2087,13 +2135,11 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
     activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
     // 用户消息：纯气泡，无头像/标签，灰色背景右对齐
     const wrapper = document.createElement('div'); wrapper.className = 'message-content';
-    const body = document.createElement('div'); body.className = 'message-body';
-    body.textContent = text;
     const label = document.createElement('div'); label.className = 'message-label';
     label.innerHTML = '<div class="message-actions"></div>';
     // 图片独立于文字气泡：纯图片消息不留空白文本框，复制/回滚仍只针对文字。
     if (images.length) wrapper.append(imageGallery(images, 'message-image'));
-    if (text) wrapper.append(body);
+    if (text) wrapper.append(userMessageBody(message, text));
     wrapper.append(label);
     message.append(wrapper);
     // 用户消息的「复制 + 编辑/回滚」:userIndex 是它在会话里的序号,截断时靠它告诉主进程停在哪。
@@ -2991,7 +3037,7 @@ function showApproval(taskId: string, payload: Record<string, unknown>, intent?:
   }
 }
 function setRunning(running: boolean): void {
-  const hasDraft = Boolean(promptInput.value.trim() || attachments.length);
+  const hasDraft = composerHasDraft();
   const stop = running && !hasDraft;
   if (stop !== sendButton.classList.contains('stop')) sendButton.innerHTML = icon(stop ? 'square' : 'paper-airplane');
   sendButton.classList.toggle('stop', stop);
@@ -3001,7 +3047,14 @@ function setRunning(running: boolean): void {
   permissionButton.disabled = running || isCompacting(viewingTaskId()) || submittingPrompt;
   if (permissionButton.disabled) hidePermissionMenu();
 }
-function resizePrompt(): void { promptInput.style.height = 'auto'; promptInput.style.height = `${Math.min(promptInput.scrollHeight, 128)}px`; setRunning(isRunning(viewingTaskId())); }
+function resizePrompt(): void {
+  promptInput.style.height = 'auto';
+  const height = promptInput.scrollHeight;
+  promptInput.style.height = `${Math.min(height, 128)}px`;
+  const canFold = isLongComposerText(promptInput.value) || (height > 128 && Boolean(promptInput.value.trim()));
+  foldComposerTextButton.classList.toggle('hidden', !canFold);
+  setRunning(isRunning(viewingTaskId()));
+}
 
 /**
  * 输入卡变高/变矮时，若用户本来就在底部，把会话重新贴到底。
@@ -3189,7 +3242,7 @@ function renderAttachments(): void {
     chip.append(remove);
     attachmentList.append(chip);
   });
-  setRunning(isRunning(viewingTaskId()));
+  renderComposerText();
 }
 
 /* ── 按会话隔离的输入框草稿 ──────────────────────────────
@@ -3201,30 +3254,96 @@ function renderAttachments(): void {
  * `composerTaskId` 那一份。切会话的入口不止一处（updateState 的选中态变化、switchToTask、
  * clearWorkspace），统一在这里换算 —— 各调用点只管说「现在该是谁」，不各自搬内容。
  */
-interface ComposerDraft { text: string; attachments: Attachment[] }
+interface ComposerDraft { text: string; parts: string[]; attachments: Attachment[] }
 const drafts = new Map<string, ComposerDraft>();
+let composerTextParts: string[] = [];
 /** 输入框此刻承载的是哪个任务的草稿；`''` = 还没归属任何任务（空态下敲的字）。 */
 let composerTaskId = '';
 
+function composerHasDraft(): boolean {
+  return Boolean(promptInput.value.trim() || composerTextParts.length || attachments.length);
+}
+
+function snapshotComposer(): ComposerDraft {
+  return { text: promptInput.value, parts: [...composerTextParts], attachments: [...attachments] };
+}
+
+function renderComposerText(): void {
+  composerTextList.replaceChildren();
+  composerTextParts.forEach((text, index) => {
+    const chip = document.createElement('span');
+    chip.className = 'attachment-chip';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'file-attachment composer-text-chip';
+    edit.title = t('composer.editFoldedText');
+    edit.innerHTML = `<span class="file-attachment-icon">${icon('files')}</span><span class="file-attachment-name"></span>`;
+    edit.querySelector('.file-attachment-name')!.textContent = t('composer.foldedText', { n: text.length });
+    edit.addEventListener('click', () => editComposerText(index));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'attachment-remove';
+    remove.title = t('composer.removeFoldedText');
+    remove.setAttribute('aria-label', remove.title);
+    remove.innerHTML = icon('close');
+    remove.addEventListener('click', () => {
+      composerTextParts.splice(index, 1);
+      renderComposerText();
+      promptInput.focus({ preventScroll: true });
+    });
+    chip.append(edit, remove);
+    composerTextList.append(chip);
+  });
+  setRunning(isRunning(viewingTaskId()));
+}
+
+function foldComposerText(text: string): void {
+  if (!text.trim()) return;
+  composerTextParts.push(text);
+  promptInput.value = '';
+  renderComposerText();
+  promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+  promptInput.focus({ preventScroll: true });
+}
+
+function editComposerText(index: number): void {
+  const text = composerTextParts[index];
+  if (text === undefined) return;
+  const taskId = composerTaskId;
+  composerTextInput.value = text;
+  composerTextDialog.querySelector('form')!.onsubmit = (event: SubmitEvent) => {
+    if (!(event.submitter instanceof HTMLButtonElement) || event.submitter.value !== 'save') return;
+    if (composerTaskId !== taskId || composerTextParts[index] !== text) return;
+    event.preventDefault();
+    if (composerTextInput.value.trim()) composerTextParts[index] = composerTextInput.value;
+    else composerTextParts.splice(index, 1);
+    composerTextDialog.close();
+    renderComposerText();
+    promptInput.focus({ preventScroll: true });
+  };
+  composerTextDialog.showModal();
+}
+
 /** 把输入框现状存回它的归属任务（空白内容等于没有草稿，别留空壳）。 */
 function stashComposer(): void {
-  const text = promptInput.value;
   // 任务已经被删掉时不留草稿：否则同 id 复用、或删完再切回来，会诈尸出一段无主的输入。
   // `''` 桶（还没选中任务时敲的字）照留：用户切去看别的会话再回来，写了一半的要求还在。
   const alive = composerTaskId === '' || (state?.tasks ?? []).some((task) => task.id === composerTaskId);
-  if (!alive || (!text.trim() && !attachments.length)) drafts.delete(composerTaskId);
-  else drafts.set(composerTaskId, { text, attachments: [...attachments] });
+  if (!alive || !composerHasDraft()) drafts.delete(composerTaskId);
+  else drafts.set(composerTaskId, snapshotComposer());
 }
 
 /** 把输入框切到某个任务的草稿：先存旧的，再装回目标的（没有就清空）。 */
 function syncComposerTo(taskId: string | undefined): void {
   if ((taskId ?? '') === composerTaskId) return;
+  composerTextDialog.close();
   slashPicker.hide();
   hidePermissionMenu();
   stashComposer();
   composerTaskId = taskId ?? '';
   const draft = drafts.get(composerTaskId);
   promptInput.value = draft?.text ?? '';
+  composerTextParts = draft ? [...draft.parts] : [];
   attachments = draft ? [...draft.attachments] : [];
   renderAttachments();
   // 高度按文本重算（切到一条长草稿时不能停在单行高度上）。
@@ -3237,6 +3356,7 @@ function clearComposerFor(taskId: string): void {
   drafts.delete(taskId);
   if (composerTaskId !== taskId) return;
   promptInput.value = '';
+  composerTextParts = [];
   attachments = [];
   renderAttachments();
   resizePrompt();
@@ -3589,7 +3709,32 @@ function scheduleConvRail(force = false): void {
  * 增(addMessage)、删(回滚重建 / 重新生成截断 / 切任务清空)都能自动跟上,
  * 少一处漏调用就少一个"点数对不上"的 bug。只看直接子节点(childList,不带 subtree):
  * 流式写入发生在 .message-body 内部,不该触发轨道重建。 */
-new MutationObserver(() => { scheduleConvRail(); requestScrollSync(); }).observe(conversation, { childList: true });
+const userMessageResize = new ResizeObserver((entries) => {
+  for (const { target, contentRect } of entries) {
+    const preview = target.parentElement;
+    if (!preview?.isConnected) continue;
+    const style = getComputedStyle(preview);
+    const maxHeight = Number(style.getPropertyValue('--preview-lines')) * parseFloat(style.lineHeight);
+    const overflow = contentRect.height > maxHeight + 0.5;
+    const toggle = preview.parentElement!.querySelector<HTMLButtonElement>('.user-message-toggle')!;
+    const ellipsis = preview.parentElement!.querySelector<HTMLElement>('.user-message-ellipsis')!;
+    toggle.hidden = !overflow;
+    ellipsis.hidden = !overflow;
+  }
+});
+new MutationObserver((records) => {
+  for (const record of records) {
+    record.removedNodes.forEach((node) => {
+      const text = node instanceof HTMLElement ? userMessageViews.get(node) : undefined;
+      if (text && !conversation.contains(node)) userMessageResize.unobserve(text);
+    });
+    record.addedNodes.forEach((node) => {
+      const text = node instanceof HTMLElement ? userMessageViews.get(node) : undefined;
+      if (text && conversation.contains(node)) userMessageResize.observe(text);
+    });
+  }
+  scheduleConvRail(); requestScrollSync();
+}).observe(conversation, { childList: true });
 // 视口尺寸变了要重算间距上限(窄窗 / 拖侧栏 / 开 inspector 都会改会话高度)。
 new ResizeObserver(() => { scheduleConvRail(true); requestScrollSync(); }).observe(conversation);
 let userScrolled = false;
@@ -3838,8 +3983,8 @@ async function regenerate(): Promise<void> {
     if (messages[i]!.classList.contains('user')) { userIndex = i; break; }
   }
   if (userIndex < 0) { showToast('warn', t('toast.noUserMsg')); return; }
-  const userText = messages[userIndex]!.querySelector('.message-body')?.textContent ?? '';
   const user = messages[userIndex]!;
+  const userText = messageText.get(user) ?? '';
   const regenerationUserIndex = Number(user.dataset.userIndex ?? '');
   if (!viewing || !Number.isInteger(regenerationUserIndex) || regenerationUserIndex < 0) {
     showToast('warn', t('toast.noUserMsg'));
@@ -4035,15 +4180,21 @@ async function addImageFile(file: File, fallbackName = t('composer.imageFallback
   }
 }
 
-/** 粘贴图片（Ctrl/Cmd+V）—— 剪贴板里的位图没有文件名,按时间戳生成一个。 */
-function setupPasteImage(): void {
+/** 长文本粘贴先按原光标位置插入，再把这段草稿折成卡片。 */
+function setupComposerPaste(): void {
   promptInput.addEventListener('paste', (event) => {
     const files = Array.from(event.clipboardData?.items ?? [])
       .filter((item) => item.kind === 'file' && /^image\//.test(item.type))
       .map((item) => item.getAsFile())
       .filter((file): file is File => !!file);
-    // 没有图片就走浏览器默认粘贴(纯文本),不拦截
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      const text = event.clipboardData?.getData('text/plain');
+      if (!text || !isLongComposerText(text)) return;
+      event.preventDefault();
+      const { value, selectionStart, selectionEnd } = promptInput;
+      foldComposerText(value.slice(0, selectionStart) + text + value.slice(selectionEnd));
+      return;
+    }
     event.preventDefault();
     const now = new Date();
     const stamp = [now.getHours(), now.getMinutes(), now.getSeconds()]
@@ -4058,7 +4209,11 @@ function setupPasteImage(): void {
     })();
   });
 }
-setupPasteImage();
+setupComposerPaste();
+foldComposerTextButton.addEventListener('click', () => foldComposerText(promptInput.value));
+composerTextDialog.addEventListener('close', () => {
+  if (!composerTextDialog.open) composerTextInput.value = '';
+});
 
 /* ── Drag & drop files into composer ──────────────────── */
 function setupDragDrop(): void {
@@ -4126,7 +4281,7 @@ function openConvSearch(): void {
     if (!needle) { status.textContent = ''; return; }
     const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
     conversation.querySelectorAll<HTMLElement>('.message-body').forEach((body) => {
-      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      const walker = document.createTreeWalker(body.querySelector('.user-message-preview') ?? body, NodeFilter.SHOW_TEXT);
       const texts: Text[] = [];
       let node: Node | null; while ((node = walker.nextNode())) texts.push(node as Text);
       for (const text of texts) {
@@ -4159,6 +4314,11 @@ function openConvSearch(): void {
     hits.forEach((el) => el.classList.remove('conv-search-current'));
     const current = hits[cursor]!;
     current.classList.add('conv-search-current');
+    const preview = current.closest<HTMLElement>('.user-message-preview');
+    if (preview && current.getBoundingClientRect().bottom > preview.getBoundingClientRect().bottom) {
+      const toggle = preview.parentElement?.querySelector<HTMLButtonElement>('.user-message-toggle');
+      if (toggle) setUserMessageExpanded(toggle, true);
+    }
     current.scrollIntoView({ block: 'center', behavior: 'smooth' });
     status.textContent = `${cursor + 1} / ${hits.length}`;
   }
@@ -4270,12 +4430,12 @@ function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
 
 async function submit(): Promise<void> {
   if (submittingPrompt) return;
-  const rawPrompt = promptInput.value;
-  const prompt = rawPrompt.trim();
-  const command = parseComposerCommand(prompt);
+  const snapshot = snapshotComposer();
+  const prompt = mergeComposerText(snapshot.parts, snapshot.text).trim();
+  const command = !snapshot.parts.length && parseComposerCommand(prompt);
   if (command) { executeComposerCommand(command); return; }
   if (isCompacting(viewingTaskId())) { showToast('info', t('composer.commandBusy')); return; }
-  const batch = [...attachments];
+  const batch = snapshot.attachments;
   if (!prompt && !batch.length) return;
   const submittedDraftId = composerTaskId;
   let task = selectedTask();
@@ -4298,8 +4458,9 @@ async function submit(): Promise<void> {
       if (next) updateState(next);
     }
     // 只消费本次提交的快照。异步建任务或命名时新写的文字继续留在相应草稿里。
-    const submittedDraft = composerTaskId === submittedDraftId ? { text: promptInput.value, attachments } : drafts.get(submittedDraftId);
-    if (submittedDraft?.text === rawPrompt && submittedDraft.attachments.length === batch.length
+    const submittedDraft = composerTaskId === submittedDraftId ? snapshotComposer() : drafts.get(submittedDraftId);
+    if (submittedDraft?.text === snapshot.text && submittedDraft.parts.length === snapshot.parts.length
+      && submittedDraft.parts.every((part, i) => part === snapshot.parts[i]) && submittedDraft.attachments.length === batch.length
       && submittedDraft.attachments.every((attachment, i) => attachment === batch[i])) {
       clearComposerFor(submittedDraftId);
     }
@@ -8773,7 +8934,7 @@ sendButton.addEventListener('mousedown', (event) => {
 sendButton.addEventListener('click', () => {
   if (slashPicker.executeSelected()) return;
   const viewing = viewingTaskId();
-  if (isRunning(viewing) && !promptInput.value.trim() && !attachments.length) { window.mocode.send({ type: 'cancel', id: viewing }); return; }
+  if (isRunning(viewing) && !composerHasDraft()) { window.mocode.send({ type: 'cancel', id: viewing }); return; }
   promptInput.focus({ preventScroll: true });
   void submit();
 });
@@ -8789,7 +8950,7 @@ window.addEventListener('resize', () => {
   positionToolsMenu();
 });
 window.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composerTextDialog.open) return;
   const cmd = event.ctrlKey || event.metaKey;
   // ? 打开 cheatsheet(Shift + / 在大多数键盘上是 ?)
   // 注意判空:cheatsheetEl 首次按下时还是 null,写成 `cheatsheetEl?.classList.contains('hidden')`
