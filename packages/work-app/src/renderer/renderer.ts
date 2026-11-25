@@ -436,10 +436,8 @@ interface TaskStream {
   planExpanded?: boolean;
   /** 完成态的停留计时器：全部完成先展示再收起，不瞬间消失。 */
   planTimer?: ReturnType<typeof setTimeout> | null;
-  /** 运行中按 Tab 排到下一轮的消息条数（host 的 nextTurn 队列在本任务的镜像）。 */
-  queuedTurns?: number;
-  /** 运行中已并入本轮的补充条数（message_received 事件回填，UI 只用于提示行）。 */
-  joinedTurns?: number;
+  /** 运行中按 Tab 排到下一轮的消息原文（host 的 nextTurn 队列在本任务的镜像，逐条对齐）。 */
+  queuedMessages: string[];
 }
 const streams = new Map<string, TaskStream>();
 
@@ -448,7 +446,7 @@ function streamFor(taskId: string): TaskStream {
   if (!stream) {
     stream = {
       items: [], running: false, contextUsage: null, turnUsage: null, sessionUsage: null, sessionAddsTurn: false,
-      pendingApproval: null, status: null, startedAt: null, plan: null,
+      pendingApproval: null, status: null, startedAt: null, plan: null, queuedMessages: [],
     };
     streams.set(taskId, stream);
   }
@@ -4538,7 +4536,8 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
         startAssistantTurn();
       }
       if (delivery === 'next-turn') {
-        stream.queuedTurns = (stream.queuedTurns ?? 0) + 1;
+        // 排队行要回答「排的是哪句话」：原文只有渲染层知道，host 只回队列长度。
+        stream.queuedMessages.push(prompt || batch[0]?.name || '');
         renderComposerQueue();
       }
       window.mocode.send({
@@ -4560,12 +4559,7 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
 function endTaskRun(taskId: string): void {
   clearRunWatchdog(taskId);
   const stream = streams.get(taskId);
-  if (stream) {
-    stream.running = false;
-    // 「已并入本轮 N 条」是本轮的账，本轮结束就翻篇；排队数要留着——
-    // host 收尾会立刻接下一条，那条的 run_started 才负责减一。
-    stream.joinedTurns = 0;
-  }
+  if (stream) stream.running = false;
   if (viewingTaskId() === taskId) {
     setRunning(false);
     slashPicker.refresh();
@@ -4643,24 +4637,19 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     case 'run_started':
       // 「工具组路由」本身就是一次 LLM 调用 —— 首个 thinking 到来前的空窗必须有人交代。
       applyStatus(stream, viewing, busyStatus('starting', 'status.analyzing'));
-      // 计数按「轮」记账：新的一轮开始，上一轮的并入数归零；若此时队列里还有货，
-      // 说明这一轮正是从队列里取出来的一条（host 收尾时 shift 了一条），队列数减一。
-      stream.joinedTurns = 0;
-      stream.queuedTurns = Math.max(0, (stream.queuedTurns ?? 0) - 1);
-      if (viewing) renderComposerQueue();
+      // 新的一轮开跑 = host 刚把队首那条取出来，排队行同步弹掉它。
+      if (stream.queuedMessages.length) {
+        stream.queuedMessages.shift();
+        if (viewing) renderComposerQueue();
+      }
       break;
     case 'message_received': {
-      // host 回的是此刻队列的真实长度，渲染层据此显示「并入本轮 N / 排到下一轮 N」。
-      // 不再每次弹 toast：连发几条时 toast 会盖住输入区，而这一行本身已经持续可见。
-      const queued = typeof payload.queued === 'number' ? payload.queued : 0;
-      if (payload.delivery === 'next-turn') {
-        // 队列长度由 host 给，最准。
-        stream.queuedTurns = queued;
-      } else {
-        // 并入本轮是累加的：`pending` 只表示「还没被下一个 step 取走」，
-        // 被取走后归零，用它当计数会让提示行在下一步凭空消失。
-        stream.joinedTurns = (stream.joinedTurns ?? 0) + 1;
-      }
+      // 只有 Tab（排到下一轮）与排队行有关；并入本轮的那条不再有任何提示。
+      if (payload.delivery !== 'next-turn') break;
+      // host 的队列长度是真源：本地多了是残留，砍掉；少了说明缺原文，占位补齐。
+      const total = typeof payload.queued === 'number' ? payload.queued : stream.queuedMessages.length;
+      if (stream.queuedMessages.length > total) stream.queuedMessages.length = total;
+      while (stream.queuedMessages.length < total) stream.queuedMessages.push('');
       if (viewing) renderComposerQueue();
       break;
     }
@@ -4941,6 +4930,8 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     // 否则按钮停在停止图标上，用户以为还在跑。
     case 'run_idle':
       settleTurnUsage(stream, taskId, null);
+      // 空闲 = host 队列已空，镜像没有理由继续留着。
+      stream.queuedMessages.length = 0;
       applyStatus(stream, viewing, statusFromTask(selectedTask()));
       endTaskRun(taskId);
       if (viewing) finish();
@@ -5062,7 +5053,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   // 输入框跟着会话走：切过来只显示这个会话自己的草稿（文本 + 待发送附件），
   // 别把上一个会话敲了一半的话带过来（切回去时它也还在）。
   syncComposerTo(taskId);
-  // 队列提示行跟着任务走：切回来要还原这个任务自己的「并入 N / 排队 N」。
+  // 排队行跟着任务走：切回来要还原这个任务自己排的那几句。
   renderComposerQueue();
   // 系统提示行（.thread-notice）也算会话内容：只有压缩记录时不该显示空态。
   setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
@@ -5806,23 +5797,33 @@ function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
 }
 
 /**
- * 运行中追加消息的「去向」提示行。
+ * 运行中的排队行：Tab 发的那条会在本轮收尾后再跑。
  *
- * 为什么需要它：Enter 与 Tab 在运行中都是「发一句」，但对当前轮的影响完全不同——一个并进
- * 本轮、一个排到下一轮。没有这行提示，用户无法预测按下之后会发生什么，只能靠记忆。
- * 只显示非零的计数；两个都是 0 时整行隐藏，空闲态不占位。
+ * 只回答一件事——「排在后面的是哪句话」。整行显示「下一轮」标签 + 消息原文（单行截断），
+ * 多条时右侧补 +N；没有排队时整行隐藏，空闲态不占位。
  */
 function renderComposerQueue(): void {
   const viewing = viewingTaskId();
-  const stream = viewing ? streams.get(viewing) : undefined;
-  const joined = stream?.joinedTurns ?? 0;
-  const queued = stream?.queuedTurns ?? 0;
-  const parts: string[] = [];
-  if (joined > 0) parts.push(t('composer.steeringPending', { n: String(joined) }));
-  if (queued > 0) parts.push(t('composer.steeringQueued', { n: String(queued) }));
-  composerQueue.classList.toggle('hidden', parts.length === 0);
-  composerQueue.textContent = parts.join(' · ');
-  composerQueue.title = t('composer.steeringHint');
+  const queued = (viewing ? streams.get(viewing)?.queuedMessages : undefined) ?? [];
+  composerQueue.classList.toggle('hidden', queued.length === 0);
+  if (!queued.length) { composerQueue.replaceChildren(); composerQueue.removeAttribute('title'); return; }
+  const [first, ...rest] = queued;
+  const tag = document.createElement('span');
+  tag.className = 'composer-queue-tag';
+  tag.textContent = t('composer.queuedBadge');
+  const text = document.createElement('span');
+  text.className = 'composer-queue-text';
+  text.textContent = first || t('composer.queueUnknown');
+  const nodes: HTMLElement[] = [tag, text];
+  if (rest.length) {
+    const more = document.createElement('span');
+    more.className = 'composer-queue-tag';
+    more.textContent = `+${rest.length}`;
+    nodes.push(more);
+  }
+  composerQueue.replaceChildren(...nodes);
+  // 悬停看全部排队内容（截断后正文看不全时靠它）。
+  composerQueue.title = queued.map((item) => item || t('composer.queueUnknown')).join('\n');
 }
 
 /** 给刚发的排队消息打一个「下一轮」标记，让它和本轮的气泡区分开。 */

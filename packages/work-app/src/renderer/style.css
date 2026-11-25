@@ -589,9 +589,12 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .composer-mode-row.hidden { display: none; }
 .composer-mode-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 500; }
 .composer-mode-badge .icon { width: 13px; height: 13px; }
-/* 运行中追加消息的去向提示：与计划模式同一条视觉带，但用中性色——它是状态说明，不是模式徽标。 */
-.composer-queue-row { color: var(--text-muted); font-size: var(--text-2xs); padding-left: 2px; }
+/* 运行中的排队行：一行「下一轮」标签 + 消息原文（单行截断），没有排队时整行隐藏。 */
+.composer-queue-row { align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--text-2xs); padding-left: 2px; }
 .composer-queue-row.hidden { display: none; }
+.composer-queue-tag { flex: none; padding: 1px 6px; border-radius: var(--radius-full); background: var(--surface-sunken); font-weight: 500; }
+.composer-queue-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* 排到下一轮的用户气泡：左侧一条虚线与「下一轮」角标，和本轮追加的消息区分开。 */
 .message.user.is-queued .message-content { border-left: 2px dashed var(--border-default); padding-left: var(--space-sm); }
 .message-queued-badge { display: inline-flex; align-items: center; padding: 1px 6px; margin-right: 6px; border-radius: var(--radius-full); background: var(--surface-sunken); color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; }
