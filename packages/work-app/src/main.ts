@@ -31,6 +31,7 @@ import {
   type RawSessionRecord,
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
+import { installWindowsFrameFix } from './windows-window-frame.js';
 import { compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
@@ -1839,6 +1840,7 @@ function createWindow(): void {
     width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: systemDark ? '#1b1c1f' : '#ffffff', autoHideMenuBar: true,
     ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
     ...(process.platform === 'win32' ? {
+      show: false,
       titleBarStyle: 'hidden' as const,
       // 37 = titlebar 38px 减去 1px 底边线：overlay 若盖满 38，按钮区那段就缺少
       // .titlebar 的 border-bottom，肉眼可见一条断口。
@@ -1846,6 +1848,10 @@ function createWindow(): void {
     } : {}),
     webPreferences: { preload: path.join(__dirname, 'renderer', 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
+  if (process.platform === 'win32') {
+    installWindowsFrameFix(windowRef);
+    windowRef.show();
+  }
   windowRef.setMenuBarVisibility(false);
   // file:// 窗口必须显式放行 media（语音输入）和 clipboard-sanitized-write（复制按钮）。
   // 后者只允许用户主动写入系统剪贴板，不开放 clipboard-read；其它权限仍一律拒绝。

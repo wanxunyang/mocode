@@ -156,6 +156,8 @@ const ptyNative = nativeOf('node-pty', '.node').concat(nativeOf('node-pty', '.dl
 check(ptyNative.length > 0, `node-pty 原生件已解包（${ptyNative.length} 个）`);
 if (process.platform === 'win32') {
   check(ptyNative.some((file) => /winpty|conpty/i.test(file)), 'node-pty 带 Windows 的 conpty/winpty 后端');
+  const frameNative = nativeOf('@koromix/koffi-win32-x64', '.node');
+  check(frameNative.length > 0, 'Windows 窗框修复的 Koffi 原生件已解包');
 }
 // 语音识别：sherpa-onnx-node 的 .node 在平台子包里（optionalDependencies）。
 const voiceNative = nativeOf('sherpa-onnx-node', '.node')

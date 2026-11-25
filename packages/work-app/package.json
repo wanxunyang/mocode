@@ -44,6 +44,9 @@
     "sherpa-onnx-node": "^2.0.1",
     "three": "^0.187.0"
   },
+  "optionalDependencies": {
+    "koffi": "3.3.8"
+  },
   "build": {
     "appId": "com.mocode.work",
     "copyright": "Copyright © MoCode",
