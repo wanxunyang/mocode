@@ -9006,9 +9006,8 @@ async function renderSettingsSection(): Promise<void> {
   if (!settingsSection) return;
   const meta = SETTINGS_SECTIONS.find((item) => item.id === settingsActiveSection) ?? SETTINGS_SECTIONS[0]!;
   if (settingsSectionTitle) settingsSectionTitle.textContent = t(meta.labelKey);
-  // 用量是图表页（热力图 / 环形 / 折线），760px 的常规卡片宽度会把它挤成三条竖线；
-  // 其它分类都是行列表，保持原宽度。
-  settingsModal?.querySelector('.settings-card')?.classList.toggle('is-wide', settingsActiveSection === 'usage');
+  // 卡片宽度对所有分类统一：切分类时不能改尺寸。用量页的图表自带横向滚动，
+  // 早年按分类加宽的效果是「点用量 → 窗口突然放大一圈」，已去掉。
   settingsNav?.querySelectorAll<HTMLButtonElement>('.settings-nav-item').forEach((button) => {
     const active = button.dataset.section === settingsActiveSection;
     button.classList.toggle('active', active);
