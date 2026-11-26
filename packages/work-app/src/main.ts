@@ -77,6 +77,21 @@ import {
   readCatalogSnapshot,
   refreshCatalog,
 } from './catalog.js';
+// 提供商（端点 + 凭据）与「拉端点全部模型」。与 core 的 src/config/providers.ts、
+// src/models/provider-models.ts 同契约、各持一份实现（work-app 不跨包 import core）。
+import {
+  countPresetsByProvider,
+  deleteProvider,
+  listPresetFiles,
+  listProviders,
+  maskProviderKey,
+  migrateProvidersFromPresets,
+  readProvider,
+  saveProvider,
+  summarizeProvider,
+  syncPresetsToProvider,
+} from './provider-store.js';
+import { fetchProviderModels } from './provider-models.js';
 import {
   AgentHostClient,
   resolveMocodeHostLaunchSpec,
@@ -453,6 +468,8 @@ interface ModelDescriptor {
   reasoningEffort: EffortValue;
   reasoning: ReasoningCapability;
   isActive: boolean;
+  /** 归属的提供商 id；缺省 = 未归档（老预设）。renderer 按它归组。 */
+  providerId?: string;
 }
 
 /**
@@ -580,6 +597,7 @@ function describePreset(preset: WorkPresetFile, isActive: boolean): ModelDescrip
     reasoningEffort: preset.reasoningEffort ?? 'auto',
     reasoning: reasoningCapabilityForPreset(preset),
     isActive,
+    ...(preset.providerId ? { providerId: preset.providerId } : {}),
   };
 }
 
@@ -614,6 +632,44 @@ function readPresetFile(name: string): PresetFile | null {
   return readWorkPreset(presetPathFor(name));
 }
 
+/** 预设名上限 32（与 core 的 NAME_RE 一致）。 */
+const PRESET_NAME_MAX = 32;
+
+/**
+ * `<providerId>-<modelId>` → 不冲突的合法预设名。
+ *
+ * 必须先截断再查重：长模型名（gemini-3.1-pro-preview-11-2026）截到 32 字符后，
+ * 同一家厂商的多个版本会撞成同一个名字，后写的静默覆盖先写的。
+ */
+function uniquePresetNameFor(providerId: string, modelId: string, taken: Set<string>): string {
+  const base =
+    `${providerId}-${modelId}`
+      .replace(/[^a-zA-Z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, PRESET_NAME_MAX)
+      .replace(/-+$/, '') || 'preset';
+  const safe = PRESET_NAME_RE.test(base) ? base : 'preset';
+  if (!taken.has(safe)) return safe;
+  for (let i = 2; i < 1000; i += 1) {
+    const suffix = `-${i}`;
+    const candidate = `${safe.slice(0, PRESET_NAME_MAX - suffix.length).replace(/-+$/, '')}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  return `${safe.slice(0, 20)}-${Date.now() % 100000}`;
+}
+
+/** 从端点返回的模型信息里挑出预设要保存的能力标记（与 core 的 addCatalogModel 同字段）。 */
+function collectCapabilities(model: Record<string, unknown>): NonNullable<WorkPresetFile['capabilities']> {
+  const caps: NonNullable<WorkPresetFile['capabilities']> = {};
+  if (typeof model.reasoning === 'boolean') caps.reasoning = model.reasoning;
+  if (Array.isArray(model.reasoningOptions)) {
+    caps.reasoningOptions = model.reasoningOptions as NonNullable<WorkPresetFile['capabilities']>['reasoningOptions'];
+  }
+  if (typeof model.toolCall === 'boolean') caps.toolCall = model.toolCall;
+  if (typeof model.attachment === 'boolean') caps.attachment = model.attachment;
+  return caps;
+}
+
 /** 把一个预设激活（写 config + .active + process.env），供新建/编辑后自动生效使用。 */
 function activatePreset(name: string, draft: PresetDraft): void {
   try { writeUserConfig(presetConfigPatch(draft)); } catch { /* 写 config 失败不阻断 .active */ }
@@ -634,7 +690,20 @@ function savePresetFromRenderer(input: {
 }): { ok: boolean; message: string; name?: string } {
   const name = String(input.name ?? '').trim();
   if (!PRESET_NAME_RE.test(name)) return { ok: false, message: tMain('main.preset.nameInvalid') };
-  const normalized = normalizeWorkPresetDraft((input.draft ?? {}) as Partial<PresetDraft>);
+  // 归属提供商时用 provider 的端点/协议/key 覆盖表单值：预设是冗余存储，但用户编辑的是
+  // 「模型」而不是「端点」——表单在归属态下会把 URL/key 藏起来，这里必须从 provider 补齐，
+  // 否则空字段会让 normalize 报错（或被旧值静默填回去）。
+  const rawDraft = { ...(input.draft as Partial<PresetDraft> | undefined) };
+  const providerId = typeof rawDraft?.providerId === 'string' && rawDraft.providerId ? rawDraft.providerId : '';
+  if (providerId) {
+    const owner = readProvider(providerId);
+    if (!owner) return { ok: false, message: tMain('main.provider.missing', { id: providerId }) };
+    rawDraft.provider = owner.protocol;
+    rawDraft.baseURL = owner.baseURL;
+    rawDraft.apiKey = owner.apiKey;
+    rawDraft.anthropicPromptCache = owner.anthropicPromptCache;
+  }
+  const normalized = normalizeWorkPresetDraft(rawDraft as Partial<PresetDraft>);
   if (!normalized.ok) return { ok: false, message: tMain(normalized.message as Parameters<typeof tMain>[0]) };
   const draft = normalized.value;
 
@@ -1920,6 +1989,18 @@ function createWindow(): void {
       // 37 = titlebar 38px 减去 1px 底边线：overlay 若盖满 38，按钮区那段就缺少
       // .titlebar 的 border-bottom，肉眼可见一条断口。
       titleBarOverlay: { color: TRANSPARENT_OVERLAY, symbolColor: systemDark ? '#f5f5f5' : '#202124', height: 37 },
+      // 去掉窗口四周那圈 8px「白边」的唯一纯 Electron 手段。
+      //
+      // Windows 给可缩放窗口保留一圈非客户区：实测 Win32 窗口 1296x828 / 客户区 1280x820，
+      // frame L=8 T=0 R=8 B=8。那圈是**透明**的——不读 backgroundColor，只透出后面的桌面再叠一层
+      // DWM 投影，在浅色壁纸下就读成白边（拖到笔记本屏幕上尤其明显）。
+      // thickFrame:false 让 Win32 窗口矩形正好等于客户区（frame 全 0），
+      // 而原生最小化/最大化/关闭三枚按钮仍由 titleBarOverlay 提供。
+      // 代价：失去原生拖边缩放（resizable 仍为 true，只是没有系统热区）。
+      // 绝不要改用 Koffi 回调改 WM_NCCALCSIZE 来修这圈像素：真人拖动会以 0xc000041d
+      // (STATUS_FATAL_USER_CALLBACK_EXCEPTION) 杀掉主进程，见 014dc9f 与
+      // tests/work-app/windows-frame-native-hook-guard.test.ts。
+      thickFrame: false,
     } : {}),
     webPreferences: { preload: path.join(__dirname, 'renderer', 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
@@ -2891,6 +2972,128 @@ function installIpc(): void {
     }
     return result;
   });
+  // ── 提供商（端点 + 凭据）──
+  // 与 core 的 /provider 命令同一份磁盘契约：~/.mocode/providers/<id>.json。
+  // 预设仍完整冗余 baseURL/apiKey，所以这里所有写路径都要考虑「名下预设是否要跟着改」。
+  ipcMain.handle('work:list-providers', () => {
+    const counts = countPresetsByProvider(modelsDir());
+    return {
+      ok: true,
+      providers: listProviders().map((provider) => summarizeProvider(provider, counts.get(provider.id) ?? 0)),
+      // 有未归档预设时 UI 需要提示「可一键归组」，否则用户不知道为什么老模型不在任何提供商下。
+      unowned: listPresetFiles(modelsDir()).filter((item) => !item.preset.providerId).length,
+    };
+  });
+  // 读单个提供商（含明文 key）供编辑表单回填；理由同 work:get-model：掩码回填会把掩码存回去。
+  ipcMain.handle('work:get-provider', (_event, id: string) => {
+    const provider = readProvider(String(id ?? ''));
+    if (!provider) return { ok: false, message: tMain('main.provider.notExist', { id: String(id ?? '') }) };
+    return { ok: true, provider: { ...provider, apiKeyMasked: maskProviderKey(provider.apiKey) } };
+  });
+  ipcMain.handle('work:save-provider', (_event, payload: Record<string, unknown>) => {
+    const id = String(payload?.id ?? '').trim();
+    const previous = id ? readProvider(id) : null;
+    const saved = saveProvider({
+      id,
+      name: String(payload?.name ?? ''),
+      baseURL: String(payload?.baseURL ?? ''),
+      protocol: String(payload?.protocol ?? 'openai'),
+      apiKey: String(payload?.apiKey ?? ''),
+      anthropicPromptCache: payload?.anthropicPromptCache !== false,
+      ...(previous ? { createdAt: previous.createdAt } : {}),
+    });
+    if (!saved.ok) return { ok: false, message: tMain(saved.message as Parameters<typeof tMain>[0]) };
+    // 改端点或 key 后必须把名下预设重写一遍：预设是冗余存储，不同步就会拿旧 key 请求。
+    const synced = syncPresetsToProvider(saved.value, modelsDir());
+    if (synced > 0) {
+      // 当前激活预设若在同步范围内，运行环境也要跟着换 key。
+      const activeName = readActivePreset();
+      if (activeName) {
+        const activePreset = readWorkPreset(path.join(modelsDir(), `${activeName}.json`));
+        if (activePreset?.providerId === saved.value.id) {
+          applyPresetEnv(activePreset);
+          writeUserConfig(presetConfigPatch(activePreset));
+          restartAllAgents();
+        }
+      }
+    }
+    const counts = countPresetsByProvider(modelsDir());
+    return { ok: true, provider: summarizeProvider(saved.value, counts.get(saved.value.id) ?? 0), synced };
+  });
+  ipcMain.handle('work:delete-provider', (_event, id: string) => {
+    const providerId = String(id ?? '');
+    const provider = readProvider(providerId);
+    if (!provider) return { ok: false, message: tMain('main.provider.notExist', { id: providerId }) };
+    // 不级联删预设：删预设要用户显式确认，这里只断归属。
+    const ok = deleteProvider(providerId);
+    if (!ok) return { ok: false, message: tMain('main.provider.deleteFail', { id: providerId }) };
+    const owned = listPresetFiles(modelsDir()).filter((item) => item.preset.providerId === providerId).length;
+    return { ok: true, message: tMain('main.provider.deleted', { id: providerId }), unowned: owned };
+  });
+  // 拉端点的全部模型（openai 兼容 GET {base}/models；anthropic GET {base}/v1/models 翻页）。
+  ipcMain.handle('work:fetch-provider-models', async (_event, payload: Record<string, unknown>) => {
+    const id = String(payload?.id ?? '').trim();
+    // 支持两种用法：已保存的 id（用磁盘上的 key），或表单里尚未保存的临时端点。
+    const stored = id ? readProvider(id) : null;
+    const protocol = String(payload?.protocol ?? stored?.protocol ?? 'openai');
+    const baseURL = String(payload?.baseURL ?? stored?.baseURL ?? '');
+    const apiKey = String(payload?.apiKey ?? stored?.apiKey ?? '');
+    const result = await fetchProviderModels({
+      protocol: protocol === 'anthropic' ? 'anthropic' : protocol === 'google' ? 'google' : 'openai',
+      baseURL,
+      apiKey,
+    });
+    if (!result.ok) return { ok: false, failure: result.failure, message: result.message };
+    // 已经添加过的模型要标出来，UI 才能置灰而不是重复添加。
+    const existing = new Set(
+      listPresetFiles(modelsDir())
+        .filter((item) => (id ? item.preset.providerId === id : false))
+        .map((item) => item.preset.model),
+    );
+    return {
+      ok: true,
+      models: result.models.map((model) => ({ ...model, alreadyAdded: existing.has(model.id) })),
+    };
+  });
+  // 批量添加：一次把勾选的模型写成预设（每个模型一个文件，命名 <providerId>-<modelId>）。
+  ipcMain.handle('work:add-provider-models', (_event, payload: Record<string, unknown>) => {
+    const id = String(payload?.id ?? '').trim();
+    const provider = readProvider(id);
+    if (!provider) return { ok: false, message: tMain('main.provider.notExist', { id }) };
+    const models = Array.isArray(payload?.models) ? (payload.models as Array<Record<string, unknown>>) : [];
+    if (models.length === 0) return { ok: false, message: tMain('main.provider.noModels') };
+    const dir = modelsDir();
+    const taken = new Set(listPresetFiles(dir).map((item) => item.name));
+    const added: string[] = [];
+    for (const model of models) {
+      const modelId = String(model.id ?? '').trim();
+      if (!modelId) continue;
+      const contextWindow = Number(model.contextWindow ?? 0);
+      const name = uniquePresetNameFor(provider.id, modelId, taken);
+      const draft: PresetDraft = {
+        provider: provider.protocol,
+        baseURL: provider.baseURL,
+        apiKey: provider.apiKey,
+        model: modelId,
+        contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? Math.floor(contextWindow) : 128000,
+        anthropicPromptCache: provider.anthropicPromptCache,
+        reasoningEffort: 'auto',
+        providerId: provider.id,
+        ...(typeof model.maxTokens === 'number' && model.maxTokens > 0 ? { maxTokens: Math.floor(model.maxTokens) } : {}),
+        ...(model.reasoningOptions ? { capabilities: collectCapabilities(model) } : {}),
+      };
+      try {
+        writePresetFile(name, draft);
+      } catch (error) {
+        return { ok: false, message: tMain('main.preset.writeFail', { msg: (error as Error).message }) };
+      }
+      taken.add(name);
+      added.push(name);
+    }
+    if (added.length === 0) return { ok: false, message: tMain('main.provider.noModels') };
+    // 第一次添加且当前没有激活预设时，顺手把第一个设为当前 —— 与新增模型表单的默认行为一致。
+    return { ok: true, added, message: tMain('main.provider.added', { n: added.length }) };
+  });
   ipcMain.handle('work:get-settings', () => readSettings());
   ipcMain.handle('work:set-settings', (_event, patch: Record<string, unknown>) => {
     if (!patch || typeof patch !== 'object') return readSettings();
@@ -3511,6 +3714,21 @@ app.whenReady().then(async () => {
   // 启动时先让 .active 预设覆盖 config 裸键 —— 必须在 agent 启动之前，
   // 否则 host 会带着 config 里那个可能已过时的 LLM_MODEL 启动。
   applyActivePreset();
+  // 存量迁移：把已有预设按「协议 + host」归并成提供商并盖上 providerId。
+  // 必须早于 installIpc，否则首屏「模型」分区会看到一堆未归档预设、用户以为丢了。
+  // 幂等：已有 provider 文件就什么都不做，也不会重复备份。
+  try {
+    const migrated = migrateProvidersFromPresets({ modelsDir: modelsDir() });
+    if (migrated && migrated.presetsUpdated > 0) {
+      pushRenderer('work:agent-event', {
+        type: 'event', event: 'host_log',
+        payload: {
+          code: 'providers_migrated',
+          message: `[MoCode] ${tMain('main.provider.migrated', { n: migrated.presetsUpdated, k: migrated.created.length })}`,
+        },
+      });
+    }
+  } catch { /* 迁移失败不该挡住启动：预设照旧可用，只是不归组 */ }
   // 应用启动即预热上次选中的任务：renderer 启动只 getState 渲染侧栏、不触发 select-task，
   // 不在这里预热的话，用户第一句话落到恢复的任务上时仍要现场冷启动 host（实测 ~8s，开 MCP 更久）。
   // 只预热 selectedTaskId 这一个：没有选中任务时第一句话会新建任务，

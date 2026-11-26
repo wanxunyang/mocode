@@ -31,6 +31,7 @@ import { compactCommands } from './compact.js';
 import { appearanceCommands } from './appearance.js';
 import { modelCommands } from './model.js';
 import { modelCatalogCommands } from './model-catalog.js';
+import { providerCommands } from './provider.js';
 import { effortCommands } from './effort.js';
 import { routerCommands } from './router.js';
 import { toolGroupCommands } from './tool-group.js';
@@ -62,6 +63,7 @@ export const commandHandlers: CommandHandler[] = [
   ...appearanceCommands,
   ...effortCommands,
   ...modelCatalogCommands,
+  ...providerCommands,
   ...modelCommands,
   ...routerCommands,
   ...toolGroupCommands,

@@ -139,6 +139,17 @@ export function buildSlashCommands(): SlashCommand[] {
       ],
     },
     {
+      name: '/provider',
+      desc: d('commands.provider'),
+      children: [
+        { name: 'list', value: '/provider list', desc: d('commands.providerList') },
+        { name: 'add', value: '/provider add', desc: d('commands.providerAdd') },
+        { name: 'models <id>', value: '/provider models ', submit: false, desc: d('commands.providerModels') },
+        { name: 'edit <id>', value: '/provider edit ', submit: false, desc: d('commands.providerEdit') },
+        { name: 'remove <id>', value: '/provider remove ', submit: false, desc: d('commands.providerRemove') },
+      ],
+    },
+    {
       name: '/router',
       desc: d('commands.router'),
       children: [

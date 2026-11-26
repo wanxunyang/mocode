@@ -42,6 +42,7 @@ export function normalizeWorkPresetDraft(
     reasoningEffort: reasoningEffort ?? 'auto',
     // 显式带 undefined 可覆盖 writeWorkPreset 合并的旧值，从而真正清空 MAX_TOKENS。
     maxTokens,
+    ...(typeof input.providerId === 'string' && input.providerId ? { providerId: input.providerId } : {}),
     ...(typeof input.catalogProvider === 'string' && input.catalogProvider ? { catalogProvider: input.catalogProvider } : {}),
     ...(typeof input.catalogModel === 'string' && input.catalogModel ? { catalogModel: input.catalogModel } : {}),
     ...(input.capabilities ? { capabilities: input.capabilities } : {}),

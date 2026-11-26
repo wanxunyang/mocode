@@ -10,6 +10,7 @@ import { bannerLines } from '../../ui/render.js';
 import { config, updateModelConfig } from '../../config/index.js';
 import { writeConfigKeys } from '../../config/file.js';
 import { savePreset, setActivePresetName, type ModelPreset } from '../../config/presets.js';
+import { findProviderForEndpoint, readProvider } from '../../config/providers.js';
 import { reconfigureClient } from '../../llm/index.js';
 import { promptIntervention } from '../../ui/intervention.js';
 import { refreshCatalog } from '../../models/catalog.js';
@@ -53,6 +54,20 @@ export function applyPresetConfig(ctx: CommandContext, p: ModelPreset): void {
   layout.clearContent();
   if (ctx.history.some((m) => m.role === 'user')) ctx.renderTranscript();
   else layout.writeBanner(bannerLines(ctx.banner()));
+  // 归属校验:预设记着 providerId 而 provider 文件已不在(或被改了端点)时不静默 ——
+  // 用户以为「整组都跟着换了 key」,实际这一个是旧值。
+  if (p.providerId) {
+    const owner = readProvider(p.providerId);
+    if (!owner) {
+      layout.contentWrite(
+        `${ui.dim}(提供商 “${p.providerId}” 已不存在,该预设按自身 URL/key 运行;可在 /provider add 重建)${ui.reset}\n`,
+      );
+    } else if (owner.baseURL !== p.baseURL || owner.apiKey !== p.apiKey) {
+      layout.contentWrite(
+        `${ui.yellow}(注意:该预设与提供商 “${owner.id}” 的端点/key 不一致;改提供商后用 /provider edit ${owner.id} 同步,或重新添加该模型)${ui.reset}\n`,
+      );
+    }
+  }
 }
 
 /**
@@ -111,6 +126,10 @@ export async function addCatalogModel(
 
   const preset: ModelPreset = {
     ...built,
+    // 端点与已有提供商的 host + 协议一致时自动归组:用户从目录添加时不用再手动"认领"一次。
+    ...(findProviderForEndpoint(built.provider, built.baseURL)?.id
+      ? { providerId: findProviderForEndpoint(built.provider, built.baseURL)!.id }
+      : {}),
     catalogProvider: entry.providerId,
     catalogModel: entry.modelId,
     capabilities: {

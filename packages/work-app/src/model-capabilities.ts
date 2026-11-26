@@ -32,6 +32,11 @@ export interface WorkPresetFile {
   reasoningEffort?: EffortValue;
   /** 单次回复输出上限；缺省不下发。 */
   maxTokens?: number;
+  /**
+   * 归属的提供商 id（见 provider-store.ts）。可选：旧预设没有这一层，照常可用，
+   * 只是不在「提供商」视图里归组。baseURL/apiKey 仍完整冗余在本文件里。
+   */
+  providerId?: string;
   catalogProvider?: string;
   catalogModel?: string;
   capabilities?: {

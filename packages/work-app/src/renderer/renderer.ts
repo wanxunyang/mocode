@@ -169,9 +169,28 @@ type ModelItem = {
   name: string; label: string; provider: WorkPresetFile['provider']; promptCache: boolean;
   baseURL: string; providerHost: string; contextWindow: number; maxTokens?: number;
   reasoningEffort: EffortValue; reasoning: ReasoningCapability; isActive: boolean;
+  /** 归属的提供商 id；缺省 = 未归档（老预设）。 */
+  providerId?: string;
 };
 type ModelDraft = WorkPresetDraft;
 type ModelPresetDetail = WorkPresetFile;
+/** 提供商摘要（列表用，不含 apiKey 明文）。 */
+type ProviderSummaryView = {
+  id: string; name: string; baseURL: string; host: string;
+  protocol: 'openai' | 'anthropic' | 'google';
+  anthropicPromptCache: boolean; modelCount: number; apiKeyMasked: string;
+};
+type ProviderDetailView = ProviderSummaryView & { apiKey: string; createdAt: string };
+type ProviderDraftInput = {
+  id: string; name?: string; baseURL?: string; protocol?: string; apiKey?: string; anthropicPromptCache?: boolean;
+};
+/** 端点返回的一个模型（已按本地目录补齐能力字段）。 */
+type RemoteModelView = {
+  id: string; name?: string; contextWindow: number; maxTokens?: number;
+  reasoning?: boolean; reasoningOptions?: Array<{ type: 'toggle' | 'effort' | 'budget_tokens'; values?: string[]; min?: number }>;
+  toolCall?: boolean; attachment?: boolean; catalogKnown: boolean; releaseDate?: string;
+  alreadyAdded?: boolean;
+};
 type CatalogEntryView = {
   providerId: string; providerName: string; modelId: string; name?: string;
   contextWindow: number; reasoning: boolean; toolCall: boolean; attachment: boolean; releaseDate?: string;
@@ -274,6 +293,13 @@ declare global {
       /** 模型目录（models.dev，快照与 mocode 终端共用）。refresh=true 强制联网刷新。 */
       catalogLoad: (options?: { refresh?: boolean }) => Promise<{ ok: boolean; message?: string; source?: string; fetchedAt?: string; total?: number; providerCount?: number; entries?: CatalogEntryView[] }>;
       catalogPrefill: (pick: { providerId: string; modelId: string }) => Promise<{ ok: boolean; message?: string; prefill?: CatalogPrefill; suggestedName?: string; providerName?: string; envKeys?: string[]; apiKeySeed?: string }>;
+      /** ── 提供商（端点 + 凭据），与 core 的 /provider 共用 ~/.mocode/providers/ ── */
+      listProviders: () => Promise<{ ok: boolean; providers: ProviderSummaryView[]; unowned: number }>;
+      getProvider: (id: string) => Promise<{ ok: boolean; message?: string; provider?: ProviderDetailView }>;
+      saveProvider: (payload: ProviderDraftInput) => Promise<{ ok: boolean; message?: string; provider?: ProviderSummaryView; synced?: number }>;
+      deleteProvider: (id: string) => Promise<{ ok: boolean; message?: string; unowned?: number }>;
+      fetchProviderModels: (payload: { id?: string; protocol?: string; baseURL?: string; apiKey?: string }) => Promise<{ ok: boolean; message?: string; failure?: string; models?: RemoteModelView[] }>;
+      addProviderModels: (payload: { id: string; models: RemoteModelView[] }) => Promise<{ ok: boolean; message?: string; added?: string[] }>;
       /** ── Skill 市场 / 扩展 ── */
       skillsList: (projectRoot?: string) => Promise<SkillItem[]>;
       skillImportFolder: () => Promise<ImportResult>;
@@ -6526,74 +6552,130 @@ function settingsModelRow(model: ModelItem): string {
     </div>`;
 }
 
-/** 「模型」分类：模型预设列表 + 当前生效配置摘要。 */
+/** 一个提供商卡片：头部（名称 / host / 模型数 / 操作）+ 名下模型行。 */
+function providerCardHtml(provider: ProviderSummaryView, items: ModelItem[]): string {
+  const cache = provider.protocol === 'anthropic' ? ` · cache ${provider.anthropicPromptCache ? 'on' : 'off'}` : '';
+  return `
+    <div class="settings-provider" data-provider="${escapeHtml(provider.id)}">
+      <div class="settings-provider-head">
+        <span class="settings-provider-avatar">${escapeHtml(providerInitial(provider.name))}</span>
+        <b>${escapeHtml(provider.name)}</b>
+        <code title="${escapeHtml(provider.baseURL)}">${escapeHtml(provider.host)}${cache}</code>
+        <span class="settings-provider-actions">
+          <button class="icon-button muted" data-provider-fetch="${escapeHtml(provider.id)}" title="${t('settings.providerFetch')}" aria-label="${t('settings.providerFetch')}">${icon('regen')}</button>
+          <button class="icon-button muted" data-provider-edit="${escapeHtml(provider.id)}" title="${t('settings.providerEdit')}" aria-label="${t('settings.providerEdit')}">${icon('edit')}</button>
+          <button class="icon-button muted" data-provider-delete="${escapeHtml(provider.id)}" title="${t('settings.providerDelete')}" aria-label="${t('settings.providerDelete')}">${icon('trash')}</button>
+        </span>
+      </div>
+      ${
+        items.length
+          ? `<div class="settings-list" role="listbox" aria-label="${t('settings.providerModels', { name: escapeHtml(provider.name) })}">
+               ${items.map(settingsModelRow).join('')}
+             </div>`
+          : `<p class="settings-provider-empty">${t('settings.providerNoModels')}</p>`
+      }
+    </div>`;
+}
+
+/** 「模型」分类：提供商 → 模型 两级 + 当前生效配置摘要。 */
 async function renderSettingsModelSection(): Promise<void> {
   if (!settingsSection) return;
-  // 空态也要能添加 —— 这正是「一个预设都没有」时用户最需要的那颗按钮。
-  if (!modelList.length) {
+  let providers: ProviderSummaryView[] = [];
+  let unownedCount = 0;
+  try {
+    const result = await window.mocode.listProviders();
+    if (result.ok) { providers = result.providers; unownedCount = result.unowned; }
+  } catch { /* 主进程不可用时按空列表渲染，用户仍能用「添加模型」手填 */ }
+
+  // 归属按 providerId 判定；指向已删 provider 的老预设落「未归档」，不让它们消失。
+  const knownIds = new Set(providers.map((provider) => provider.id));
+  const byProvider = new Map<string, ModelItem[]>();
+  const unownedModels: ModelItem[] = [];
+  for (const model of modelList) {
+    if (model.providerId && knownIds.has(model.providerId)) {
+      const bucket = byProvider.get(model.providerId) ?? [];
+      bucket.push(model);
+      byProvider.set(model.providerId, bucket);
+    } else {
+      unownedModels.push(model);
+    }
+  }
+  // 组内激活项置顶，其余按模型名；提供商按名称排。
+  const sortItems = (items: ModelItem[]): ModelItem[] =>
+    [...items].sort((a, b) => (a.isActive === b.isActive ? a.label.localeCompare(b.label) : a.isActive ? -1 : 1));
+  providers.sort((a, b) => a.name.localeCompare(b.name));
+
+  const addButtons = `
+    <button class="settings-add" id="provider-add">
+      <span class="settings-add-icon">${icon('plus')}</span>
+      <span class="settings-row-body"><span class="settings-row-title">${t('settings.addProvider')}</span><span class="settings-row-sub">${t('settings.addProviderSub')}</span></span>
+    </button>
+    <button class="settings-add" id="model-add">
+      <span class="settings-add-icon">${icon('spark-bot')}</span>
+      <span class="settings-row-body"><span class="settings-row-title">${t('settings.addModel')}</span><span class="settings-row-sub">${t('settings.addModelSub')}</span></span>
+    </button>
+    <button class="settings-add" id="model-browse-catalog">
+      <span class="settings-add-icon">${icon('globe')}</span>
+      <span class="settings-row-body"><span class="settings-row-title">${t('settings.browseCatalog')}</span><span class="settings-row-sub">${t('settings.browseCatalogSub')}</span></span>
+    </button>`;
+
+  // 空态：连提供商标和预设都没有时，先给一句引导再给按钮。
+  if (!providers.length && !modelList.length) {
     settingsSection.innerHTML = `
       <div class="settings-block">
-        <div class="settings-empty">${icon('warn')}<div><b>${t('settings.noModelPresets')}</b><p>${t('settings.noModelPresetsHint')}</p></div></div>
-      <button class="settings-add" id="model-add">
-        <span class="settings-add-icon">${icon('plus')}</span>
-        <span class="settings-row-body"><span class="settings-row-title">${t('settings.addModel')}</span><span class="settings-row-sub">${t('settings.addModelSub')}</span></span>
-      </button>
-      <button class="settings-add" id="model-browse-catalog">
-        <span class="settings-add-icon">${icon('globe')}</span>
-        <span class="settings-row-body"><span class="settings-row-title">${t('settings.browseCatalog')}</span><span class="settings-row-sub">${t('settings.browseCatalogSub')}</span></span>
-      </button>
+        <div class="settings-empty">${icon('warn')}<div><b>${t('settings.noProviders')}</b><p>${t('settings.noProvidersHint')}</p></div></div>
+        ${addButtons}
       </div>`;
+    settingsSection.querySelector<HTMLButtonElement>('#provider-add')?.addEventListener('click', () => openProviderForm());
     settingsSection.querySelector<HTMLButtonElement>('#model-add')?.addEventListener('click', () => openModelForm());
     settingsSection.querySelector<HTMLButtonElement>('#model-browse-catalog')?.addEventListener('click', () => void openCatalogModal());
     return;
   }
+
   let config: ModelConfig | null = null;
   try { config = await window.mocode.getConfig(); } catch { /* 忽略 */ }
   const active = modelList.find((m) => m.isActive) ?? null;
-  const provider = config?.provider ?? active?.provider ?? '';
+  const activeProvider = config?.provider ?? active?.provider ?? '';
   const contextWindow = config?.contextWindow ?? (active?.contextWindow || null);
   const kv: Array<[string, string]> = [
-    [t('settings.kvProtocol'), provider || t('settings.kvUnknown')],
+    [t('settings.kvProtocol'), activeProvider || t('settings.kvUnknown')],
     [t('settings.kvContext'), contextWindow ? `${(contextWindow / 1000).toFixed(0)}k tokens` : t('settings.kvUnset')],
-    [t('settings.kvPromptCache'), provider === 'anthropic' ? ((config?.promptCache ?? active?.promptCache) ? t('settings.toggleOn') : t('settings.toggleOff')) : t('settings.kvNA')],
+    [t('settings.kvPromptCache'), activeProvider === 'anthropic' ? ((config?.promptCache ?? active?.promptCache) ? t('settings.toggleOn') : t('settings.toggleOff')) : t('settings.kvNA')],
     [t('settings.kvApiUrl'), config?.baseUrl || active?.baseURL || t('settings.kvNotConfigured')],
   ];
-  const groups = groupModelsByProvider(modelList);
+
   settingsSection.innerHTML = `
     <div class="settings-block">
       <div class="settings-block-head">
         <b>${t('about.modelPresets')}</b>
-        <span>${t('picker.count', { groups: groups.length, models: modelList.length })} · ${t('picker.effectiveAfter')}</span>
+        <span>${t('picker.count', { groups: providers.length, models: modelList.length })} · ${t('picker.effectiveAfter')}</span>
       </div>
-      <button class="settings-add" id="model-add">
-        <span class="settings-add-icon">${icon('plus')}</span>
-        <span class="settings-row-body"><span class="settings-row-title">${t('settings.addModel')}</span><span class="settings-row-sub">${t('settings.addModelSub')}</span></span>
-      </button>
-      <button class="settings-add" id="model-browse-catalog">
-        <span class="settings-add-icon">${icon('globe')}</span>
-        <span class="settings-row-body"><span class="settings-row-title">${t('settings.browseCatalog')}</span><span class="settings-row-sub">${t('settings.browseCatalogSub')}</span></span>
-      </button>
+      ${addButtons}
       <div class="settings-providers">
-        ${groups.map((group) => `
-          <div class="settings-provider">
-            <div class="settings-provider-head">
-              <span class="settings-provider-avatar">${escapeHtml(providerInitial(group.name))}</span>
-              <b>${escapeHtml(group.name)}</b>
-              ${groupHostLabel(group) ? `<code title="${escapeHtml(group.host)}">${escapeHtml(groupHostLabel(group))}</code>` : ''}
-              <span class="settings-provider-count">${t('settings.providerCount', { n: group.items.length })}</span>
-            </div>
-            <div class="settings-list" role="listbox" aria-label="${t('settings.providerModels', { name: escapeHtml(group.name) })}">
-              ${group.items.map(settingsModelRow).join('')}
-            </div>
-          </div>
-        `).join('')}
+        ${providers.map((provider) => providerCardHtml(provider, sortItems(byProvider.get(provider.id) ?? []))).join('')}
+        ${
+          unownedModels.length
+            ? `<div class="settings-provider">
+                 <div class="settings-provider-head">
+                   <span class="settings-provider-avatar">${icon('info')}</span>
+                   <b>${t('settings.unowned')}</b>
+                   <code>${t('settings.unownedHint')}</code>
+                 </div>
+                 <div class="settings-list" role="listbox" aria-label="${t('settings.unowned')}">
+                   ${sortItems(unownedModels).map(settingsModelRow).join('')}
+                 </div>
+               </div>`
+            : ''
+        }
       </div>
+      ${unownedCount && !unownedModels.length ? `<p class="settings-provider-empty">${t('settings.unownedHint')}</p>` : ''}
     </div>
     <div class="settings-block">
       <div class="settings-block-head"><b>${t('settings.currentConfig')}</b><span>${t('settings.fromConfig')}</span></div>
       <div class="settings-kv">${kv.map(([k, v]) => `<div class="settings-kv-row"><span>${escapeHtml(k)}</span><b title="${escapeHtml(v)}">${escapeHtml(v)}</b></div>`).join('')}</div>
     </div>
   `;
+
   settingsSection.querySelectorAll<HTMLButtonElement>('.settings-model').forEach((button) => {
     button.addEventListener('click', async () => {
       const name = button.dataset.model;
@@ -6615,6 +6697,16 @@ async function renderSettingsModelSection(): Promise<void> {
       if (name) openModelForm(name);
     });
   });
+  settingsSection.querySelectorAll<HTMLButtonElement>('[data-provider-fetch]').forEach((button) => {
+    button.addEventListener('click', () => openProviderForm(button.dataset.providerFetch, { fetchModels: true }));
+  });
+  settingsSection.querySelectorAll<HTMLButtonElement>('[data-provider-edit]').forEach((button) => {
+    button.addEventListener('click', () => openProviderForm(button.dataset.providerEdit));
+  });
+  settingsSection.querySelectorAll<HTMLButtonElement>('[data-provider-delete]').forEach((button) => {
+    button.addEventListener('click', () => void deleteProviderFlow(button.dataset.providerDelete ?? '', button));
+  });
+  settingsSection.querySelector<HTMLButtonElement>('#provider-add')?.addEventListener('click', () => openProviderForm());
   settingsSection.querySelector<HTMLButtonElement>('#model-add')?.addEventListener('click', () => openModelForm());
   settingsSection.querySelector<HTMLButtonElement>('#model-browse-catalog')?.addEventListener('click', () => void openCatalogModal());
 }
@@ -7516,8 +7608,25 @@ function clearModelFormFields(): void {
   modelFormField<HTMLInputElement>('model-form-max-tokens').value = '';
   setFormToggle('model-form-cache', false);
   syncFormVisibility();
+  // 上一次编辑的是「有归属」的预设时，URL/Key 两格是隐藏的；新建空白表单必须还原，
+  // 否则用户看到的是一个缺两格、却仍要求填 Key 的表单。
+  syncInheritedFields();
   clearFormError();
   modelFormField<HTMLButtonElement>('model-form-save').disabled = false;
+}
+
+/**
+ * 有归属提供商时隐藏 API 地址与 Key 两格：它们由 provider 供给，主进程保存时会用 provider
+ * 的值覆盖（见 main.ts 的 savePresetFromRenderer）。留两格可编辑等于给用户一个不会生效的输入框。
+ */
+function syncInheritedFields(): void {
+  if (!modelFormEl) return;
+  const owned = !!modelFormSource.providerId;
+  modelFormField<HTMLElement>('model-form-baseurl-field').classList.toggle('field-hidden', owned);
+  modelFormField<HTMLElement>('model-form-apikey-field').classList.toggle('field-hidden', owned);
+  const hint = modelFormField<HTMLElement>('model-form-inherited-hint');
+  hint.hidden = !owned;
+  hint.textContent = owned ? t('modelForm.inheritedFrom', { id: modelFormSource.providerId ?? '' }) : '';
 }
 
 /** 打开编辑器。传 name = 编辑既有预设（回读完整字段含 apiKey）；
@@ -7561,6 +7670,7 @@ function openModelForm(name?: string, prefill?: CatalogPrefill & { suggestedName
       nameInput.value = prefill.suggestedName ?? '';
       nameInput.dataset.auto = '1';
       syncFormVisibility();
+      syncInheritedFields();
       modelFormField<HTMLInputElement>('model-form-apikey').focus();
       return;
     }
@@ -7589,6 +7699,7 @@ function openModelForm(name?: string, prefill?: CatalogPrefill & { suggestedName
     modelFormField<HTMLInputElement>('model-form-max-tokens').value = preset.maxTokens ? String(preset.maxTokens) : '';
     setFormToggle('model-form-cache', preset.anthropicPromptCache);
     syncFormVisibility();
+    syncInheritedFields();
     modelFormField<HTMLInputElement>('model-form-name').focus();
   })();
 }
@@ -7615,6 +7726,9 @@ function collectModelDraft(): ModelDraft | null {
   const model = modelFormField<HTMLInputElement>('model-form-model').value.trim();
   const windowValue = modelFormField<HTMLInputElement>('model-form-window').value.trim();
   const contextWindow = Number(windowValue);
+  // 归属提供商的预设：端点与 key 由 provider 供给（两格已隐藏），主进程保存时也会覆盖，
+  // 因此这里不能拿空的输入框去卡校验。
+  const ownerId = modelFormSource.providerId;
   // 每个失败分支都把红框打在对应输入框上 —— 只弹文字的话，用户还得自己找是哪一格错了。
   const flag = (id: string, message: string): null => {
     const el = modelFormField<HTMLInputElement>(id);
@@ -7623,8 +7737,8 @@ function collectModelDraft(): ModelDraft | null {
     el.focus();
     return null;
   };
-  if (!baseURL) return flag('model-form-baseurl', t('modelForm.errorBaseUrl'));
-  if (!apiKey) return flag('model-form-apikey', t('modelForm.errorApiKey'));
+  if (!ownerId && !baseURL) return flag('model-form-baseurl', t('modelForm.errorBaseUrl'));
+  if (!ownerId && !apiKey) return flag('model-form-apikey', t('modelForm.errorApiKey'));
   if (!model) return flag('model-form-model', t('modelForm.errorModel'));
   if (!windowValue || !Number.isFinite(contextWindow) || contextWindow <= 0) return flag('model-form-window', t('modelForm.errorWindow'));
   const maxTokensValue = modelFormField<HTMLInputElement>('model-form-max-tokens').value.trim();
@@ -7647,6 +7761,7 @@ function collectModelDraft(): ModelDraft | null {
     maxTokens,
     reasoningEffort: modelFormEffort,
     anthropicPromptCache: provider === 'anthropic' && modelFormField<HTMLElement>('model-form-cache').getAttribute('aria-checked') === 'true',
+    ...(ownerId ? { providerId: ownerId } : {}),
     ...modelFormMetadata(model, baseURL, provider),
   };
 }
@@ -7698,6 +7813,363 @@ async function deleteEditingModel(): Promise<void> {
   await refreshModelList();
   try { setModeButton(await window.mocode.getConfig()); } catch { /* 忽略 */ }
   await renderSettingsModelSection();
+}
+
+/* ── 提供商编辑器（端点 + 凭据 → 一键拉取全部模型） ──────────────
+ * 与 mocode 终端的 /provider 同契约：~/.mocode/providers/<id>.json。
+ * 「模型目录」是这张卡的重点：填完 URL + key 拉出端点支持的全部模型，
+ * 勾选后批量落地为预设（每个模型一个文件，命名 <providerId>-<modelId>）。
+ * 预设仍完整冗余 URL/key，所以这里改端点或 key 时必须提醒「名下预设会被同步重写」。 */
+
+let providerFormEl: HTMLElement | null = null;
+let providerFormEditing: string | undefined;
+/** 每次打开/关闭都作废旧 IPC（回包迟到不能覆盖新表单）。 */
+let providerFormGeneration = 0;
+let providerModelCache: RemoteModelView[] = [];
+const providerModelSelected = new Set<string>();
+
+const providerField = <T extends HTMLElement>(id: string): T => providerFormEl!.querySelector(`#${id}`) as T;
+
+function providerFormError(message: string): void {
+  const el = providerField<HTMLElement>('provider-form-error');
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+
+function clearProviderFormError(): void {
+  const el = providerField<HTMLElement>('provider-form-error');
+  el.textContent = '';
+  el.classList.add('hidden');
+}
+
+/** 勾选一个模型（已添加的不可选）。 */
+function toggleProviderModel(id: string): void {
+  if (providerModelSelected.has(id)) providerModelSelected.delete(id);
+  else providerModelSelected.add(id);
+  renderProviderModels();
+}
+
+function renderProviderModels(): void {
+  if (!providerFormEl) return;
+  const listEl = providerField<HTMLElement>('provider-model-list');
+  const query = providerField<HTMLInputElement>('provider-model-filter').value.trim().toLowerCase();
+  const tokens = query.split(/\s+/).filter(Boolean);
+  const filtered = tokens.length
+    ? providerModelCache.filter((model) => {
+        const hay = `${model.id} ${model.name ?? ''}`.toLowerCase();
+        return tokens.every((token) => hay.includes(token));
+      })
+    : providerModelCache;
+  providerField<HTMLElement>('provider-catalog-count').textContent = t('providerForm.count', {
+    shown: filtered.length,
+    total: providerModelCache.length,
+  });
+  listEl.innerHTML = filtered.length
+    ? filtered
+        .map((model) => {
+          const disabled = model.alreadyAdded === true;
+          const checked = providerModelSelected.has(model.id);
+          const meta = [
+            `${Math.round(model.contextWindow / 1000)}k`,
+            model.reasoning ? t('catalog.capReasoning') : null,
+            model.toolCall === false ? t('providerForm.noTools') : null,
+            model.catalogKnown ? null : t('providerForm.catalogUnknown'),
+            disabled ? t('providerForm.alreadyAdded') : null,
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          return `
+            <button class="provider-model-row" type="button" role="option"
+              data-provider-model="${escapeHtml(model.id)}"
+              aria-checked="${checked}" aria-disabled="${disabled}"
+              ${disabled ? 'disabled' : ''}>
+              <span class="provider-model-check">${checked ? icon('check') : ''}</span>
+              <span class="provider-model-body">
+                <span class="provider-model-title">${escapeHtml(model.name || model.id)}</span>
+                <span class="provider-model-sub">${escapeHtml(model.name ? model.id : meta)}</span>
+              </span>
+              ${model.name ? `<span class="provider-model-sub">${escapeHtml(meta)}</span>` : ''}
+            </button>`;
+        })
+        .join('')
+    : `<p class="settings-provider-empty">${escapeHtml(t('providerForm.noMatch', { query }))}</p>`;
+  listEl.querySelectorAll<HTMLButtonElement>('.provider-model-row').forEach((row) => {
+    if (row.disabled) return;
+    row.addEventListener('click', () => toggleProviderModel(row.dataset.providerModel ?? ''));
+  });
+  providerField<HTMLElement>('provider-selected-count').textContent = t('providerForm.selected', {
+    n: providerModelSelected.size,
+  });
+  const addButton = providerField<HTMLButtonElement>('provider-add-selected');
+  addButton.disabled = providerModelSelected.size === 0;
+}
+
+/** 「获取可用模型」：用表单里的端点/key 拉一次（尚未保存也能拉）。 */
+async function fetchProviderModelsIntoForm(): Promise<void> {
+  if (!providerFormEl) return;
+  const button = providerField<HTMLButtonElement>('provider-fetch-models');
+  const protocol = providerField<HTMLSelectElement>('provider-form-protocol').value;
+  const baseURL = providerField<HTMLInputElement>('provider-form-baseurl').value.trim();
+  const apiKey = providerField<HTMLInputElement>('provider-form-apikey').value.trim();
+  if (!baseURL || !apiKey) {
+    providerFormError(t('providerForm.needEndpoint'));
+    return;
+  }
+  clearProviderFormError();
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = t('providerForm.fetching');
+  try {
+    const result = await window.mocode.fetchProviderModels({
+      ...(providerFormEditing ? { id: providerFormEditing } : {}),
+      protocol,
+      baseURL,
+      apiKey,
+    });
+    if (!result.ok) {
+      providerFormError(result.message ?? t('providerForm.fetchFailed'));
+      return;
+    }
+    providerModelCache = result.models ?? [];
+    providerModelSelected.clear();
+    // 已添加的默认不勾，其余也不预勾 —— 一次拉几百个模型时全勾是灾难。
+    providerField<HTMLElement>('provider-catalog-empty').classList.add('hidden');
+    providerField<HTMLElement>('provider-catalog-loaded').classList.remove('hidden');
+    providerField<HTMLInputElement>('provider-model-filter').value = '';
+    renderProviderModels();
+  } catch (error) {
+    providerFormError(t('providerForm.fetchFailed', { msg: (error as Error).message }));
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+/** 把表单值落盘成提供商（新增或更新），成功后返回 id。 */
+async function saveProviderFromForm(): Promise<string | null> {
+  if (!providerFormEl) return null;
+  const id = providerField<HTMLInputElement>('provider-form-id').value.trim();
+  const name = providerField<HTMLInputElement>('provider-form-name').value.trim();
+  const baseURL = providerField<HTMLInputElement>('provider-form-baseurl').value.trim();
+  const protocol = providerField<HTMLSelectElement>('provider-form-protocol').value;
+  const apiKey = providerField<HTMLInputElement>('provider-form-apikey').value.trim();
+  if (!id) {
+    providerFormError(t('providerForm.errorId'));
+    providerField<HTMLInputElement>('provider-form-id').focus();
+    return null;
+  }
+  if (!baseURL || !apiKey) {
+    providerFormError(t('providerForm.needEndpoint'));
+    return null;
+  }
+  clearProviderFormError();
+  const result = await window.mocode.saveProvider({
+    id,
+    name,
+    baseURL,
+    protocol,
+    apiKey,
+    anthropicPromptCache: protocol === 'anthropic',
+  });
+  if (!result.ok) {
+    providerFormError(result.message ?? t('providerForm.saveFailed'));
+    return null;
+  }
+  if (typeof result.synced === 'number' && result.synced > 0) {
+    showToast('success', t('providerForm.synced', { n: result.synced }));
+  }
+  providerFormEditing = id;
+  return id;
+}
+
+/** 「添加所选」：先把提供商落盘，再批量写成预设。 */
+async function addSelectedProviderModels(): Promise<void> {
+  if (!providerFormEl) return;
+  const models = providerModelCache.filter((model) => providerModelSelected.has(model.id));
+  if (models.length === 0) return;
+  const button = providerField<HTMLButtonElement>('provider-add-selected');
+  button.disabled = true;
+  try {
+    const id = await saveProviderFromForm();
+    if (!id) return;
+    const result = await window.mocode.addProviderModels({ id, models });
+    if (!result.ok) {
+      providerFormError(result.message ?? t('providerForm.addFailed'));
+      return;
+    }
+    showToast('success', result.message ?? t('providerForm.added', { n: models.length }));
+    const added = new Set(result.added ?? []);
+    for (const model of models) model.alreadyAdded = true;
+    providerModelSelected.clear();
+    renderProviderModels();
+    await refreshModelList();
+    await renderSettingsModelSection();
+    if (added.size > 0) closeProviderForm();
+  } catch (error) {
+    providerFormError(t('providerForm.addFailed', { msg: (error as Error).message }));
+  } finally {
+    button.disabled = providerModelSelected.size === 0;
+  }
+}
+
+/**
+ * 删除提供商：两步确认（名下预设不删除，只断归属）。
+ * 一次点击就删掉一个端点 + 密钥太重，且按钮就在卡片头上，误触代价高。
+ */
+async function deleteProviderFlow(id: string, button?: HTMLButtonElement): Promise<void> {
+  if (!id) return;
+  if (button && button.dataset.armed !== '1') {
+    button.dataset.armed = '1';
+    button.classList.add('armed');
+    button.title = t('settings.providerDeleteConfirm');
+    setTimeout(() => {
+      button.dataset.armed = '0';
+      button.classList.remove('armed');
+      button.title = t('settings.providerDelete');
+    }, 3200);
+    return;
+  }
+  const result = await window.mocode.deleteProvider(id);
+  if (!result.ok) {
+    showToast('error', result.message ?? t('providerForm.deleteFailed'));
+    return;
+  }
+  showToast('success', result.message ?? t('providerForm.deleted', { id }));
+  closeProviderForm();
+  await refreshModelList();
+  await renderSettingsModelSection();
+}
+
+function ensureProviderForm(): HTMLElement {
+  if (providerFormEl) return providerFormEl;
+  const el = $('#provider-form-modal') as HTMLElement;
+  providerFormEl = el;
+  providerField<HTMLButtonElement>('provider-fetch-models').addEventListener('click', () => void fetchProviderModelsIntoForm());
+  providerField<HTMLButtonElement>('provider-add-model').addEventListener('click', () => {
+    providerField<HTMLElement>('provider-manual-field').classList.remove('hidden');
+    providerField<HTMLInputElement>('provider-form-manual-model').focus();
+  });
+  providerField<HTMLInputElement>('provider-model-filter').addEventListener('input', () => renderProviderModels());
+  providerField<HTMLButtonElement>('provider-select-all').addEventListener('click', () => {
+    for (const model of providerModelCache) {
+      if (model.alreadyAdded !== true) providerModelSelected.add(model.id);
+    }
+    renderProviderModels();
+  });
+  providerField<HTMLButtonElement>('provider-add-selected').addEventListener('click', () => void addSelectedProviderModels());
+  providerField<HTMLButtonElement>('provider-form-save').addEventListener('click', () => void submitProviderForm());
+  el.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => closeProviderForm()));
+  el.addEventListener('click', (event) => { if (event.target === el) closeProviderForm(); });
+  el.querySelector('.model-form-body')?.addEventListener('input', () => clearProviderFormError());
+  // 「API 协议」切换只影响请求路径，变化时清空已拉的列表（不同协议的 /models 不通用）。
+  providerField<HTMLSelectElement>('provider-form-protocol').addEventListener('change', () => {
+    providerModelCache = [];
+    providerModelSelected.clear();
+    providerField<HTMLElement>('provider-catalog-empty').classList.remove('hidden');
+    providerField<HTMLElement>('provider-catalog-loaded').classList.add('hidden');
+  });
+  return el;
+}
+
+/**
+ * 打开提供商编辑器。
+ * 传 id = 编辑既有提供商（回读含 key）；不传 = 新建。
+ * opts.fetchModels = 打开后立刻拉一次模型列表（卡片上的「获取模型」入口）。
+ */
+function openProviderForm(id?: string, opts: { fetchModels?: boolean } = {}): void {
+  const el = ensureProviderForm();
+  const generation = ++providerFormGeneration;
+  providerFormEditing = id;
+  providerModelCache = [];
+  providerModelSelected.clear();
+  providerField<HTMLInputElement>('provider-form-id').value = '';
+  providerField<HTMLInputElement>('provider-form-id').disabled = false;
+  providerField<HTMLInputElement>('provider-form-name').value = '';
+  providerField<HTMLInputElement>('provider-form-baseurl').value = '';
+  providerField<HTMLSelectElement>('provider-form-protocol').value = 'openai';
+  providerField<HTMLInputElement>('provider-form-apikey').value = '';
+  providerField<HTMLInputElement>('provider-form-manual-model').value = '';
+  providerField<HTMLElement>('provider-manual-field').classList.add('hidden');
+  providerField<HTMLElement>('provider-catalog-empty').classList.remove('hidden');
+  providerField<HTMLElement>('provider-catalog-loaded').classList.add('hidden');
+  providerField<HTMLElement>('provider-form-error').classList.add('hidden');
+  const title = el.querySelector('#provider-form-title') as HTMLElement;
+  const saveButton = providerField<HTMLButtonElement>('provider-form-save');
+  const deleteButton = providerField<HTMLButtonElement>('provider-form-delete');
+  deleteButton.hidden = !id;
+  deleteButton.dataset.armed = '0';
+  deleteButton.textContent = t('providerForm.delete');
+  title.textContent = id ? t('providerForm.edit') : t('providerForm.add');
+  saveButton.textContent = id ? t('providerForm.save') : t('providerForm.create');
+  saveButton.disabled = !!id;
+  el.classList.remove('hidden');
+
+  if (!id) {
+    providerField<HTMLInputElement>('provider-form-id').focus();
+    return;
+  }
+  void (async () => {
+    const detail = await window.mocode.getProvider(id);
+    if (generation !== providerFormGeneration || providerFormEditing !== id) return;
+    if (!detail.ok || !detail.provider) {
+      saveButton.disabled = true;
+      providerFormError(detail.message ?? t('providerForm.readFailed', { id }));
+      return;
+    }
+    saveButton.disabled = false;
+    const provider = detail.provider;
+    providerField<HTMLInputElement>('provider-form-id').value = provider.id;
+    // id 是文件名也是预设名前缀，改名等于迁移一堆文件；这里只读展示。
+    providerField<HTMLInputElement>('provider-form-id').disabled = true;
+    providerField<HTMLInputElement>('provider-form-name').value = provider.name;
+    providerField<HTMLInputElement>('provider-form-baseurl').value = provider.baseURL;
+    providerField<HTMLSelectElement>('provider-form-protocol').value =
+      provider.protocol === 'anthropic' ? 'anthropic' : 'openai';
+    providerField<HTMLInputElement>('provider-form-apikey').value = provider.apiKey;
+    if (opts.fetchModels) void fetchProviderModelsIntoForm();
+  })();
+}
+
+function closeProviderForm(): void {
+  providerFormGeneration += 1;
+  providerFormEl?.classList.add('hidden');
+  providerFormEditing = undefined;
+  providerModelCache = [];
+  providerModelSelected.clear();
+}
+
+/** 保存：新建时顺手把「目录外手动填的模型 ID」也加成预设。 */
+async function submitProviderForm(): Promise<void> {
+  if (!providerFormEl) return;
+  const saveButton = providerField<HTMLButtonElement>('provider-form-save');
+  const generation = providerFormGeneration;
+  saveButton.disabled = true;
+  try {
+    const id = await saveProviderFromForm();
+    if (!id) return;
+    if (generation !== providerFormGeneration) return;
+    // 手动模型 ID：勾选流程之外的一条补充通道（网关不提供 /models 时唯一的办法）。
+    const manualModel = providerField<HTMLInputElement>('provider-form-manual-model').value.trim();
+    if (manualModel) {
+      const result = await window.mocode.addProviderModels({
+        id,
+        models: [{ id: manualModel, contextWindow: 128000, catalogKnown: false }],
+      });
+      if (!result.ok) {
+        providerFormError(result.message ?? t('providerForm.addFailed'));
+        return;
+      }
+    }
+    showToast('success', t('providerForm.saved', { id }));
+    closeProviderForm();
+    await refreshModelList();
+    try { setModeButton(await window.mocode.getConfig()); } catch { /* 忽略 */ }
+    await renderSettingsModelSection();
+  } catch (error) {
+    providerFormError(t('providerForm.saveFailed', { msg: (error as Error).message }));
+  } finally {
+    if (generation === providerFormGeneration) saveButton.disabled = false;
+  }
 }
 
 /**

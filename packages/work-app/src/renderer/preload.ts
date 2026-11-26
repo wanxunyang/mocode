@@ -22,6 +22,25 @@ type CatalogEntryView = {
   contextWindow: number; reasoning: boolean; toolCall: boolean; attachment: boolean; releaseDate?: string;
 };
 type CatalogPrefill = import('../catalog.js').CatalogPrefill;
+/** 提供商摘要（列表用，不含 apiKey 明文）。字段与 provider-store.ts 的 ProviderSummary 对齐。 */
+type ProviderSummaryView = {
+  id: string; name: string; baseURL: string; host: string;
+  protocol: 'openai' | 'anthropic' | 'google';
+  anthropicPromptCache: boolean; modelCount: number; apiKeyMasked: string;
+};
+/** 编辑表单回填用（含明文 key，理由同 getModel）。 */
+type ProviderDetailView = ProviderSummaryView & { apiKey: string; createdAt: string };
+type ProviderDraftInput = {
+  id: string; name?: string; baseURL?: string; protocol?: string; apiKey?: string; anthropicPromptCache?: boolean;
+};
+/** 端点返回的一个模型（已按本地目录补齐能力字段）。 */
+type RemoteModelView = {
+  id: string; name?: string; contextWindow: number; maxTokens?: number;
+  reasoning?: boolean; reasoningOptions?: Array<{ type: 'toggle' | 'effort' | 'budget_tokens'; values?: string[]; min?: number }>;
+  toolCall?: boolean; attachment?: boolean; catalogKnown: boolean; releaseDate?: string;
+  /** 该模型是否已是这个提供商名下的预设（UI 置灰用）。 */
+  alreadyAdded?: boolean;
+};
 type SkillItem = { name: string; description: string; version?: string; dir: string; origin: 'user' | 'claude' | 'project'; modelInvocable: boolean; allowedTools?: string[] };
 type ImportResult = { ok: boolean; message?: string; installed: Array<{ name: string; dir: string; updated: boolean }> };
 type MarketSkills = { ok: boolean; message?: string; skills: Array<{ name: string; description: string; version?: string; relDir: string }> };
@@ -131,6 +150,23 @@ contextBridge.exposeInMainWorld('mocode', {
   // prefill 把选中条目变成表单预填草稿（apiKeySeed 已按 provider.env 从主进程 env 探测）。
   catalogLoad: (options?: { refresh?: boolean }): Promise<{ ok: boolean; message?: string; source?: string; fetchedAt?: string; total?: number; providerCount?: number; entries?: CatalogEntryView[] }> => ipcRenderer.invoke('work:catalog-load', options ?? {}),
   catalogPrefill: (pick: { providerId: string; modelId: string }): Promise<{ ok: boolean; message?: string; prefill?: CatalogPrefill; suggestedName?: string; providerName?: string; envKeys?: string[]; apiKeySeed?: string }> => ipcRenderer.invoke('work:catalog-prefill', pick),
+  // ── 提供商（端点 + 凭据）──
+  // 与 core 的 /provider 命令共用 ~/.mocode/providers/<id>.json。apiKey 明文只在编辑
+  // 表单回填时返回（get-provider），列表只给掩码。
+  listProviders: (): Promise<{ ok: boolean; providers: ProviderSummaryView[]; unowned: number }> =>
+    ipcRenderer.invoke('work:list-providers'),
+  getProvider: (id: string): Promise<{ ok: boolean; message?: string; provider?: ProviderDetailView }> =>
+    ipcRenderer.invoke('work:get-provider', id),
+  saveProvider: (payload: ProviderDraftInput): Promise<{ ok: boolean; message?: string; provider?: ProviderSummaryView; synced?: number }> =>
+    ipcRenderer.invoke('work:save-provider', payload),
+  deleteProvider: (id: string): Promise<{ ok: boolean; message?: string; unowned?: number }> =>
+    ipcRenderer.invoke('work:delete-provider', id),
+  /** 拉端点全部模型：传 id 用磁盘上的 key，或直接传表单里尚未保存的 URL/key。 */
+  fetchProviderModels: (payload: { id?: string; protocol?: string; baseURL?: string; apiKey?: string }): Promise<{
+    ok: boolean; message?: string; failure?: string; models?: RemoteModelView[];
+  }> => ipcRenderer.invoke('work:fetch-provider-models', payload),
+  addProviderModels: (payload: { id: string; models: RemoteModelView[] }): Promise<{ ok: boolean; message?: string; added?: string[] }> =>
+    ipcRenderer.invoke('work:add-provider-models', payload),
   getSettings: (): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:get-settings'),
   setSettings: (patch: Record<string, boolean | string>): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:set-settings', patch),
   embeddingStatus: (): Promise<EmbeddingSettingsStatus> => ipcRenderer.invoke('work:embedding-status'),

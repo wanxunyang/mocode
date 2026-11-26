@@ -396,6 +396,44 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .settings-provider-head b { color: var(--color-ink); font-size: var(--text-2xs); font-weight: 500; }
 .settings-provider-head code { max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); }
 .settings-provider-count { margin-left: auto; color: var(--color-subtle); font-size: var(--text-2xs); }
+/* 提供商编辑器：模型目录区（未拉取是虚线兜底说明，拉取后原地变勾选清单） */
+.provider-form-hint { margin: 0 0 var(--space-xs); color: var(--color-muted); font-size: var(--text-2xs); line-height: 1.6; }
+.field-help { margin-top: 3px; color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.5; }
+.provider-catalog { display: flex; flex-direction: column; gap: var(--space-xs); margin-top: var(--space-2xs); }
+.provider-catalog-head { display: flex; align-items: center; gap: var(--space-xs); }
+.provider-catalog-head b { color: var(--color-ink-soft); font-size: var(--text-2xs); font-weight: 500; }
+.provider-catalog-fetch { margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--color-accent-ink); font-size: var(--text-2xs); cursor: pointer; transition: opacity var(--dur-micro) var(--ease-out); }
+.provider-catalog-fetch:hover { opacity: .75; }
+.provider-catalog-fetch[disabled] { color: var(--color-subtle); cursor: default; }
+.provider-catalog-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-xs); padding: var(--space-md); border: 1px dashed var(--color-rule); border-radius: var(--radius-md); text-align: center; }
+.provider-catalog-empty p { margin: 0; color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.6; }
+.provider-add-model { display: inline-flex; align-items: center; gap: 4px; padding: 3px var(--space-xs); border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-ink-soft); font-size: var(--text-2xs); cursor: pointer; }
+.provider-add-model .icon { width: 12px; height: 12px; }
+.provider-catalog-loaded { display: flex; flex-direction: column; gap: var(--space-xs); }
+.provider-model-list { display: flex; flex-direction: column; max-height: 240px; overflow-y: auto; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.provider-model-row { display: flex; align-items: center; gap: var(--space-xs); width: 100%; padding: 6px var(--space-sm); border: 0; border-bottom: var(--rule-soft); background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.provider-model-row:last-child { border-bottom: 0; }
+.provider-model-row:hover:not([aria-disabled="true"]) { background: var(--surface-hover); }
+.provider-model-row[aria-disabled="true"] { cursor: default; opacity: .45; }
+.provider-model-check { flex: 0 0 14px; width: 14px; height: 14px; display: grid; place-items: center; border: 1px solid var(--color-rule); border-radius: 3px; background: var(--surface-raised); }
+.provider-model-check .icon { width: 10px; height: 10px; color: var(--color-accent-ink); }
+.provider-model-row[aria-checked="true"] .provider-model-check { border-color: var(--color-accent); background: var(--color-accent); }
+.provider-model-row[aria-checked="true"] .provider-model-check .icon { color: var(--color-accent-on, #fff); }
+.provider-model-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.provider-model-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+.provider-model-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-subtle); font-size: var(--text-2xs); }
+.provider-catalog-foot { display: flex; align-items: center; gap: var(--space-xs); }
+.provider-catalog-selected { color: var(--color-muted); font-size: var(--text-2xs); }
+.provider-catalog-foot .btn-ghost, .provider-catalog-foot .btn-primary { margin-left: auto; }
+.provider-catalog-foot .btn-ghost + .btn-primary { margin-left: 0; }
+.provider-catalog-foot .btn-primary[disabled] { opacity: .5; cursor: default; }
+/* 提供商卡片：名称/host/模型数 + 操作（获取模型 / 编辑 / 删除） */
+.settings-provider-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+.settings-provider-actions .icon-button { width: 20px; height: 20px; }
+.settings-provider-actions .icon { width: 12px; height: 12px; }
+/* 二次确认态：删除按钮第一次点击只染色不执行，避免误触把端点+密钥一起删掉 */
+.settings-provider-actions .icon-button.armed { color: var(--color-warn); background: color-mix(in srgb, var(--color-warn) 12%, transparent); }
+.settings-provider-empty { padding: var(--space-2xs) var(--space-2xs) 0; color: var(--color-subtle); font-size: var(--text-2xs); }
 /* 只读键值表（当前配置 / 关于） */
 .settings-kv { display: flex; flex-direction: column; padding: var(--space-2xs) 0; }
 .settings-kv-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); padding: 6px var(--space-2xs); border-bottom: var(--rule-soft); }

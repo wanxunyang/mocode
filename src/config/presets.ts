@@ -72,6 +72,12 @@ export interface ModelPreset {
   anthropicPromptCache: boolean;
   /** 思考强度(P3);绑模型保存,缺省 auto(不下发)。 */
   reasoningEffort?: ReasoningEffort;
+  /**
+   * 归属的提供商 id(见 config/providers.ts)。可选:旧预设没有这一层,
+   * 未归档的预设照常可用,只是不在「提供商」视图里归组。
+   * baseURL/apiKey 仍完整冗余在本文件里 —— 切模型不需要二次查找 provider。
+   */
+  providerId?: string;
   /** 以下为模型目录(#model-catalog)追加字段,全部可选;旧预设缺字段照常解析。 */
   catalogProvider?: string;
   catalogModel?: string;
@@ -101,11 +107,11 @@ export function isValidPresetName(name: string): boolean {
 }
 
 /** 把合法的 name 拼成文件路径;非法 name 抛错(路径穿越防护的第二道)。 */
-function filePathFor(name: string): string {
+function filePathFor(name: string, dir: string = MODELS_DIR): string {
   if (!isValidPresetName(name)) {
     throw new Error(`非法预设名: ${JSON.stringify(name)}(仅允许 [a-zA-Z0-9_-]{1,32})`);
   }
-  return path.join(MODELS_DIR, `${name}.json`);
+  return path.join(dir, `${name}.json`);
 }
 
 /** 把磁盘上的 raw JSON 解析并校验为 ModelPreset;旧预设缺 provider 时按 openai 读取。 */
@@ -144,7 +150,11 @@ export function parsePreset(raw: string): ModelPreset {
     if (!reasoningEffort) throw new Error(`预设 ${name}: reasoningEffort 非法(off|low|medium|high|auto)`);
   }
   // ── 目录可选字段:只在「存在且类型正确」时采纳,缺失/错误即 undefined,不报错 ──
-  const extra: Partial<Pick<ModelPreset, 'catalogProvider' | 'catalogModel' | 'capabilities' | 'pricing'>> = {};
+  const extra: Partial<
+    Pick<ModelPreset, 'providerId' | 'catalogProvider' | 'catalogModel' | 'capabilities' | 'pricing'>
+  > = {};
+  // providerId 只在类型正确且非空时采纳:写成数字/空串一律视为未归档,不报错。
+  if (typeof obj.providerId === 'string' && obj.providerId) extra.providerId = obj.providerId;
   if (typeof obj.catalogProvider === 'string' && obj.catalogProvider) extra.catalogProvider = obj.catalogProvider;
   if (typeof obj.catalogModel === 'string' && obj.catalogModel) extra.catalogModel = obj.catalogModel;
   if (obj.capabilities && typeof obj.capabilities === 'object') {
@@ -179,16 +189,16 @@ export function parsePreset(raw: string): ModelPreset {
   };
 }
 
-/** 读单个预设;不存在抛错。 */
-export function getPreset(name: string): ModelPreset {
-  const p = filePathFor(name);
+/** 读单个预设;不存在抛错。dir 可注入(迁移/测试用临时目录)。 */
+export function getPreset(name: string, dir: string = MODELS_DIR): ModelPreset {
+  const p = filePathFor(name, dir);
   return parsePreset(fs.readFileSync(p, 'utf8'));
 }
 
 /** 读单个预设;不存在返回 null(供列表/可选切换场景)。 */
-export function readPreset(name: string): ModelPreset | null {
+export function readPreset(name: string, dir: string = MODELS_DIR): ModelPreset | null {
   try {
-    return getPreset(name);
+    return getPreset(name, dir);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
@@ -199,6 +209,7 @@ export function readPreset(name: string): ModelPreset | null {
 export function savePreset(
   preset: Omit<ModelPreset, 'provider' | 'anthropicPromptCache'> &
     Partial<Pick<ModelPreset, 'provider' | 'anthropicPromptCache'>>,
+  dir: string = MODELS_DIR,
 ): void {
   if (!isValidPresetName(preset.name)) {
     throw new Error(`非法预设名: ${JSON.stringify(preset.name)}`);
@@ -209,8 +220,8 @@ export function savePreset(
     provider,
     anthropicPromptCache: provider === 'anthropic' && preset.anthropicPromptCache !== false,
   };
-  fs.mkdirSync(MODELS_DIR, { recursive: true });
-  const dest = filePathFor(preset.name);
+  fs.mkdirSync(dir, { recursive: true });
+  const dest = filePathFor(preset.name, dir);
   const tmp = `${dest}.tmp-${process.pid}-${Date.now()}`;
   fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2), 'utf8');
   fs.renameSync(tmp, dest);
@@ -264,15 +275,15 @@ export function renamePreset(oldName: string, newName: string): boolean {
 }
 
 /** 列出全部预设(按 name 升序);目录不存在返回空数组。 */
-export function listPresets(): ModelPreset[] {
-  if (!fs.existsSync(MODELS_DIR)) return [];
+export function listPresets(dir: string = MODELS_DIR): ModelPreset[] {
+  if (!fs.existsSync(dir)) return [];
   const out: ModelPreset[] = [];
-  for (const entry of fs.readdirSync(MODELS_DIR)) {
+  for (const entry of fs.readdirSync(dir)) {
     if (!entry.endsWith('.json')) continue;
     const name = entry.slice(0, -'.json'.length);
     if (!isValidPresetName(name)) continue; // 跳过非我们写的杂文件
     try {
-      out.push(parsePreset(fs.readFileSync(path.join(MODELS_DIR, entry), 'utf8')));
+      out.push(parsePreset(fs.readFileSync(path.join(dir, entry), 'utf8')));
     } catch {
       // 单个坏文件不阻断列表;用户用 /model delete 显式清理即可。
     }

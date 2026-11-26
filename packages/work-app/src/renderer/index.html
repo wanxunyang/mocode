@@ -233,7 +233,7 @@
                 <option value="anthropic" data-i18n="modelForm.protocolAnthropic">anthropic（Anthropic 原生）</option>
               </select>
             </label>
-            <label class="field">
+            <label class="field" id="model-form-baseurl-field">
               <span class="field-label" data-i18n="modelForm.baseUrl">API 地址</span>
               <input id="model-form-baseurl" class="field-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="modelForm.baseUrlPlaceholder" />
             </label>
@@ -241,10 +241,11 @@
               <span class="field-label"><span data-i18n="modelForm.modelName">模型名</span> <span class="field-optional" data-i18n="modelForm.modelNameOptional">须支持 function calling</span></span>
               <input id="model-form-model" class="field-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="modelForm.modelNamePlaceholder" />
             </label>
-            <label class="field">
+            <label class="field" id="model-form-apikey-field">
               <span class="field-label"><span data-i18n="modelForm.apiKey">API Key</span> <span class="field-optional" data-i18n="modelForm.apiKeyOptional">仅本机保存</span></span>
               <input id="model-form-apikey" class="field-input" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="modelForm.apiKeyPlaceholder" />
             </label>
+            <p class="field-help" id="model-form-inherited-hint" hidden></p>
             <label class="field">
               <span class="field-label"><span data-i18n="modelForm.contextWindow">上下文窗口</span> <span class="field-optional" data-i18n="modelForm.contextWindowOptional">tokens</span></span>
               <input id="model-form-window" class="field-input" type="number" min="1" step="1000" autocomplete="off" data-i18n-placeholder="modelForm.contextWindowPlaceholder" />
@@ -273,6 +274,81 @@
             <span class="modal-foot-spacer"></span>
             <button class="btn-ghost" data-close data-i18n="taskModal.cancel">取消</button>
             <button class="btn-primary" id="model-form-save" data-i18n="modelForm.save">保存</button>
+          </footer>
+        </div>
+      </section>
+
+      <!-- 提供商编辑器：新增 / 编辑共用。落盘 ~/.mocode/providers/<id>.json，与 mocode 终端 /provider 同契约。
+           模型目录区是这张卡的重点：填完 URL + key 就能一键拉出该端点支持的全部模型。 -->
+      <section id="provider-form-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="provider-form-title">
+        <div class="modal-card model-form-card">
+          <header class="modal-head">
+            <b id="provider-form-title" data-i18n="providerForm.add">添加提供商</b>
+            <button class="modal-close icon-button muted" data-close data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="icon" data-icon="close"></svg></button>
+          </header>
+          <div class="modal-body model-form-body">
+            <p class="provider-form-hint" data-i18n="providerForm.hint">填好端点与密钥后可以一键拉取该厂商的全部模型，按需添加。</p>
+            <label class="field">
+              <span class="field-label"><span data-i18n="providerForm.id">Provider ID</span> <span class="field-optional" data-i18n="providerForm.idOptional">小写字母开头，创建后不建议改</span></span>
+              <input id="provider-form-id" class="field-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.idPlaceholder" />
+              <span class="field-help" data-i18n="providerForm.idHelp">以唯一标识该提供商，并用于派生子凭据名。</span>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="providerForm.name">显示名称</span>
+              <input id="provider-form-name" class="field-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.namePlaceholder" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="providerForm.baseUrl">API 地址</span>
+              <input id="provider-form-baseurl" class="field-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.baseUrlPlaceholder" />
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="providerForm.protocol">API 协议</span>
+              <select id="provider-form-protocol" class="field-input">
+                <option value="openai" data-i18n="providerForm.protocolOpenai">OpenAI Chat Completions</option>
+                <option value="anthropic" data-i18n="providerForm.protocolAnthropic">Anthropic Messages</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label" data-i18n="providerForm.apiKey">API 密钥</span>
+              <input id="provider-form-apikey" class="field-input" type="password" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.apiKeyPlaceholder" />
+            </label>
+
+            <!-- 模型目录：未拉取时是一行说明 + 「获取可用模型」；拉取后原地变成可搜索的勾选清单 -->
+            <section class="provider-catalog" id="provider-catalog">
+              <header class="provider-catalog-head">
+                <b data-i18n="providerForm.catalogTitle">模型目录</b>
+                <button class="provider-catalog-fetch" id="provider-fetch-models" type="button" data-i18n="providerForm.fetchModels">获取可用模型</button>
+              </header>
+              <div class="provider-catalog-empty" id="provider-catalog-empty">
+                <p data-i18n="providerForm.catalogEmpty">模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。</p>
+                <button class="provider-add-model" id="provider-add-model" type="button"><svg class="icon" data-icon="plus"></svg><span data-i18n="providerForm.addModel">添加模型</span></button>
+              </div>
+              <div class="provider-catalog-loaded hidden" id="provider-catalog-loaded">
+                <label class="field">
+                  <span class="field-label"><svg class="icon" data-icon="search"></svg> <span data-i18n="providerForm.filter">筛选</span> <span class="field-optional" id="provider-catalog-count"></span></span>
+                  <input id="provider-model-filter" class="field-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.filterPlaceholder" />
+                </label>
+                <div class="provider-model-list" id="provider-model-list" role="listbox" aria-multiselectable="true"></div>
+                <div class="provider-catalog-foot">
+                  <span class="provider-catalog-selected" id="provider-selected-count"></span>
+                  <button class="btn-ghost" id="provider-select-all" type="button" data-i18n="providerForm.selectAll">全选可添加</button>
+                  <button class="btn-primary" id="provider-add-selected" type="button" data-i18n="providerForm.addSelected">添加所选</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 手动添加一个目录外的模型 ID（图 2 左下的「+ 添加模型」） -->
+            <label class="field hidden" id="provider-manual-field">
+              <span class="field-label"><span data-i18n="providerForm.manualModel">模型 ID</span> <span class="field-optional" data-i18n="providerForm.manualOptional">留空则不添加</span></span>
+              <input id="provider-form-manual-model" class="field-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="providerForm.manualPlaceholder" />
+            </label>
+            <p class="model-form-error hidden" id="provider-form-error"></p>
+          </div>
+          <footer class="modal-foot">
+            <button class="btn-ghost" id="provider-form-delete" hidden data-i18n="providerForm.delete">删除</button>
+            <span class="modal-foot-spacer"></span>
+            <button class="btn-ghost" data-close data-i18n="taskModal.cancel">取消</button>
+            <button class="btn-primary" id="provider-form-save" data-i18n="providerForm.save">创建提供商</button>
           </footer>
         </div>
       </section>

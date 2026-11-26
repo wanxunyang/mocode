@@ -29,6 +29,7 @@ import { reconfigureClient } from '../../llm/index.js';
 import { recognizesReasoning, type ReasoningEffort } from '../../llm/reasoning.js';
 import { promptIntervention } from '../../ui/intervention.js';
 import { MODEL_PRESETS, maskKey } from '../commands.js';
+import { listProviders } from '../../config/providers.js';
 import { unhandled, next, type CommandContext, type CommandHandler } from './types.js';
 import type { PresetProvider } from '../../config/presets.js';
 
@@ -189,25 +190,49 @@ export const modelCommands: CommandHandler[] = [
     if (arg === 'list' || arg === 'presets') {
       const ps = listPresets();
       if (ps.length === 0) {
-        layout.contentWrite(`${ui.dim}(还没有预设;先跑 /model 添加一个)${ui.reset}\n`);
+        layout.contentWrite(
+          `${ui.dim}(还没有预设;先跑 /model 添加一个,或 /provider add 建提供商后一键拉取)${ui.reset}\n`,
+        );
         return next();
       }
       layout.contentWrite(`${ui.dim}已配置 ${ps.length} 个预设:${ui.reset}\n`);
-      for (const p of ps) {
-        const current =
-          p.provider === config.provider &&
-          p.baseURL === config.baseURL &&
-          p.apiKey === config.apiKey &&
-          p.model === config.model &&
-          p.contextWindow === config.contextWindowTokens &&
-          p.anthropicPromptCache === (config.provider === 'anthropic' && config.anthropicPromptCache);
-        const star = current ? ' ★' : '';
+      const isCurrentPreset = (p: (typeof ps)[number]): boolean =>
+        p.provider === config.provider &&
+        p.baseURL === config.baseURL &&
+        p.apiKey === config.apiKey &&
+        p.model === config.model &&
+        p.contextWindow === config.contextWindowTokens &&
+        p.anthropicPromptCache === (config.provider === 'anthropic' && config.anthropicPromptCache);
+      const printRow = (p: (typeof ps)[number]): void => {
+        const star = isCurrentPreset(p) ? ' ★' : '';
         const cache = p.provider === 'anthropic' ? ` · cache ${p.anthropicPromptCache ? 'on' : 'off'}` : '';
         layout.contentWrite(
           `  ${ui.accent}${p.name}${ui.reset}${star}  ${ui.dim}${p.provider}${cache} · ${p.model} @ ${p.baseURL}${ui.reset}\n`,
         );
+      };
+      // 按提供商归组:归属由 presets 的 providerId 决定,没有该字段的老预设落「未归档」。
+      // 用 provider 的展示名做组头,缺失(provider 文件已删)时回退 id。
+      const owners = new Map(listProviders().map((p) => [p.id, p]));
+      const groups = new Map<string, typeof ps>();
+      for (const p of ps) {
+        const key = p.providerId && owners.has(p.providerId) ? p.providerId : '';
+        const bucket = groups.get(key);
+        if (bucket) bucket.push(p);
+        else groups.set(key, [p]);
       }
-      layout.contentWrite(`${ui.dim}(★ = 与当前协议及缓存配置一致;切换用 /model switch)${ui.reset}\n`);
+      for (const [key, items] of [...groups.entries()].sort((a, b) =>
+        a[0] === '' ? 1 : b[0] === '' ? -1 : a[0].localeCompare(b[0]),
+      )) {
+        const owner = key ? owners.get(key) : undefined;
+        const head = owner
+          ? `${owner.name} ${ui.dim}(${owner.id} · ${owner.protocol})${ui.reset}`
+          : `${ui.dim}未归档(没有归属提供商)${ui.reset}`;
+        layout.contentWrite(`\n${head}\n`);
+        for (const p of items) printRow(p);
+      }
+      layout.contentWrite(
+        `${ui.dim}(★ = 与当前协议及缓存配置一致;切换用 /model switch;/provider 管理提供商)${ui.reset}\n`,
+      );
       return next();
     }
 
