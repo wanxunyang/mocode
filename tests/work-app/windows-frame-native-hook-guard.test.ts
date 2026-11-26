@@ -52,6 +52,17 @@ test('Windows 主窗口只使用 Electron 管理的标题栏', () => {
   assert.doesNotMatch(mainSource, /installWindowsFrameFix|windows-window-frame/);
 });
 
+/**
+ * 那圈 8px 白边只能靠 thickFrame:false 关掉（Win32 窗口矩形 = 客户区，frame 全 0）。
+ * 若有人为了恢复原生拖边缩放把它删掉，白边会在下一次拖动窗口后立刻回来——
+ * 这是一次真实回归，用结构测试钉住。
+ */
+test('Windows 主窗口关闭厚边框以消除四周透明环', () => {
+  assert.match(mainSource, /thickFrame:\s*false/);
+  // 关掉厚边框后，原生按钮只能由 titleBarOverlay 提供，二者必须同时存在。
+  assert.match(mainSource, /titleBarOverlay:/);
+});
+
 test('work-app 不再把 JavaScript 回调挂进 Win32 窗口过程', () => {
   for (const forbidden of ['SetWindowSubclass', 'DefSubclassProc', 'WM_NCCALCSIZE', 'koffi.register']) {
     assert.equal(allSource.includes(forbidden), false, `不允许重新引入 ${forbidden}`);

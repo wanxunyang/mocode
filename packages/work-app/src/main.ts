@@ -1997,7 +1997,7 @@ function createWindow(): void {
       // thickFrame:false 让 Win32 窗口矩形正好等于客户区（frame 全 0），
       // 而原生最小化/最大化/关闭三枚按钮仍由 titleBarOverlay 提供。
       // 代价：失去原生拖边缩放（resizable 仍为 true，只是没有系统热区）。
-      // 绝不要改用 Koffi 回调改 WM_NCCALCSIZE 来修这圈像素：真人拖动会以 0xc000041d
+      // 绝不要改用 Koffi 把 JS 回调挂进原生窗口过程来修这圈像素：真人拖动会以 0xc000041d
       // (STATUS_FATAL_USER_CALLBACK_EXCEPTION) 杀掉主进程，见 014dc9f 与
       // tests/work-app/windows-frame-native-hook-guard.test.ts。
       thickFrame: false,
