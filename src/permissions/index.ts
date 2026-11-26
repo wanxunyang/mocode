@@ -260,8 +260,10 @@ async function checkPermissionWithSessionGrants(
   const forceOnce =
     (tool.name === 'computer' && computerArgsNeedReview(args)) ||
     (flowReview !== undefined && flowReview.reasons.length > 0);
-  // 自动批准只覆盖工作区内的常规操作;跨工作区写仍要用户点头(否则「自动批准」等于放开磁盘)。
-  if (options.autoApprove && risk === 'confirm' && !forceOnce && !outside) return 'allow';
+  // 自动批准覆盖本轮所有常规操作,包括工作区外的写:用户显式选了「自动批准」,跨工作区编辑
+  // 就不该再逐个文件点头(否则跨仓库改代码会变成反复弹窗)。仍拦得住的是三道硬闸:
+  // strict 沙箱(jail 直接拒绝)、risk=dangerous、forceOnce(computer 敏感内容 / 敏感 flow 步骤)。
+  if (options.autoApprove && risk === 'confirm' && !forceOnce) return 'allow';
 
   const fingerprint = outside ? outsideFingerprint(tool.name, outside.dir) : permissionFingerprint(tool, args);
   const projectRoot = canonicalProjectRoot(options.projectRoot ?? getSandboxRoot() ?? process.cwd());

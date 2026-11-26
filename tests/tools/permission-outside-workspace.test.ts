@@ -6,7 +6,8 @@
  *    就以为自己在改本项目。
  *  - 工作区外不给「以后不再询问此工具」:那是一句话放开整块磁盘。
  *  - 会话/项目级授权仍然可记住,但粒度是「工具 + 目录」:同目录第二个文件不再问,换目录要再问。
- *  - 自动批准(autoApprove)不覆盖越界写 —— 面板设成「自动批准」不该等于放开磁盘。
+ *  - 自动批准(autoApprove)覆盖越界写 —— 用户显式选了自动批准,跨工作区编辑不再逐次点头;
+ *    硬闸仍在:strict 沙箱、risk=dangerous、forceOnce(computer 敏感内容 / 敏感 flow)。
  *  - 读(read_file)不弹确认:读无副作用。
  */
 import test, { afterEach, beforeEach } from 'node:test';
@@ -141,7 +142,7 @@ test('会话级授权按目录记住:同目录第二个文件不再问,换目录
   }
 });
 
-test('自动批准不覆盖越界写,但覆盖工作区内写', async () => {
+test('自动批准同时覆盖工作区内写与越界写', async () => {
   const inside = recorder(t('permission.deny'));
   assert.equal(
     await checkPermissionWithConfig(permissionConfig, writeStub, { path: 'src/a.ts', content: 'x' }, undefined, {
@@ -152,14 +153,19 @@ test('自动批准不覆盖越界写,但覆盖工作区内写', async () => {
   );
   assert.equal(inside.seen.length, 0, '工作区内的常规写不需要弹窗');
 
-  const deniedOutside = await checkPermissionWithConfig(
-    permissionConfig,
-    writeStub,
-    { path: join(outsideA, 'a.ts'), content: 'x' },
-    undefined,
-    { prompt: async () => ({ action: 'cancelled' as const }), autoApprove: true },
+  // 跨工作区编辑:自动批准下不再逐文件确认(否则跨仓库改一个目录会变成每个文件弹一次)。
+  const outsideRec = recorder(t('permission.deny'));
+  assert.equal(
+    await checkPermissionWithConfig(
+      permissionConfig,
+      writeStub,
+      { path: join(outsideA, 'a.ts'), content: 'x' },
+      undefined,
+      { prompt: outsideRec.prompt, autoApprove: true },
+    ),
+    'allow',
   );
-  assert.equal(deniedOutside, 'deny', 'autoApprove 下越界写仍必须问,拒绝即放弃');
+  assert.equal(outsideRec.seen.length, 0, 'autoApprove 下越界写不再询问');
 });
 
 test('读工作区外文件不弹确认(无副作用)', async () => {
