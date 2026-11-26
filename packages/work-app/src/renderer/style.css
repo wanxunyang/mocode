@@ -21,6 +21,29 @@ html, body {
 }
 body { font-size: var(--text-md); overflow: hidden; }
 
+/* ── 窗口四角 ─────────────────────────────────────────────────
+ * Windows 主窗口是 transparent:true（见 main.ts 的 thickFrame 注释），四角由这里裁出来：
+ * DWM 只给带 WS_THICKFRAME 的窗口画圆角，而 thickFrame:false 会让 Electron 直接把
+ * rounded_corner_ 置 false，原生圆角拿不到，只能自绘。
+ *
+ * 只用 border-radius + overflow:hidden **不够**：#wallpaper-layer 与各个 .modal 都是
+ * position:fixed，fixed 后代不受祖先 border-radius 裁切，实测角上仍是壁纸像素（alpha=179）。
+ * contain:paint 让 body 成为 fixed 后代的包含块，才把它们一起裁进圆角（实测 alpha=0）。
+ *
+ * html 必须透明：html,body 都铺了 --surface-content，html 那层是方形的，会把角重新填满。
+ * 圆角只留 body 一层画。
+ *
+ * data-window-frame 由 index.html 首屏脚本置初值、主进程的 work:window-state 修正：
+ * 只有 Windows 且未最大化/未全屏才是 rounded —— 最大化时窗口贴满工作区，留圆角会漏出桌面。 */
+:root { --window-corner-radius: 12px; }
+:root[data-window-frame="square"] { --window-corner-radius: 0px; }
+:root[data-window-frame="rounded"] { background: transparent; }
+:root[data-window-frame="rounded"] body {
+  border-radius: var(--window-corner-radius);
+  overflow: hidden;
+  contain: paint;
+}
+
 /* ── 壁纸层（设置 · 外观 · 壁纸）─────────────────────────────
  * 一张固定在最底下的图 + 一层根据主题取的蒙版。它**不参与**任何布局，
  * 只靠 html[data-wallpaper="on"] 决定可不可见；模糊/缩放/蒙版浓度全走 CSS 变量，
@@ -1408,10 +1431,11 @@ textarea::placeholder { color: var(--text-subtle); }
    头像并入 message-label，不再用独立的 28px 列把整轮正文向右推。
    操作按钮独占第二行、左对齐；min-height 常驻 22px，hover 时不会顶动下面的消息。 */
 .message.assistant { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2xs); align-items: start; margin-bottom: var(--space-2xs); }
-.message.assistant .app-avatar { width: 20px; height: 20px; flex: 0 0 20px; object-fit: contain; }
-/* 署名行是头像与 MoCode 名称的组合，字号比通用标签大一档。
+/* 署名行与正文同字号(15px)：头像按 24px 等比跟上，视觉上才和 15px 的字一样大。 */
+.message.assistant .app-avatar { width: 24px; height: 24px; flex: 0 0 24px; object-fit: contain; }
+/* 署名行是头像与 MoCode 名称的组合，字号与正文(--text-md)一致。
    margin-bottom 归零，与正文间距由 .message 的行距统一提供。 */
-.message.assistant .message-label { min-height: 20px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 0; font-size: var(--text-sm); letter-spacing: 0.02em; }
+.message.assistant .message-label { min-height: 24px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 0; font-size: var(--text-md); letter-spacing: 0.02em; }
 .message.assistant .message-content { grid-area: 1 / 1; }
 .message.assistant .message-actions { grid-area: 2 / 1; justify-self: start; min-height: 22px; }
 /* 运行期一律不占按钮行:运行中根本不会显示按钮(wireMessageActions 只在 finalizeTurn 调用),
