@@ -436,6 +436,17 @@ interface ContextUsageSnapshot {
   cachedTokens?: number;
   source: 'measured' | 'estimated';
 }
+/**
+ * 一条「排到下一轮」（Tab）的消息。
+ *
+ * 排队期间它**不进会话流**：只在输入卡上方的排队行里露一行原文。所以原文与附件得自己记着 ——
+ * 等 host 真取到队首（run_started）才用它画那条用户气泡。
+ *
+ * recoveryIndex 是它在恢复日志里的 user 序号（= 提交那一刻已写入的记录条数）。
+ * 不能用「已落会话的 user 条数 + 队列下标」算：排队的消息先提交、后被越过，
+ * 本轮插入的消息反而先落会话 —— 两种口径会错开，撤回就会 dropUser 到别人那条上。
+ */
+interface QueuedMessage { text: string; attachments: Attachment[]; recoveryIndex: number }
 interface TaskStream {
   items: StreamItem[];
   running: boolean;
@@ -462,8 +473,13 @@ interface TaskStream {
   planExpanded?: boolean;
   /** 完成态的停留计时器：全部完成先展示再收起，不瞬间消失。 */
   planTimer?: ReturnType<typeof setTimeout> | null;
-  /** 运行中按 Tab 排到下一轮的消息原文（host 的 nextTurn 队列在本任务的镜像，逐条对齐）。 */
-  queuedMessages: string[];
+  /** 运行中按 Tab 排到下一轮的消息（host 的 nextTurn 队列在本任务的镜像，逐条对齐）。 */
+  queuedMessages: QueuedMessage[];
+  /**
+   * 已写入恢复日志的 user 记录条数（含排队中尚未执行的）。
+   * 主进程收到一条 run 就追一条 user 记录，所以它就是「下一条提交的消息在日志里的序号」。
+   */
+  userRecords: number;
 }
 const streams = new Map<string, TaskStream>();
 
@@ -472,7 +488,7 @@ function streamFor(taskId: string): TaskStream {
   if (!stream) {
     stream = {
       items: [], running: false, contextUsage: null, turnUsage: null, sessionUsage: null, sessionAddsTurn: false,
-      pendingApproval: null, status: null, startedAt: null, plan: null, queuedMessages: [],
+      pendingApproval: null, status: null, startedAt: null, plan: null, queuedMessages: [], userRecords: 0,
     };
     streams.set(taskId, stream);
   }
@@ -4086,6 +4102,11 @@ async function regenerate(): Promise<void> {
   const stream = streamFor(viewing);
   const targetUser = [...stream.items].map((item, i) => ({ item, i })).filter(({ item }) => item.kind === 'user')[regenerationUserIndex];
   if (targetUser) stream.items.length = targetUser.i + 1;
+  // 回滚把日志裁到这条 user 为止：之后提交的 user 记录全没了，计数必须跟上，
+  // 否则后面撤回排队消息时 dropUser 会指向不存在的序号。
+  stream.userRecords = regenerationUserIndex + 1;
+  stream.queuedMessages.length = 0;
+  renderComposerQueue();
   for (const item of stream.items) {
     if (item.kind !== 'tool' || item.done) continue;
     item.done = true;
@@ -4481,6 +4502,7 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
   // 新一轮：本轮消耗归零，会话累计开始叠加本轮（见 sessionDisplayTotals）。
   stream.turnUsage = null;
   stream.sessionAddsTurn = true;
+  stream.userRecords += 1;
   const viewing = viewingTaskId() === task.id;
   if (viewing) refreshTokenUsage();
   stream.items.push({ kind: 'user', text: prompt, attachments: batch });
@@ -4549,22 +4571,27 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
     window.mocode.send({ type: 'user_message', id: task.id });
     if (isRunning(task.id)) {
       const stream = streamFor(task.id);
-      stream.items.push({ kind: 'user', text: prompt, attachments: batch });
-      // 两种投递共用同一个气泡外观，但下一轮判定不同：
-      //   steer     → 进本轮 pending，下一个 step 边界被消费；
-      //   next-turn → 排在 host 的 nextTurn 队列，本轮收尾后才跑。
-      // 排队那条也要立刻开助手消息：用户要看见「记下了」，而不是等本轮结束才出现。
-      if (viewingTaskId() === task.id) {
-        finalizeTurn(activeAssistant);
-        activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-        addMessage('user', prompt, batch);
-        if (delivery === 'next-turn') badgeQueuedMessage();
-        startAssistantTurn();
-      }
+      // 两种投递在界面上完全不同：
+      //   steer     → 当场并进本轮，立刻落成用户气泡（它本来就是这一轮的一部分）；
+      //   next-turn → 只进排队行，**不碰会话流**。它还没被 host 取走，先画气泡等于把一条
+      //               等着执行的话冒充成已经发出的消息。气泡等 run_started 真开跑时再补
+      //               （见 handleAgentEvent）。
       if (delivery === 'next-turn') {
-        // 排队行要回答「排的是哪句话」：原文只有渲染层知道，host 只回队列长度。
-        stream.queuedMessages.push(prompt || batch[0]?.name || '');
-        renderComposerQueue();
+        // 排队行要回答「排的是哪句」：原文只有渲染层知道，host 只回队列长度。
+        stream.queuedMessages.push({
+          text: prompt || batch[0]?.name || '', attachments: batch, recoveryIndex: stream.userRecords,
+        });
+        stream.userRecords += 1;
+        if (viewingTaskId() === task.id) renderComposerQueue();
+      } else {
+        stream.userRecords += 1;
+        stream.items.push({ kind: 'user', text: prompt, attachments: batch });
+        if (viewingTaskId() === task.id) {
+          finalizeTurn(activeAssistant);
+          activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+          addMessage('user', prompt, batch);
+          startAssistantTurn();
+        }
       }
       window.mocode.send({
         type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
@@ -4660,23 +4687,50 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       }
       break;
     }
-    case 'run_started':
+    case 'run_started': {
       // 「工具组路由」本身就是一次 LLM 调用 —— 首个 thinking 到来前的空窗必须有人交代。
       applyStatus(stream, viewing, busyStatus('starting', 'status.analyzing'));
-      // 新的一轮开跑 = host 刚把队首那条取出来，排队行同步弹掉它。
-      if (stream.queuedMessages.length) {
-        stream.queuedMessages.shift();
-        // 队首那条已经从「排队」变成「在跑」：摘掉角标，否则撤回会错位到它身上。
-        if (viewing) { consumeQueuedBubble(); renderComposerQueue(); }
+      // 新的一轮开跑 = host 刚把队首那条取出来：现在才把它落成会话里的用户气泡，
+      // 气泡出现的时机与「这一轮真的开始了」严格对齐（排队期间它只在排队行里）。
+      const queuedTurn = stream.queuedMessages.shift();
+      if (queuedTurn) {
+        const hasContent = Boolean(queuedTurn.text || queuedTurn.attachments.length);
+        stream.running = true;
+        stream.interrupted = false;
+        stream.startedAt = Date.now();
+        stream.turnUsage = null;
+        stream.sessionAddsTurn = true;
+        if (hasContent) {
+          stream.items.push({ kind: 'user', text: queuedTurn.text, attachments: queuedTurn.attachments });
+          if (stream.userRecords <= queuedTurn.recoveryIndex) stream.userRecords = queuedTurn.recoveryIndex + 1;
+        }
+        if (viewing) {
+          if (hasContent) {
+            finalizeTurn(activeAssistant);
+            activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+            addMessage('user', queuedTurn.text, queuedTurn.attachments);
+          }
+          startAssistantTurn();
+          renderComposerQueue();
+          refreshTokenUsage();
+          setRunning(true);
+        }
+        // 新一轮的看门狗：否则 host 取走队首却没动静时再也没人上报。
+        armRunWatchdog(taskId);
       }
       break;
+    }
     case 'message_received': {
       // 只有 Tab（排到下一轮）与排队行有关；并入本轮的那条不再有任何提示。
       if (payload.delivery !== 'next-turn') break;
       // host 的队列长度是真源：本地多了是残留，砍掉；少了说明缺原文，占位补齐。
       const total = typeof payload.queued === 'number' ? payload.queued : stream.queuedMessages.length;
       if (stream.queuedMessages.length > total) stream.queuedMessages.length = total;
-      while (stream.queuedMessages.length < total) stream.queuedMessages.push('');
+      // 少了说明本地没记全（渲染层重载过）：补占位。占位不知道自己在恢复日志里的序号，
+      // 用 -1 标明「撤回时只能从 host 队列里摘，不要动日志」（主进程对负数直接跳过）。
+      while (stream.queuedMessages.length < total) {
+        stream.queuedMessages.push({ text: '', attachments: [], recoveryIndex: -1 });
+      }
       if (viewing) renderComposerQueue();
       break;
     }
@@ -5025,6 +5079,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
     stream.pendingApproval = stream.running ? recovery.pendingApproval : null;
     stream.startedAt = recovery.startedAt;
     stream.interrupted = recovery.interrupted === true && !stream.running;
+    // 恢复日志里的 user 记录数 = 这个任务已落盘的轮数：后续提交的序号从这里接着数。
+    stream.userRecords = recovery.items.filter((item) => item.kind === 'user').length;
     if (stream.interrupted) stream.items.push({ kind: 'error', message: t('main.task.staleRun') });
   }
   if (stream && stream.items.length) {
@@ -5848,7 +5904,7 @@ function renderComposerQueue(): void {
   tag.textContent = t('composer.queuedBadge');
   const text = document.createElement('span');
   text.className = 'composer-queue-text';
-  text.textContent = first || t('composer.queueUnknown');
+  text.textContent = first.text || t('composer.queueUnknown');
   const nodes: HTMLElement[] = [tag, text];
   // 撤回只针对行里显示的这条（队首）。排在后面的点了 +N 里的那条之前不动它。
   const retract = document.createElement('button');
@@ -5867,80 +5923,43 @@ function renderComposerQueue(): void {
   }
   composerQueue.replaceChildren(...nodes);
   // 悬停看全部排队内容（截断后正文看不全时靠它）。
-  composerQueue.title = queued.map((item) => item || t('composer.queueUnknown')).join('\n');
-}
-
-/** 撤回后重排气泡的 userIndex：撤掉一条会让后面几条的序号整体前移一格。 */
-function reindexUserMessages(): void {
-  let index = 0;
-  for (const node of Array.from(conversation.querySelectorAll<HTMLElement>('.message.user'))) {
-    node.dataset.userIndex = String(index);
-    index += 1;
-  }
-  userTurnIndex = index;
+  composerQueue.title = queued.map((item) => item.text || t('composer.queueUnknown')).join('\n');
 }
 
 /**
- * 撤回一条排到下一轮的消息：从队列里摘掉、气泡收掉，原文放回输入框。
+ * 撤回一条排到下一轮的消息：从队列里摘掉，原文放回输入框。
+ *
+ * 它还没落成会话气泡（排队期间只在排队行里），所以这里没有 DOM 可收：只要把本地镜像与
+ * host 的真队列同时摘掉。
  *
  * 为什么不只是前端删掉：host 那边的 nextTurn 队列还会照跑，等于「界面没了但它还是发了」。
  * 所以必须发 drop_next_turn 让 host 真摘掉；同时把恢复日志里那条 user 记录标记撤回，
  * 否则重启后会话里会凭空长出一条从没执行过的用户消息。
+ *
+ * 撤回会把日志里那条记录永远摸掉（buildSnapshot 直接 splice），所以它后面所有排队消息的
+ * recoveryIndex 以及 userRecords 都要跟着减一，否则后续撤回会指向错位的那条。
  */
 function retractQueued(index: number): void {
   const taskId = viewingTaskId();
   if (!taskId) return;
   const stream = streamFor(taskId);
-  const text = stream.queuedMessages[index];
-  if (text === undefined) return;
+  const target = stream.queuedMessages[index];
+  if (!target) return;
+  const userIndex = target.recoveryIndex;
   stream.queuedMessages.splice(index, 1);
+  // 序号未知的占位（-1）不能参与重映射，否则会把整队序号整体拉偏。
+  if (userIndex >= 0) {
+    for (const item of stream.queuedMessages) if (item.recoveryIndex > userIndex) item.recoveryIndex -= 1;
+    stream.userRecords = Math.max(0, stream.userRecords - 1);
+  }
   renderComposerQueue();
-  // 会话里的那条气泡（与队列同序）+ 对应的流项：撤掉后重放 / 回滚看到的就不会有它。
-  const bubble = Array.from(conversation.querySelectorAll<HTMLElement>('.message.user.is-queued'))[index];
-  const userIndex = bubble ? Number(bubble.dataset.userIndex) : NaN;
-  if (bubble) {
-    bubble.remove();
-    reindexUserMessages();
-  }
-  if (Number.isInteger(userIndex)) {
-    const userItems = stream.items.filter((item) => item.kind === 'user');
-    const target = userItems[userIndex];
-    if (target) stream.items.splice(stream.items.indexOf(target), 1);
-  }
   // 原文回到输入框：已有草稿就接在后面，别把它盖掉。
   const draft = promptInput.value;
-  promptInput.value = draft.trim() ? `${draft}\n\n${text}` : text;
+  promptInput.value = draft.trim() ? `${draft}\n\n${target.text}` : target.text;
   resizePrompt();
   promptInput.focus({ preventScroll: true });
   stashComposer();
-  window.mocode.send({ type: 'drop_next_turn', id: taskId, index, userIndex: Number.isInteger(userIndex) ? userIndex : undefined });
-}
-
-/**
- * 队首的排队消息开始执行：摘掉它的「下一轮」角标与虚线。
- *
- * 不摘的话它一直带着排队标记留在会话里，而撤回又是按「第几条 is-queued 气泡」定位的 ——
- * 后面再撤回就会错位到这条已经在跑的消息上。
- */
-function consumeQueuedBubble(): void {
-  const first = conversation.querySelector<HTMLElement>('.message.user.is-queued');
-  if (!first) return;
-  first.classList.remove('is-queued');
-  first.querySelector('.message-queued-badge')?.remove();
-}
-
-/** 给刚发的排队消息打一个「下一轮」标记，让它和本轮的气泡区分开。 */
-function badgeQueuedMessage(): void {
-  const messages = conversation.querySelectorAll<HTMLElement>('.message.user');
-  const last = messages[messages.length - 1];
-  if (!last) return;
-  last.classList.add('is-queued');
-  const label = last.querySelector('.message-label');
-  if (!label) return;
-  const badge = document.createElement('span');
-  badge.className = 'message-queued-badge';
-  badge.textContent = t('composer.queuedBadge');
-  label.prepend(badge);
+  window.mocode.send({ type: 'drop_next_turn', id: taskId, index, userIndex });
 }
 
 function composerCommandUnavailable(name: ComposerCommand['name']): LocaleKey | undefined {
