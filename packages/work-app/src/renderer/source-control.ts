@@ -106,6 +106,15 @@ let refreshIntervalMs = 0;
 /** 上一次绘制用的签名：只用于判断「这一轮有没有真的变」，不参与渲染比对。 */
 let lastPaintedSignature = '';
 /**
+ * 上一次绘制时的瞬时态（生成中 / 写操作中）。
+ *
+ * 它不在 git status 的签名里。只比 status 的话，「按钮全禁用 + 生成中…」这层 DOM 永远
+ * 刷不回去：生成完成时暂存区一个字都没变，签名相同 → 跳过重绘 → 转圈一直转到用户手动
+ * 改一次 git 状态才散（这正是「英文 commit 生成了却还卡在转圈、提交按钮点不了」的成因）。
+ */
+let lastPaintedTransient = '';
+const transientSignature = (): string => `${generating ? 1 : 0}${busy ? 1 : 0}`;
+/**
  * 上一次真正绘制到的容器。
  *
  * 跳过重绘的前提是「同一块 DOM 上、内容也没变」：换成另一个容器（面板被重新挂载）时必须
@@ -151,6 +160,7 @@ function suspendSourceControl(): void {
   refreshIntervalMs = 0;
   refreshBackoff = 0;
   lastPaintedSignature = '';
+  lastPaintedTransient = '';
   lastPaintedContainer = null;
   refreshing = false;
   refreshQueued = false;
@@ -355,6 +365,9 @@ function wireDiff(container: HTMLElement): void {
   container.querySelector<HTMLButtonElement>('[data-scm-action="back"]')?.addEventListener('click', () => {
     showingDiff = false;
     selectedFile = null;
+    // 进 diff 时是直接写 innerHTML 的，仓库签名还停在进之前那一份；不作废的话
+    // 「返回」触发的刷新会判定「没变化」而跳过重绘 —— 界面就卡在 diff 上退不回来。
+    lastPaintedSignature = '';
     void refreshSourceControl(container);
   });
 }
@@ -384,7 +397,7 @@ async function showFileDiff(container: HTMLElement, repoRoot: string, path: stri
     container.innerHTML = `<div class="scm-diff-header"><button data-scm-action="back">${api.icon('arrow-left')}<span>${api.t('scm.back')}</span></button><span>${api.escapeHtml(title)}</span></div><h3 class="scm-diff-path">${api.escapeHtml(path)}</h3>${body}${result.truncated ? `<p class="scm-hint">${api.t('scm.diffTruncated')}</p>` : ''}`;
     wireDiff(container);
   } catch (cause) {
-    if (seq !== requestSequence || !visible) return;
+    if (seq !== requestSequence || key !== workspaceKey || !visible) return;
     container.innerHTML = `<div class="scm-diff-header"><button data-scm-action="back">${api.icon('arrow-left')}<span>${api.t('scm.back')}</span></button></div><p class="scm-error">${api.escapeHtml(cause instanceof Error ? cause.message : String(cause))}</p>`;
     wireDiff(container);
   }
@@ -412,6 +425,7 @@ async function mutate(container: HTMLElement, repoRoot: string, action: Mutation
   const key = workspaceKey;
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+  lastPaintedTransient = transientSignature();
   try {
     const result = action === 'stage' || action === 'stage-all'
       ? await api.stage(target, action === 'stage' ? paths : undefined)
@@ -446,6 +460,8 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
   const textarea = container.querySelector<HTMLTextAreaElement>(`textarea[data-scm-message="${CSS.escape(repoRoot)}"]`);
   if (textarea) setDraft(repoRoot, textarea.value);
   renderSourceControl(container);
+  // 这一帧画的是「禁用 + 生成中」：记下来，等 generating 落回 false 时判据才会认为需要重绘。
+  lastPaintedTransient = transientSignature();
   try {
     // 只把「这个仓库」的暂存 diff 交给 host，并标明仓库与分支；
     // 否则同一工作空间下的多个仓库/分支会互相串提示词。
@@ -485,6 +501,7 @@ async function commit(container: HTMLElement, repoRoot: string): Promise<void> {
   const key = workspaceKey;
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+  lastPaintedTransient = transientSignature();
   try {
     const result = await api.commit(target, message);
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
@@ -538,8 +555,14 @@ function renderSourceControl(container: HTMLElement): void {
     else button.disabled = busy || generating;
   });
   if (generating) {
+    // 生成期间这颗按钮改当「取消」：等模型回包最长 120 秒，其间整块面板都被禁用,
+    // 没有出口就只能干等 —— 点它 abort 掉这次请求，回执是 cancelled，状态照常归零。
     container.querySelectorAll<HTMLButtonElement>('[data-scm-action="generate"]').forEach((button) => {
-      button.innerHTML = `${api.icon('loader')}<span>${api.t('scm.generating')}</span>`;
+      button.dataset.scmAction = 'cancel-generate';
+      button.disabled = false;
+      button.title = api.t('scm.cancelGenerate');
+      button.setAttribute('aria-label', api.t('scm.cancelGenerate'));
+      button.innerHTML = `${api.icon('loader')}<span>${api.t('scm.cancelGenerate')}</span>`;
     });
   }
   container.querySelectorAll<HTMLButtonElement>('[data-scm-lang]').forEach((button) => {
@@ -582,6 +605,7 @@ function renderSourceControl(container: HTMLElement): void {
     else if (action === 'unstage') void mutate(container, repoRoot, 'unstage', [button.dataset.path!]);
     else if (action === 'stage-all') void mutate(container, repoRoot, 'stage-all');
     else if (action === 'unstage-all') void mutate(container, repoRoot, 'unstage-all');
+    else if (action === 'cancel-generate') generateController?.abort();
     else if (action === 'generate') void generate(container, repoRoot);
     else if (action === 'commit') void commit(container, repoRoot);
   }));
@@ -678,17 +702,23 @@ async function runRefresh(container: HTMLElement, api: SourceControlDeps, force 
   // 面板停在 loading，「渲染失败」的兜底文案也就永远显示不出来。
   let signature = '';
   try {
-    signature = JSON.stringify(result.repos.map((repo) => [repo.root, repo.status.branch, repo.status.head, repo.status.ahead, repo.status.behind, repo.status.staged.map((file) => `${file.code}:${file.path}`), repo.status.changes.map((file) => `${file.code}:${file.path}`)]));
+    // 除了文件列表，仓库能不能用（ok / isRepo / message）、上游与 detached 也算「发生了什么」：
+    // 少了这几项，仓库刚被删/刚坏掉时签名不变，面板会继续显示上一份还能操作的状态。
+    signature = JSON.stringify(result.repos.map((repo) => [repo.root, repo.status.ok, repo.status.isRepo, repo.status.message ?? '', repo.status.branch, repo.status.head, repo.status.upstream ?? '', repo.status.ahead, repo.status.behind, repo.status.detached ?? false, repo.status.conflicted, repo.status.staged.map((file) => `${file.code}:${file.path}`), repo.status.changes.map((file) => `${file.code}:${file.path}`)]));
   } catch {
     signature = '';
   }
-  const changedSincePaint = signature !== lastPaintedSignature || container !== lastPaintedContainer;
+  const transient = transientSignature();
+  const changedSincePaint = signature !== lastPaintedSignature
+    || container !== lastPaintedContainer
+    || transient !== lastPaintedTransient;
   if (!changedSincePaint && reposLoaded && result.repos.length === repoList.length) {
     refreshBackoff = Math.min(refreshBackoff + 1, REFRESH_BACKOFF_MS.length - 1);
     armRefreshTimer(container);
     return;
   }
   lastPaintedSignature = signature;
+  lastPaintedTransient = transient;
   lastPaintedContainer = container;
   refreshBackoff = 0;
   repoList = result.repos;
@@ -698,7 +728,8 @@ async function runRefresh(container: HTMLElement, api: SourceControlDeps, force 
   // ⚠ 渲染必须单独兜底：它抛的是渲染器自己的 bug，与「这个目录不是 Git 仓库」无关。
   // 二者曾共用一个 catch —— 于是渲染一崩就清空 repoList 并显示「当前空间不是 Git 仓库」，
   // 真实原因只缩在 <small> 里，排查时几乎只能靠猜。
-  if (!paintSafely(container, () => renderSourceControl(container))) return;
+  // 渲染崩了也得把轮询挂回去：否则面板停在「渲染失败」后连自动重试都没有，只能手动点刷新。
+  if (!paintSafely(container, () => renderSourceControl(container))) { armRefreshTimer(container); return; }
   armRefreshTimer(container);
 }
 
@@ -713,7 +744,9 @@ function armRefreshTimer(container: HTMLElement): void {
   }
   refreshIntervalMs = interval;
   refreshTimer = setInterval(() => {
-    if (visible && !busy && !generating && !document.hidden) void refreshSourceControl(container);
+    // 正在看某个文件的 diff 时不轮询：runRefresh 会为此重新拉一次 diff 并先把容器刷成
+    // 「正在加载」，于是每 5 秒闪一下、滚动位置也跟着回顶。diff 本身不会自己变。
+    if (visible && !busy && !generating && !showingDiff && !document.hidden) void refreshSourceControl(container);
   }, interval);
 }
 

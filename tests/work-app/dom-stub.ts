@@ -95,6 +95,8 @@ function toDatasetKey(attr: string): string {
  */
 export class FakeContainer {
   scrollTop = 0;
+  /** 写入 innerHTML 的次数 —— 一次写入 = 一次整块重绘。断言「该重绘时真的重绘了」用。 */
+  writes = 0;
   private html_ = '';
   private readonly cache = new Map<string, FakeElement>();
 
@@ -103,6 +105,7 @@ export class FakeContainer {
   }
 
   set innerHTML(value: string) {
+    this.writes += 1;
     this.html_ = value;
     // 真实 DOM 里整块重建后旧节点与其监听都不在了，缓存必须一起清。
     this.cache.clear();
