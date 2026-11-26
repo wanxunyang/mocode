@@ -2633,7 +2633,11 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
   background-color: color-mix(in oklab, var(--surface-hover) 55%, transparent);
 }
 
-.extensions-header { height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-sm); padding: 0 var(--space-md); border-bottom: var(--rule-soft); }
+/* 不画分隔线：这三个页面（Skill 市场 / MCP 接入 / 记忆）共用本容器，整页是半透明磨砂面
+ * （见上方 :root[data-wallpaper="on"] .extensions-view），一条 --border-subtle 的实线压上去
+ * 就成了一道横向白缝（用户反馈）。标题层级靠 48px 高度与回退按钮承担，与 .sidebar-footer
+ * 删掉 border-top 是同一条理由。 */
+.extensions-header { height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-sm); padding: 0 var(--space-md); }
 .extensions-header .icon-button { width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .extensions-header .icon-button:hover { background: var(--surface-hover); color: var(--text-strong); }
 .extensions-header .icon-button .icon { width: 15px; height: 15px; }

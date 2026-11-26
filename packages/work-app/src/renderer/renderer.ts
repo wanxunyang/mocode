@@ -5288,11 +5288,13 @@ async function openInTerminal(file: string, base: string, kind: 'file' | 'direct
  *
  * 用反引号裹起来：这是 agent 写路径的常态，也是 host 的 mentioned-files 认得出的形态 ——
  * 模型因此知道「这个文件已点名且确实存在」，直接读它，省掉一次 grep 定位的完整往返。
- * 优先用相对路径：绝对路径贴进对话既长，又把本机目录结构带进上下文。
+ *
+ * 用**绝对**路径：渲染层手里的 data-path 是项目内相对串，而用户点名文件时想要的往往是
+ * 「磁盘上这一个」——相对串在模型侧还要靠基准根去猜。解析不出绝对路径时才退回原串。
  */
 async function addPathToPrompt(file: string, base: string): Promise<void> {
   const info = await window.mocode.pathInfo({ path: file, base });
-  insertPathReference(info.ok && info.relative ? info.relative : file);
+  insertPathReference(info.ok && info.path ? info.path : file);
 }
 
 /** 把路径插进输入框光标处（与语音听写同一套插入语义，但用反引号包成引用）。 */
@@ -5418,18 +5420,24 @@ function showPathMenu(target: ContextPathTarget, x: number, y: number): void {
     event.stopPropagation();
     const action = item.dataset.pathAction;
     close();
-    const copy = navigator.clipboard.writeText.bind(navigator.clipboard);
+    const copy = (value: string): void => {
+      void navigator.clipboard.writeText(value).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
+    };
     if (action === 'reveal') void revealFileInFolder(file, target.base);
     else if (action === 'open') void openFolderPath(file, target.base);
     else if (action === 'external') void openWithDefaultApp(file, target.base);
     else if (action === 'terminal') void openInTerminal(file, target.base, target.kind);
     else if (action === 'prompt') void addPathToPrompt(file, target.base);
-    else if (action === 'copy') void copy(file).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
     else {
-      // 复制相对路径：只有主进程知道「相对谁」以及用哪个分隔符（Windows 上渲染层拼不出反斜杠）。
+      // 两条复制都问主进程：渲染层手里是项目内相对串（文件树 / 改动 / SCM 的 data-path），
+      // 绝对路径、以及「相对谁」只有按真实磁盘布局解析才知道（Windows 上渲染层也拼不出反斜杠）。
       void window.mocode.pathInfo({ path: file, base: target.base }).then((info) => {
-        const value = info.ok ? info.relative || info.path || file : file;
-        return copy(value).then(() => showToast('info', t('msg.copied')), () => showToast('error', t('msg.copyFailed')));
+        if (action === 'copy') {
+          // 复制路径 = 磁盘上的绝对路径；解析不出来（已被删 / 越界）才退回原串，仍让用户拿到东西。
+          copy(info.ok && info.path ? info.path : file);
+          return;
+        }
+        copy(info.ok ? info.relative || info.path || file : file);
       });
     }
   }));
