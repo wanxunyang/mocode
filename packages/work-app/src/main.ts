@@ -1988,27 +1988,14 @@ function createWindow(): void {
     width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: win32 ? '#00000000' : (systemDark ? '#1b1c1f' : '#ffffff'), autoHideMenuBar: true,
     ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
     ...(win32 ? {
-      // 整窗透明，四角由渲染层的 clip-path 自绘（见 style.css 的 --window-corner-radius）。
-      // 为什么不能指望 DWM：thickFrame:false 之后 Electron 会把 rounded_corner_ 强制置 false
-      // （native_window_views.cc：`if (!thick_frame_) { ...; rounded_corner_ = false; }`），
-      // roundedCorners:true 写了也无效，圆角只能自己裁。
+      // 透明底色让渲染层裁切窗口内容的圆角。
       transparent: true,
       titleBarStyle: 'hidden' as const,
       // 37 = titlebar 38px 减去 1px 底边线：overlay 若盖满 38，按钮区那段就缺少
       // .titlebar 的 border-bottom，肉眼可见一条断口。
       titleBarOverlay: { color: TRANSPARENT_OVERLAY, symbolColor: systemDark ? '#f5f5f5' : '#202124', height: 37 },
-      // 去掉窗口四周那圈 8px「白边」的唯一纯 Electron 手段。
-      //
-      // Windows 给可缩放窗口保留一圈非客户区：实测 Win32 窗口 1296x828 / 客户区 1280x820，
-      // frame L=8 T=0 R=8 B=8。那圈是**透明**的——不读 backgroundColor，只透出后面的桌面再叠一层
-      // DWM 投影，在浅色壁纸下就读成白边（拖到笔记本屏幕上尤其明显）。
-      // thickFrame:false 让 Win32 窗口矩形正好等于客户区（frame 全 0），
-      // 而原生最小化/最大化/关闭三枚按钮仍由 titleBarOverlay 提供。
-      // 代价：失去原生拖边缩放（resizable 仍为 true，只是没有系统热区）。
-      // 绝不要改用 Koffi 把 JS 回调挂进原生窗口过程来修这圈像素：真人拖动会以 0xc000041d
-      // (STATUS_FATAL_USER_CALLBACK_EXCEPTION) 杀掉主进程，见 014dc9f 与
-      // tests/work-app/windows-frame-native-hook-guard.test.ts。
-      thickFrame: false,
+      // 保留系统阴影和拖边缩放。原生边框在浅色背景上可能显出白边。
+      thickFrame: true,
     } : {}),
     webPreferences: { preload: path.join(__dirname, 'renderer', 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });

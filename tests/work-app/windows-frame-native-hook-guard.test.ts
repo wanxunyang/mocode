@@ -52,21 +52,12 @@ test('Windows 主窗口只使用 Electron 管理的标题栏', () => {
   assert.doesNotMatch(mainSource, /installWindowsFrameFix|windows-window-frame/);
 });
 
-/**
- * 那圈 8px 白边只能靠 thickFrame:false 关掉（Win32 窗口矩形 = 客户区，frame 全 0）。
- * 若有人为了恢复原生拖边缩放把它删掉，白边会在下一次拖动窗口后立刻回来——
- * 这是一次真实回归，用结构测试钉住。
- */
-test('Windows 主窗口关闭厚边框以消除四周透明环', () => {
-  assert.match(mainSource, /thickFrame:\s*false/);
-  // 关掉厚边框后，原生按钮只能由 titleBarOverlay 提供，二者必须同时存在。
-  assert.match(mainSource, /titleBarOverlay:/);
+test('Windows 主窗口启用原生厚边框', () => {
+  assert.match(mainSource, /^\s*thickFrame:\s*true,/m);
 });
 
 /**
- * 圆角只能自绘：thickFrame:false 之后 Electron 会把 rounded_corner_ 强制置 false
- * （native_window_views.cc），DWM 不再给窗口画圆角。这条链少任何一环，四角就会
- * 退回直角（用户已实测反馈过一次）：
+ * 渲染层裁切窗口内容的圆角：
  *   1. 主窗口必须 transparent:true，否则窗口底色把裁掉的角重新填成方块；
  *   2. 裁切必须在 body 上叠加 contain:paint —— #wallpaper-layer 与 .modal 都是
  *      position:fixed，只有 border-radius+overflow:hidden 时它们绕过圆角铺到角上；
