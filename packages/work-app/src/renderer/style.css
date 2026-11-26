@@ -629,16 +629,13 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .composer-mode-badge .icon { width: 13px; height: 13px; }
 /* 运行中的排队行：一行文字 —— 「下一轮」标签 + 待跑消息原文（最多两行）+ 撤回按钮。
    pointer-events 必须显式打开：.composer-area 整块是 none（只有输入卡自己接鼠标）。
-   不带底色也不带描边：它不是一张卡，只是输入卡上方的一句旁注，实底会读成
-   「又多了一行已经发出去的消息」（壁纸态下更是一块白板压在图上）。
-   对齐必须用 baseline：标签自带 1px 上下内边距，盒子比正文行盒高 2px，
-   center / flex-start 都会让标签里的字比正文高一点或低一点（以前那 1px 的
-   margin-top 就是手动补偿的痕迹，仍然对不上）。baseline 让两边的文字基线严格重合。 */
-.composer-queue-row { align-items: baseline; gap: var(--space-2xs); padding: 2px var(--space-sm); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-muted); font-size: var(--text-2xs); line-height: 1.5; pointer-events: auto; }
+   不带描边、不读成消息气泡，但也不再完全无底：给一条极淡的 sunken 色横带，
+   让「还有一条排着」在输入卡上方看得见（壁纸态跟着透，不透的只有文字面）。 */
+.composer-queue-row { display: flex; align-items: flex-start; gap: var(--space-2xs); padding: 2px var(--space-sm); border: 0; border-radius: var(--radius-md); background: color-mix(in oklab, var(--surface-sunken) 55%, transparent); color: var(--text-muted); font-size: var(--text-2xs); line-height: 18px; pointer-events: auto; }
 .composer-queue-row.hidden { display: none; }
-.composer-queue-tag { flex: none; display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-full); background: var(--surface-sunken); font-weight: 500; line-height: 1.5; }
-.composer-queue-text { flex: 1 1 auto; min-width: 0; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.composer-queue-retract { flex: none; display: inline-flex; align-items: center; padding: 1px 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; line-height: 1.5; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.composer-queue-tag { flex: none; display: inline-block; padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-raised); font-weight: 500; line-height: 18px; }
+.composer-queue-text { flex: 1 1 auto; min-width: 0; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.composer-queue-retract { flex: none; display: inline-block; padding: 0 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; line-height: 18px; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .composer-queue-retract:hover { background: var(--surface-sunken); color: var(--text-default); }
 
 /* ── 空状态下的 chip 行（工作空间） ─────────────────────── */

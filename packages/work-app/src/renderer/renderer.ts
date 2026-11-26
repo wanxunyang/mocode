@@ -427,6 +427,15 @@ type StreamItem =
   | { kind: 'notice'; notice: StreamNotice }
   /** 这一轮改过的文件：挂在那一轮助手消息的尾部，每轮各留一份。 */
   | ChangeSnapshot;
+/** 引导打断窗口的落点（见 TaskStream.steerSink）。 */
+interface SteerSink {
+  /** 引导气泡：旧轮已被 finalizeTurn 收掉时，新落点插在它之前。 */
+  bubble: HTMLElement | null;
+  /** 上一轮的助手消息；为 null 时按需补建（见 steerTurnFor）。 */
+  turn: HTMLElement | null;
+  /** 新 user 项在 stream.items 里的下标：被打断的工具项插在它之前。 */
+  insertAt: number;
+}
 interface ContextUsageSnapshot {
   tokens: number;
   window: number;
@@ -480,6 +489,19 @@ interface TaskStream {
    * 主进程收到一条 run 就追一条 user 记录，所以它就是「下一条提交的消息在日志里的序号」。
    */
   userRecords: number;
+  /**
+   * 引导（steer）发出后，被打断那一批调用该归到哪里。
+   *
+   * 引导会把本轮工具批立即打断（src/agent/batch-interrupt.ts），host 随后把这批调用以
+   * ABORTED 补发。它们属于**上一轮**，不该落在引导气泡下面的新回合里 —— 那些行是
+   * 「这条补充打断了什么」，不是「收到补充后又跑了什么」。
+   *
+   * 在提交那一刻定格：bubble = 引导气泡（旧轮被收掉时用来找落点），turn = 上一轮 DOM
+   * （真正被收口、还能写的那条），insertAt = 新 user 项在 stream.items 里的下标 ——
+   * 工具项插在它前面，回放顺序才是「上一轮 → 被打断的工具 → 引导 → 新回合」。
+   * 寿命只到下一个 step 开始（`status: thinking`）；run 结束一并清掉。
+   */
+  steerSink: SteerSink | null;
 }
 const streams = new Map<string, TaskStream>();
 
@@ -488,7 +510,7 @@ function streamFor(taskId: string): TaskStream {
   if (!stream) {
     stream = {
       items: [], running: false, contextUsage: null, turnUsage: null, sessionUsage: null, sessionAddsTurn: false,
-      pendingApproval: null, status: null, startedAt: null, plan: null, queuedMessages: [], userRecords: 0,
+      pendingApproval: null, status: null, startedAt: null, plan: null, queuedMessages: [], userRecords: 0, steerSink: null,
     };
     streams.set(taskId, stream);
   }
@@ -2626,14 +2648,16 @@ conversation.addEventListener('click', (event) => {
  * - 默认折叠(details 关闭),只显示「动词 + 对象 + 状态/耗时」一行;
  * - 同一 id 的 tool_started → tool_completed 原地更新,不新增行。
  */
-function addTool(payload: Record<string, unknown>, completed = false): void {
+function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?: HTMLElement): void {
   // 工具完成可能直接展开长 diff；必须在内容增高前保存贴底状态，否则会把新增高度误判为用户上滑。
   // 批量回放期间不逐条读 scrollHeight（每次读都是强制布局），用批量入口那一次判定。
   const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : isAtBottom();
   setEmptyStateVisible(false);
   // 工具事件可能早于首个文字到达：先确保存在活跃的助手消息，工具行挂在其内容区内部。
   // 走 resumableTurn：本轮运行中被提前收口过的消息要续回去，不能另起一条气泡（见其注释）。
-  const current = resumableTurn() ?? startAssistantTurn();
+  // sinkTurn 只给「被引导打断的上一批」用（见 steerSink）：那时当前轮已是引导后的新回合，
+  // 默认路径会把这些中断行挂到错的轮次上。
+  const current = sinkTurn?.isConnected ? sinkTurn : resumableTurn() ?? startAssistantTurn();
   const id = payload.id == null ? '' : String(payload.id);
   const existing = id ? activeTools.get(id) : undefined;
   const entry = existing?.isConnected ? existing : document.createElement('details');
@@ -2726,7 +2750,10 @@ function addTool(payload: Record<string, unknown>, completed = false): void {
   }
   if (isNew) {
     const content = (current.querySelector('.message-content') ?? current) as HTMLElement;
-    if (!cleanRunMode && STANDALONE_TOOLS.has(name)) {
+    if (sinkTurn) {
+      // 补进已被收口的上一轮：不碰 active* 游标（它们属于引导之后的新回合）。
+      mountToolInTurn(content, entry, name, completed);
+    } else if (!cleanRunMode && STANDALONE_TOOLS.has(name)) {
       // 文件编辑独立成行展示(不进集合):编辑内容用户必须能直接找到。
       // 「干净会话」下反过来——并进集合，让对话本身保持连续（diff 仍在，点击才展开）。
       content.append(entry);
@@ -2741,13 +2768,69 @@ function addTool(payload: Record<string, unknown>, completed = false): void {
       refreshToolGroup(group);
     }
     // 工具之后的文字必须排在工具行下面 —— 强制下一段文字新开一个 block
-    activeTextBlock = null;
+    if (!sinkTurn) activeTextBlock = null;
   } else {
     // 原地更新(运行中 → 完成):同步刷新所属集合行的进度/耗时。
     const group = entry.closest<HTMLElement>('.tool-group');
     if (group) refreshToolGroup(group);
   }
   if (pinned) smartScrollToBottom(true);
+}
+
+/**
+ * 把一行工具挂进「已被引导收口」的上一轮。
+ *
+ * 与实时路径的差别只在副作用：不碰 activeAssistant / activeToolGroup / activeTextBlock，
+ * 那些是引导之后新开那一轮的游标；中断行只是往旧轮末尾补一笔。
+ * 旧轮末尾本来就是工具集合时直接续进去——同一批被中断的调用不该拆成两组计数。
+ */
+function mountToolInTurn(content: HTMLElement, entry: HTMLDetailsElement, name: string, completed: boolean): void {
+  if (!cleanRunMode && STANDALONE_TOOLS.has(name)) { content.append(entry); return; }
+  const tail = content.lastElementChild;
+  const existingGroup = tail instanceof HTMLElement && tail.classList.contains('tool-group') ? tail : null;
+  const group = existingGroup ?? document.createElement('details');
+  if (!existingGroup) {
+    group.className = 'tool-group';
+    group.innerHTML = '<summary></summary><div class="tool-group-body"></div>';
+    content.append(group);
+  }
+  (group.querySelector('.tool-group-body') as HTMLElement).append(entry);
+  if (!completed) {
+    group.dataset.hadRunning = '1';
+    if (!group.dataset.startTime) group.dataset.startTime = String(Date.now());
+  }
+  refreshToolGroup(group);
+}
+
+/**
+ * 引导打断窗口到此结束：从下一个 step 起，新到的工具行与引导无关。
+ *
+ * 窗口必须短，但不能早于「中断行全部到达」：被中断的那一批是在旧 step 的模型流结束后
+ * 才补发 header / ABORTED 的，而此刻旧响应尾巴的 text_delta 可能还在路上。所以只有
+ * 「新 step 开始」这一个事件能关窗（onStepStart 排在补发之后），正文与工具输出都不能。
+ */
+function clearSteerSink(stream: TaskStream): void {
+  stream.steerSink = null;
+}
+
+/**
+ * 取回「被中断那一轮」的 DOM 落点；旧轮已经不在文档里时现场补建一条并插在引导气泡之前。
+ *
+ * 只在真有无主的中断行时调用（见 tool_started 分支的 !existing 判定），所以不会平白
+ * 多出一条只有署名的空气泡。addMessage 会顺手改 activeTextBlock，这里存回原游标 ——
+ * 那些游标属于引导之后的新回合。
+ */
+function steerTurnFor(sink: SteerSink): HTMLElement | null {
+  if (sink.turn?.isConnected) return sink.turn;
+  const savedAssistant = activeAssistant;
+  const savedText = activeTextBlock;
+  const savedGroup = activeToolGroup;
+  const turn = addMessage('assistant');
+  activeAssistant = savedAssistant; activeTextBlock = savedText; activeToolGroup = savedGroup;
+  if (sink.bubble?.isConnected) sink.bubble.before(turn);
+  else if (activeAssistant?.isConnected) activeAssistant.before(turn);
+  sink.turn = turn;
+  return turn;
 }
 /* ── 工具流式输出（tool_output）──────────────────────────
    终端里边跑边出，GUI 若只在 tool_completed 时一次性画，用户就只能看最后一坨。
@@ -2772,7 +2855,7 @@ function appendToolOutput(payload: Record<string, unknown>): void {
         ? [...stream.items].reverse().find((entry) => entry.kind === 'tool' && entry.id === id)
         : undefined;
       if (!item || item.kind !== 'tool' || item.done) return;
-      addTool({ id, name: item.name, output: item.output }, false);
+      addTool({ id, name: item.name, output: item.output }, false, stream?.steerSink?.turn ?? undefined);
     }, TOOL_OUTPUT_THROTTLE_MS),
   );
 }
@@ -4585,12 +4668,24 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
         if (viewingTaskId() === task.id) renderComposerQueue();
       } else {
         stream.userRecords += 1;
+        // 引导会立即打断本批工具：还没开始的调用随后以 ABORTED 补发（见 batch-interrupt.ts），
+        // 它们属于**上一轮**，所以在这里定格落点。turn 是上一轮的 DOM，insertAt 用来把
+        // stream.items 里的工具项插到 user 项之前 —— 两者都记，实时 DOM 与重放顺序才一致。
+        stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length };
         stream.items.push({ kind: 'user', text: prompt, attachments: batch });
         if (viewingTaskId() === task.id) {
           finalizeTurn(activeAssistant);
+          const abandoned = activeAssistant;
           activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-          addMessage('user', prompt, batch);
+          const bubble = addMessage('user', prompt, batch);
           startAssistantTurn();
+          const sink = stream.steerSink;
+          if (sink) {
+            sink.bubble = bubble;
+            // 旧轮还能用就直接续写它；被 finalizeTurn 当空轮收掉的（没说过话也没工具行）
+            // 不在这里补建 —— 真有无主的中断行时再补，免得平白多一条空署名。
+            sink.turn = abandoned?.isConnected ? abandoned : null;
+          }
         }
       }
       window.mocode.send({
@@ -4612,7 +4707,7 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
 function endTaskRun(taskId: string): void {
   clearRunWatchdog(taskId);
   const stream = streams.get(taskId);
-  if (stream) stream.running = false;
+  if (stream) { stream.running = false; stream.steerSink = null; }
   if (viewingTaskId() === taskId) {
     setRunning(false);
     slashPicker.refresh();
@@ -4738,6 +4833,8 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
       break;
     case 'status': {
+      // 新 step 开始 = 上一批的中断行已经全部落完，窗口到此关闭：之后到达的工具行属于新回合。
+      if (String(payload.value ?? '') === 'thinking') clearSteerSink(stream);
       const tool = payload.tool ? String(payload.tool) : '';
       applyStatus(stream, viewing, statusFromHostEvent(String(payload.value ?? ''), tool));
       break;
@@ -4758,6 +4855,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     case 'tool_completed': {
       const completed = envelope.event === 'tool_completed';
       const id = payload.id == null ? '' : String(payload.id);
+      const sink = stream.steerSink;
       const args = toolText(payload.arguments).trim();
       const output = toolText(payload.output).trim();
       const existing = id ? [...stream.items].reverse().find((item) => item.kind === 'tool' && item.id === id) : undefined;
@@ -4776,7 +4874,12 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
         }
         if (args) existing.args = args;
       } else {
-        stream.items.push({ kind: 'tool', id, name: String(payload.name ?? 'tool'), args, output, done: completed, payload });
+        const fresh: Extract<StreamItem, { kind: 'tool' }> = {
+          kind: 'tool', id, name: String(payload.name ?? 'tool'), args, output, done: completed, payload,
+        };
+        // 引导打断窗口内新到的调用属于上一轮：插在引导的 user 项之前，回放才是旧轮在前。
+        if (sink) { stream.items.splice(sink.insertAt, 0, fresh); sink.insertAt += 1; }
+        else stream.items.push(fresh);
       }
       if (viewing) {
         // 子 agent 卡片收尾要走「合并后的 output」：进度行（含 `[sub-tool]` 机器行）只存在于
@@ -4786,7 +4889,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
           existing && existing.kind === 'tool' && existing.output !== output && hasSubAgentProgressLine(existing.output)
             ? { ...payload, output: existing.output }
             : payload;
-        addTool(mergedForDom, completed);
+        addTool(mergedForDom, completed, sink ? (existing ? sink.turn ?? undefined : steerTurnFor(sink) ?? undefined) : undefined);
       }
       // dev_server 就绪时把 readyUrl 记下来：浏览器面板地址栏旁边给一个一键入口。
       if (completed && String(payload.name ?? '') === 'dev_server') {
