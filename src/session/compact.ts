@@ -10,6 +10,7 @@ import {
   estimatePromptTokens,
   estimateToolSchemaTokens,
   estimateTokens,
+  messageTokens,
 } from '../llm/index.js';
 import { config, isMemoryEnabled, type Config } from '../config/index.js';
 import {
@@ -622,18 +623,17 @@ function groupFromEnd(history: ChatMessage[]): Group[] {
   return groups;
 }
 
+/** 一组消息的 token 数。
+ *
+ * **必须与 rawPromptTokens 同口径**——两者一个挑保留区、一个报压缩前后占用。
+ * 曾经这里自己算 `4 + estimateTokens(content + args)`,漏了 reasoning_content、结构开销也不同:
+ * 挑保留区按便宜价、结算按真实价,保留区轻松超过 keepBudget,压完 estimateAfter 仍站在
+ * 压力线上(实测「413k → 401k」「411k → 411k」这类只有摘要成本没有收益的压缩)。
+ * 直接复用 messageTokens 就再也不会漂:它自己按发送口径决定要不要计 reasoning。 */
 function groupTokens(g: Group): number {
   let t = 0;
-  if (g.assistant) {
-    const body = toText((g.assistant as any).content);
-    const tcs = (g.assistant as any).tool_calls;
-    let extra = body;
-    if (tcs) for (const tc of tcs) extra += tc?.function?.arguments ?? '';
-    t += 4 + estimateTokens(extra);
-  }
-  for (const tool of g.tools) {
-    t += 6 + estimateTokens(toText((tool as any).content));
-  }
+  if (g.assistant) t += messageTokens(g.assistant);
+  for (const tool of g.tools) t += messageTokens(tool);
   return t;
 }
 

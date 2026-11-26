@@ -532,6 +532,21 @@ function isOfficialDeepSeekEndpoint(baseURL: string): boolean {
 }
 
 /**
+ * 本端点是否会把 history 里的 `reasoning_content` 真的发出去。
+ *
+ * 与 chat() 的 transport 消毒同一判据(见 prepareReasoningContent 的调用点)。
+ * 估算必须与发送口径一致:代理端点(DashScope / speedbear 等)会把思考整段剥掉,
+ * 仍按「计入」估算就等于凭空撑大占用 —— 实测某会话思考 473k token、真实请求只有 113k,
+ * 结果 80% 压力线一直按虚高的数字触发,每批工具后都白跑一次摘要。
+ *
+ * 保守侧:tools 为空或 effort=off 时官方端点也不回传,这里仍按「会计入」估,
+ * 只会略微高估(安全方向),不会低估到溢出。
+ */
+export function sendsReasoningContent(baseURL: string = config.baseURL): boolean {
+  return isOfficialDeepSeekEndpoint(baseURL);
+}
+
+/**
  * 工具 schema 保持稳定数组引用，再在 MCP 发现或扩展变动后原地刷新；
  * 这样 chat()/预算模块的默认参数不会继续指向陈旧的顶层快照。
  */
@@ -1223,10 +1238,13 @@ function messageSignature(m: ChatMessage): string {
   return `${(m as { role?: string }).role ?? ''}|${typeof c === 'string' ? c.length : -1}|${tcs ? 1 : 0}|${reasoning?.length ?? 0}`;
 }
 
-/** 估算单条消息的 token 数:结构开销 + content + tool_calls 参数。内容签名命中则复用上次结果。 */
-export function messageTokens(m: ChatMessage): number {
+/** 估算单条消息的 token 数:结构开销 + content + tool_calls 参数。内容签名命中则复用上次结果。
+ *
+ * `includeReasoning` 缺省按当前端点的真实发送口径(见 sendsReasoningContent):
+ * 代理端点不发思考 → 不计;官方 DeepSeek 发 → 计。调用方只有在明确要对照另一种口径时才传。 */
+export function messageTokens(m: ChatMessage, includeReasoning: boolean = sendsReasoningContent()): number {
   const key = m as object;
-  const sig = messageSignature(m);
+  const sig = `${messageSignature(m)}|${includeReasoning ? 'r1' : 'r0'}`;
   const hit = messageTokensCache.get(key);
   if (hit !== undefined && hit.sig === sig) return hit.tokens;
   const role = (m as { role?: string }).role;
@@ -1234,7 +1252,7 @@ export function messageTokens(m: ChatMessage): number {
   if (role === 'system') structural = 3;
   else if (role === 'tool') structural = 6;
   let body = contentTokens((m as { content?: unknown }).content);
-  if (m.role === 'assistant' && m.reasoning_content) body += estimateTokens(m.reasoning_content);
+  if (includeReasoning && m.role === 'assistant' && m.reasoning_content) body += estimateTokens(m.reasoning_content);
   const tcs = (m as { tool_calls?: { function?: { arguments?: string } }[] }).tool_calls;
   if (tcs) {
     for (const tc of tcs) body += estimateTokens(tc?.function?.arguments ?? '');
@@ -1245,9 +1263,9 @@ export function messageTokens(m: ChatMessage): number {
 }
 
 /** 估算整段 messages 的 token 数(不含工具 schema,含 priming 常数)。 */
-export function estimateMessagesTokens(messages: ChatMessage[]): number {
+export function estimateMessagesTokens(messages: ChatMessage[], includeReasoning?: boolean): number {
   let sum = 3; // priming:每轮对话的基础开销
-  for (const m of messages) sum += messageTokens(m);
+  for (const m of messages) sum += messageTokens(m, includeReasoning);
   return sum;
 }
 
@@ -1275,7 +1293,8 @@ export function estimatePromptTokens(
   messages: ChatMessage[],
   activeTools: readonly ChatTool[] = chatTools,
   correction: number = 1,
+  includeReasoning?: boolean,
 ): number {
-  const raw = estimateMessagesTokens(messages) + estimateToolSchemaTokens(activeTools);
+  const raw = estimateMessagesTokens(messages, includeReasoning) + estimateToolSchemaTokens(activeTools);
   return correctTokenEstimate(raw, correction);
 }

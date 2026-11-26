@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { messageTokens, estimateMessagesTokens } from '../../src/llm/index.js';
+import { messageTokens, estimateMessagesTokens, sendsReasoningContent } from '../../src/llm/index.js';
 import type { ChatMessage } from '../../src/llm/index.js';
 
 const toolMsg = (content: string): ChatMessage => ({ role: 'tool', content, tool_call_id: 't1' }) as ChatMessage;
@@ -96,12 +96,27 @@ describe('messageTokens 内容签名缓存', () => {
   });
 });
 
-it('DeepSeek reasoning_content 计入 prompt，并在长度变化后重估', () => {
+it('DeepSeek reasoning_content 显式计入 prompt，并在长度变化后重估', () => {
   const message: ChatMessage = { role: 'assistant', content: 'ok', reasoning_content: 'think' };
-  const without = messageTokens({ role: 'assistant', content: 'ok' });
-  const before = messageTokens(message);
+  const without = messageTokens({ role: 'assistant', content: 'ok' }, true);
+  const before = messageTokens(message, true);
   assert.ok(before > without, '官方 DeepSeek 带工具时思考进入上下文，不能漏算');
   if (message.role === 'assistant') message.reasoning_content = 'think'.repeat(100);
-  const after = messageTokens(message);
+  const after = messageTokens(message, true);
   assert.ok(after > before, '同一消息对象的思考长度变化不得命中旧缓存');
+});
+
+it('reasoning_content 只在端点真的发送时计入（估算必须与 transport 同口径）', () => {
+  const message: ChatMessage = { role: 'assistant', content: 'ok', reasoning_content: 'think'.repeat(200) };
+  const counted = messageTokens(message, true);
+  const ignored = messageTokens(message, false);
+  assert.ok(counted > ignored, '两种口径必须给出不同结果');
+  assert.equal(
+    messageTokens(message),
+    sendsReasoningContent() ? counted : ignored,
+    '缺省口径必须等于当前端点的真实发送口径',
+  );
+  // 同一对象在两种口径间来回调用，缓存不得串味（签名里带了口径标记）。
+  assert.equal(messageTokens(message, false), ignored);
+  assert.equal(messageTokens(message, true), counted);
 });

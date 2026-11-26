@@ -6,7 +6,12 @@ import { createHash } from 'node:crypto';
 // v2:引入 SUSPECT_* 可信区间。旧缓存里被口径不可比的 provider 砸到 MIN_CORRECTION
 // 下限、又被 clamp 住的条目(correction=0.5 且再不会有新样本去修正它)会永久打对折
 // 所有显示数字,只能整表作废——丢掉的是几十个样本,重学只要几步。
-const CACHE_VERSION = 2;
+//
+// v3:估算口径改为「只算真正发出去的字段」(reasoning_content 只在官方 DeepSeek 端点计入,
+// 见 llm/index.ts 的 sendsReasoningContent)。旧样本全部是在虚高 5 倍的估算上学的
+// (实测某代理端点 actual/est ≈ 0.2,直接跌到 SUSPECT_MIN_RATIO 之外被丢弃,correction
+// 长期钉在 0.5 下限):口径变了,样本即失效,必须整表作废。
+const CACHE_VERSION = 3;
 const EWMA_ALPHA = 0.2;
 const MIN_CORRECTION = 0.5;
 const MAX_CORRECTION = 2;
