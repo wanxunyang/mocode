@@ -2163,7 +2163,10 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 @container (max-width: 680px) {
   .udiff-side.new.dup { display: none; }
 }
-.scm-ai .icon[data-icon="loader"], .scm-ai .icon { flex: 0 0 auto; }
+.scm-ai .icon { flex: 0 0 auto; }
+@media (prefers-reduced-motion: no-preference) {
+  .scm-ai[data-scm-action="cancel-generate"] svg { animation: spin .9s linear infinite; }
+}
 .scm-commit button:disabled, .scm-group button:disabled, .scm-file-action:disabled { cursor: default; opacity: .45; }
 
 /* ── Search panel (Ctrl/Cmd+K) ────────────────────────── */

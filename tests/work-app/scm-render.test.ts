@@ -215,3 +215,31 @@ test('渲染抛异常时报「渲染失败」，绝不说成「不是 Git 仓库
     stub.restore();
   }
 });
+
+test('提交回执直接更新暂存区，无需再次读取工作空间', async () => {
+  const stub = installGlobals();
+  const scm = await import('../../packages/work-app/src/renderer/source-control.js');
+  try {
+    const { deps, repoCalls } = makeDeps('commit-fast');
+    const base = deps.repos;
+    deps.repos = async (target) => {
+      const result = await base(target);
+      result.repos[0].status.staged = [{ path: 'example.ts', code: 'M' }];
+      return result;
+    };
+    const empty = (await base({})).repos[0].status;
+    deps.commit = async () => ({ ok: true, status: empty });
+    scm.initSourceControl(deps);
+    const container = new FakeContainer();
+    await scm.refreshSourceControl(container as unknown as HTMLElement);
+    const before = repoCalls();
+    container.querySelector('textarea[data-scm-message]')!.value = 'fix: example';
+    container.click('[data-scm-action]', 'commit');
+    await container.settle();
+    assert.equal(repoCalls(), before);
+    assert.doesNotMatch(container.innerHTML, /example\.ts/);
+  } finally {
+    scm.closeSourceControl();
+    stub.restore();
+  }
+});

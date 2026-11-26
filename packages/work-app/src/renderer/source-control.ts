@@ -403,8 +403,23 @@ async function showFileDiff(container: HTMLElement, repoRoot: string, path: stri
   }
 }
 
+function finishWrite(container: HTMLElement, repoRoot: string, status?: GitStatusView): void {
+  const repo = repoList.find((item) => item.root === repoRoot);
+  if (!repo || !status?.ok) {
+    void refreshSourceControl(container);
+    return;
+  }
+  // 回执已包含操作后的状态。忽略仍在飞的旧列表，下次轮询再同步其他仓库。
+  requestSequence++;
+  repo.status = status;
+  lastPaintedSignature = '';
+  refreshBackoff = 0;
+  paintSafely(container, () => renderSourceControl(container));
+  armRefreshTimer(container);
+}
+
 /**
- * 暂存 / 取消暂存 / 撤回共用一条写路径：同一时刻只允许一个在跑，完成后整块重读状态。
+ * 暂存 / 取消暂存 / 撤回共用一条写路径：同一时刻只允许一个在跑。
  *
  * 撤回是不可恢复的（工作区改动被丢掉），所以先弹确认；用户取消时连 busy 都不置，
  * 面板保持原样。撤回只作用于更改区的已跟踪文件 —— 未跟踪新文件既不渲染撤回按钮，
@@ -426,6 +441,7 @@ async function mutate(container: HTMLElement, repoRoot: string, action: Mutation
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   lastPaintedTransient = transientSignature();
+  let status: GitStatusView | undefined;
   try {
     const result = action === 'stage' || action === 'stage-all'
       ? await api.stage(target, action === 'stage' ? paths : undefined)
@@ -434,15 +450,16 @@ async function mutate(container: HTMLElement, repoRoot: string, action: Mutation
         : await api.discard(target, action === 'discard' ? paths : undefined);
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     if (!result.ok) { api.toast('error', errorText(result.message), 6000); return; }
+    status = result.status;
     if (action === 'discard') api.toast('success', api.t('scm.discarded'), 3000);
-    else if (action === 'discard-all') api.toast('success', api.t('scm.discardedAll'), 4000);  } catch (cause) {
+    else if (action === 'discard-all') api.toast('success', api.t('scm.discardedAll'), 4000);
+  } catch (cause) {
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
-    await refreshSourceControl(container);
   } finally {
     if (operation !== operationSequence) return;
     busy = false;
-    if (key === workspaceKey && visible) await refreshSourceControl(container);
+    if (key === workspaceKey && visible) finishWrite(container, repoRoot, status);
   }
 }
 
@@ -486,7 +503,11 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
     if (operation !== operationSequence) return;
     generateController = null;
     generating = false;
-    if (key === workspaceKey && visible && !showingDiff) await refreshSourceControl(container);
+    if (key === workspaceKey && visible && !showingDiff) {
+      paintSafely(container, () => renderSourceControl(container));
+      lastPaintedTransient = transientSignature();
+      armRefreshTimer(container);
+    }
   }
 }
 
@@ -502,20 +523,21 @@ async function commit(container: HTMLElement, repoRoot: string): Promise<void> {
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   lastPaintedTransient = transientSignature();
+  let status: GitStatusView | undefined;
   try {
     const result = await api.commit(target, message);
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     if (!result.ok) { api.toast('error', errorText(result.message), 6500); return; }
+    status = result.status;
     setDraft(repoRoot, '');
     api.toast('success', api.t('scm.committed', { commit: result.commit ?? '' }), 6500);
   } catch (cause) {
     if (operation !== operationSequence || key !== workspaceKey || !visible) return;
     api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
-    await refreshSourceControl(container);
   } finally {
     if (operation !== operationSequence) return;
     busy = false;
-    if (key === workspaceKey && visible) await refreshSourceControl(container);
+    if (key === workspaceKey && visible) finishWrite(container, repoRoot, status);
   }
 }
 
@@ -552,7 +574,7 @@ function renderSourceControl(container: HTMLElement): void {
   });
   container.querySelectorAll<HTMLButtonElement>('[data-scm-action]').forEach((button) => {
     if (button.dataset.scmAction === 'refresh') button.disabled = busy;
-    else button.disabled = busy || generating;
+    else button.disabled ||= busy || generating;
   });
   if (generating) {
     // 生成期间这颗按钮改当「取消」：等模型回包最长 120 秒，其间整块面板都被禁用,
