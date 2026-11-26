@@ -63,6 +63,23 @@ test('Windows 主窗口关闭厚边框以消除四周透明环', () => {
   assert.match(mainSource, /titleBarOverlay:/);
 });
 
+/**
+ * 圆角只能自绘：thickFrame:false 之后 Electron 会把 rounded_corner_ 强制置 false
+ * （native_window_views.cc），DWM 不再给窗口画圆角。这条链少任何一环，四角就会
+ * 退回直角（用户已实测反馈过一次）：
+ *   1. 主窗口必须 transparent:true，否则窗口底色把裁掉的角重新填成方块；
+ *   2. 裁切必须在 body 上叠加 contain:paint —— #wallpaper-layer 与 .modal 都是
+ *      position:fixed，只有 border-radius+overflow:hidden 时它们绕过圆角铺到角上；
+ *   3. 最大化/全屏要切回方角，否则窗口贴满工作区时四角漏出桌面。
+ */
+test('Windows 主窗口自绘圆角，最大化时切回方角', () => {
+  assert.match(mainSource, /transparent:\s*true/);
+  const style = readFileSync(path.join(appRoot, 'src', 'renderer', 'style.css'), 'utf8');
+  assert.match(style, /\[data-window-frame="rounded"\] body\s*\{[^}]*border-radius[^}]*contain:\s*paint/);
+  const rendererSource = readFileSync(path.join(appRoot, 'src', 'renderer', 'renderer.ts'), 'utf8');
+  assert.match(rendererSource, /onWindowState\(\(state\) => \{\s*document\.documentElement\.dataset\.windowFrame/);
+});
+
 test('work-app 不再把 JavaScript 回调挂进 Win32 窗口过程', () => {
   for (const forbidden of ['SetWindowSubclass', 'DefSubclassProc', 'WM_NCCALCSIZE', 'koffi.register']) {
     assert.equal(allSource.includes(forbidden), false, `不允许重新引入 ${forbidden}`);

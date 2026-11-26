@@ -1981,10 +1981,18 @@ function installContextMenu(win: BrowserWindow): void {
 function createWindow(): void {
   // 窗口底色仍需跟随系统明暗：createWindow 到首帧渲染之间的空白期用的是它。
   const systemDark = nativeTheme.shouldUseDarkColors;
+  // Windows 主窗口是 transparent:true（原因见下方 thickFrame 注释）：透明窗口的
+  // backgroundColor 必须带 alpha，否则一块实心底色会把四角裁切重新填成方块。
+  const win32 = process.platform === 'win32';
   windowRef = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: systemDark ? '#1b1c1f' : '#ffffff', autoHideMenuBar: true,
+    width: 1280, height: 820, minWidth: 980, minHeight: 620, title: app.name, backgroundColor: win32 ? '#00000000' : (systemDark ? '#1b1c1f' : '#ffffff'), autoHideMenuBar: true,
     ...(existsSync(appIconPath) ? { icon: appIconPath } : {}),
-    ...(process.platform === 'win32' ? {
+    ...(win32 ? {
+      // 整窗透明，四角由渲染层的 clip-path 自绘（见 style.css 的 --window-corner-radius）。
+      // 为什么不能指望 DWM：thickFrame:false 之后 Electron 会把 rounded_corner_ 强制置 false
+      // （native_window_views.cc：`if (!thick_frame_) { ...; rounded_corner_ = false; }`），
+      // roundedCorners:true 写了也无效，圆角只能自己裁。
+      transparent: true,
       titleBarStyle: 'hidden' as const,
       // 37 = titlebar 38px 减去 1px 底边线：overlay 若盖满 38，按钮区那段就缺少
       // .titlebar 的 border-bottom，肉眼可见一条断口。
@@ -2064,6 +2072,18 @@ function createWindow(): void {
   // 必须用 move/resize 而不是 moved/resized：后者只在 WM_EXITSIZEMOVE（用户松手）时触发，
   // 程序化改窗口（Snap、其它工具、本函数的 setBounds）一次都不会走到，实测漏事件。
   const win = windowRef;
+  // 圆角是渲染层自绘的（style.css），最大化/全屏时必须切掉：那时窗口贴满工作区，
+  // 四角留圆会在屏幕边缘露出桌面。渲染层看不到窗口状态，由这里推过去。
+  const pushWindowState = (): void => {
+    if (win.isDestroyed()) return;
+    syncWindowSurface();
+    pushRenderer('work:window-state', { maximized: win.isMaximized(), fullScreen: win.isFullScreen() });
+  };
+  win.on('maximize', pushWindowState);
+  win.on('unmaximize', pushWindowState);
+  win.on('enter-full-screen', pushWindowState);
+  win.on('leave-full-screen', pushWindowState);
+  win.webContents.on('did-finish-load', pushWindowState);
   win.on('closed', () => desktopPet.setEnabled(false));
   desktopPet.setCharacter(readSettings().petCharacter);
   desktopPet.setEnabled(readSettings().desktopPet);
@@ -2088,6 +2108,22 @@ function createWindow(): void {
   });
 }
 
+/**
+ * Windows 主窗口的底色：**圆角态透明、方角态不透明**。
+ *
+ * 圆角态必须透明，否则那块不透明底色会把 body 上裁掉的四角重新填成方块；
+ * 但方角态（最大化/全屏）反过来必须给不透明底色：最大化时 Win32 窗口矩形比屏幕
+ * 大 8px（-8,-8 1936x1096），客户区又不正好铺满，露出的那几条像素在透明窗口里
+ * 读作一条黑边（实测最大化后底部 2px 全黑）。方角态本来就不需要透明。
+ */
+function syncWindowSurface(): void {
+  const win = windowRef;
+  if (process.platform !== 'win32' || !win || win.isDestroyed()) return;
+  const square = win.isMaximized() || win.isFullScreen();
+  const isDark = nativeTheme.shouldUseDarkColors;
+  win.setBackgroundColor(square ? (isDark ? '#1b1c1f' : '#ffffff') : '#00000000');
+}
+
 /** 让窗口原生背景和 Windows 控制按钮的符号色跟随应用主题。
  *
  *  overlay 的**底色恒为透明**（见 TRANSPARENT_OVERLAY）：底色由 CSS `.titlebar` 决定，
@@ -2095,8 +2131,10 @@ function createWindow(): void {
 function applyThemeBackground(theme: 'light' | 'dark' | 'system'): void {
   nativeTheme.themeSource = theme;
   const isDark = theme === 'system' ? nativeTheme.shouldUseDarkColors : theme === 'dark';
-  const bg = isDark ? '#1b1c1f' : '#ffffff';
-  windowRef?.setBackgroundColor(bg);
+  // Windows 主窗口是 transparent:true，窗口底色全程由 CSS 画（html 透明、底部 surface 层
+  // 自己上色）。这里再塞一个不透明底色只会把四角裁切填成方块，所以只在其它平台跟随明暗。
+  if (process.platform !== 'win32') windowRef?.setBackgroundColor(isDark ? '#1b1c1f' : '#ffffff');
+  else syncWindowSurface();
   if (process.platform === 'win32' && windowRef && !windowRef.isDestroyed()) {
     windowRef.setTitleBarOverlay({
       color: TRANSPARENT_OVERLAY,

@@ -41,6 +41,10 @@
           root.style.setProperty('--wallpaper-scale', String(clamp(tuning.scale, 1, 1.5, 1.02)));
           root.style.setProperty('--wallpaper-alpha', String(Math.round(clamp(tuning.alpha, 0.55, 1, 0.72) * 100)) + '%');
           root.dataset.wallpaper = 'off';
+          // 窗口四角：主进程建窗时 Windows 是 transparent:true，四角要靠 CSS 裁（见 style.css）。
+          // 首屏先按平台给初值，最大化/全屏的修正由主进程的 work:window-state 推过来——
+          // 否则首帧会先画成方角再被圆角覆盖，肉眼闪一下。
+          root.dataset.windowFrame = (window.mocode && window.mocode.platform === 'win32') ? 'rounded' : 'square';
         } catch { /* localStorage 不可用时走默认浅色 */ }
       })();
     </script>
