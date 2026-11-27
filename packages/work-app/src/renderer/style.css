@@ -1336,7 +1336,7 @@ textarea::placeholder { color: var(--text-subtle); }
   gap: var(--rail-gap);
 }
 .conv-rail.hidden { display: none; }
-.conv-rail-dot { position: relative; width: var(--rail-dot); height: var(--rail-dot); flex: 0 0 var(--rail-dot); touch-action: none; cursor: ns-resize; }
+.conv-rail-dot { position: relative; width: var(--rail-dot); height: var(--rail-dot); flex: 0 0 var(--rail-dot); touch-action: none; cursor: default; }
 .conv-rail-dot::before {
   content: '';
   position: absolute;
@@ -1349,7 +1349,7 @@ textarea::placeholder { color: var(--text-subtle); }
   height: var(--rail-visual);
   margin: calc(-1 * var(--rail-visual) / 2) 0 0 calc(-1 * var(--rail-visual) / 2);
   border-radius: var(--radius-full);
-  background: var(--border-strong);
+  background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%));
   transform: scale(var(--rail-scale, 1));
   transition: background var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
 }
@@ -2390,12 +2390,11 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .md-mermaid-toolbar button { min-width: 26px; height: 24px; padding: 0 6px; border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-sm); line-height: 1; display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .md-mermaid-toolbar button:hover { background: var(--surface-hover); color: var(--color-ink); }
 .md-mermaid-toolbar [data-mermaid-scale] { min-width: 44px; text-align: center; font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
-/* 舞台是滚动容器，画布按倍率 transform —— 缩放后图比容器大时可继续拖动滚动条。 */
-.md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; }
-.md-mermaid-canvas { transform-origin: top left; transition: transform var(--dur-micro) var(--ease-out); width: max-content; }
-/* mermaid 输出的是 <svg height="..." style="max-width:...">，宽度交给容器，
- * 高度按比例走 —— 否则宽图会被压成一条或溢出卡片。 */
-.md-mermaid-canvas svg { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+/* 舞台是滚动容器：原始尺寸的图居中，超宽时保留横向滚动。 */
+.md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; text-align: center; }
+.md-mermaid-canvas { display: inline-block; transform-origin: top left; transition: transform var(--dur-micro) var(--ease-out); width: max-content; text-align: left; }
+/* 不用 max-width: 100% 压缩 Mermaid 的 SVG —— 图保持原始尺寸，缩放只由工具栏 zoom 控制。 */
+.md-mermaid-canvas svg { display: block; max-width: none !important; width: auto; height: auto; margin: 0; }
 .md-mermaid-stage::-webkit-scrollbar { width: 6px; height: 6px; }
 .md-mermaid-stage::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
 

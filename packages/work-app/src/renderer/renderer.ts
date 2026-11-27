@@ -3654,9 +3654,9 @@ const RAIL_PAD_Y = 12;
 const RAIL_DOT_STEPS = [6, 5, 4, 3, 2];
 /** 每档点尺寸配的间隙 —— 点越小间隙越小,尽量把长会话也一一对应地排下。 */
 const railGapFor = (dot: number): number => (dot >= 6 ? 6 : dot >= 4 ? 4 : 2);
-/** 指针附近的圆点按距离连续放大。 */
-const RAIL_MAGNIFY_RADIUS = 44;
-const RAIL_MAGNIFY_BOOST = 1.15;
+/** 鼠标所在位置的圆点最大,邻近圆点按距离渐进缩小。 */
+const RAIL_MAGNIFY_RADIUS = 42;
+const RAIL_MAGNIFY_BOOST = 1.4;
 let railDotCenters: number[] = [];
 let railAppliedScales: number[] = [];
 let railPointerY = 0;
@@ -3739,15 +3739,20 @@ function syncConvRail(): void {
  * 现查的代价只是一次 querySelectorAll,远比"高亮静默失真"划算。
  */
 function measureRailDotCenters(): void {
-  railDotCenters = Array.from(convRail.querySelectorAll<HTMLElement>('.conv-rail-dot'), (dot) =>
-    dot.offsetTop + dot.offsetHeight / 2,
-  );
+  const railTop = convRail.getBoundingClientRect().top;
+  railDotCenters = Array.from(convRail.querySelectorAll<HTMLElement>('.conv-rail-dot'), (dot) => {
+    const rect = dot.getBoundingClientRect();
+    return rect.top - railTop + rect.height / 2;
+  });
   railAppliedScales = [];
 }
 
 function resetRailMagnification(): void {
   const dots = convRail.querySelectorAll<HTMLElement>('.conv-rail-dot');
-  dots.forEach((dot) => { dot.style.removeProperty('--rail-scale'); });
+  dots.forEach((dot) => {
+    dot.style.removeProperty('--rail-scale');
+    dot.style.removeProperty('--rail-tone-strength');
+  });
   railAppliedScales = [];
 }
 
@@ -3759,21 +3764,24 @@ function updateRailMagnification(pointerY: number): void {
     const scale = 1 + influence * RAIL_MAGNIFY_BOOST;
     if (railAppliedScales[index] !== scale) {
       dot.style.setProperty('--rail-scale', scale.toFixed(3));
+      dot.style.setProperty('--rail-tone-strength', `${Math.round(influence * 100)}%`);
       railAppliedScales[index] = scale;
     }
   });
 }
 
 function scrubConversationAtRailY(pointerY: number): void {
+  if (!railDotCenters.length) return;
+  // 先更新视觉效果,即使内容暂时不能滚动,鼠标位置也必须对应最大圆点。
+  updateRailMagnification(pointerY);
   const maxScroll = Math.max(0, conversation.scrollHeight - conversation.clientHeight);
-  if (!railDotCenters.length || maxScroll <= 0) return;
+  if (maxScroll <= 0) return;
   // 比例必须落在「首点中心 → 末点中心」这段上,不能铺满整条轨道:
   // 点数少时点是 justify-content:center 居中的,铺满全程会让「悬停第一个点」滚到会话中段。
   const first = railDotCenters[0]!;
   const last = railDotCenters[railDotCenters.length - 1]!;
   const ratio = Math.max(0, Math.min(1, (pointerY - first) / Math.max(1, last - first)));
   conversation.scrollTop = ratio * maxScroll;
-  updateRailMagnification(pointerY);
   syncConvRailActive();
 }
 
