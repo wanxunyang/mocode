@@ -23,26 +23,16 @@ html, body {
 body { font-size: var(--text-md); }
 
 /* ── 窗口四角 ─────────────────────────────────────────────────
- * Windows 主窗口是 transparent:true（见 main.ts 的 thickFrame 注释），四角由这里裁出来：
- * DWM 只给带 WS_THICKFRAME 的窗口画圆角，而 thickFrame:false 会让 Electron 直接把
- * rounded_corner_ 置 false，原生圆角拿不到，只能自绘。
+ * 窗口外壳（四角圆角 + 系统阴影）交给 Windows 原生绘制：主窗口不再是透明窗口，
+ * 而是带 thickFrame 的普通窗口，DWM 会给它画圆角与阴影。
  *
- * 只用 border-radius + overflow:hidden **不够**：#wallpaper-layer 与各个 .modal 都是
- * position:fixed，fixed 后代不受祖先 border-radius 裁切，实测角上仍是壁纸像素（alpha=179）。
- * contain:paint 让 body 成为 fixed 后代的包含块，才把它们一起裁进圆角（实测 alpha=0）。
+ * 所以这里**不再**自绘整窗圆角。曾经的窗口状态属性 +
+ * `body { border-radius; contain: paint }` 是为了在透明窗口上
+ * 裁出四角；换成不透明窗口后那层裁切只会在四角切出透明的洞，壁纸也一并被切掉。
  *
- * html 必须透明：html,body 都铺了 --surface-content，html 那层是方形的，会把角重新填满。
- * 圆角只留 body 一层画。
- *
- * data-window-frame 由 index.html 首屏脚本置初值、主进程的 work:window-state 修正：
- * 只有 Windows 且未最大化/未全屏才是 rounded —— 最大化时窗口贴满工作区，留圆角会漏出桌面。 */
-:root { --window-corner-radius: 12px; }
-:root[data-window-frame="square"] { --window-corner-radius: 0px; }
-:root[data-window-frame="rounded"] { background: transparent; }
-:root[data-window-frame="rounded"] body {
-  border-radius: var(--window-corner-radius);
-  contain: paint;
-}
+ * 应用内壁纸不受影响：它铺在内容层（#wallpaper-layer），不依赖窗口透明。
+ * 工作区自己那张「圆角纸」仍由 --workspace-corner-radius 负责（见 .workspace）。
+ */
 
 /* ── 壁纸层（设置 · 外观 · 壁纸）─────────────────────────────
  * 一张固定在最底下的图 + 一层根据主题取的蒙版。它**不参与**任何布局，

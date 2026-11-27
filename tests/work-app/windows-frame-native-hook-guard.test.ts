@@ -57,18 +57,18 @@ test('Windows 主窗口启用原生厚边框', () => {
 });
 
 /**
- * 渲染层裁切窗口内容的圆角：
- *   1. 主窗口必须 transparent:true，否则窗口底色把裁掉的角重新填成方块；
- *   2. 裁切必须在 body 上叠加 contain:paint —— #wallpaper-layer 与 .modal 都是
- *      position:fixed，只有 border-radius+overflow:hidden 时它们绕过圆角铺到角上；
- *   3. 最大化/全屏要切回方角，否则窗口贴满工作区时四角漏出桌面。
+ * 窗口四角与阴影交给 Windows 原生绘制：
+ *   1. 主窗口不能是 transparent —— 透明窗口拿不到原生圆角与系统阴影，只能靠渲染层裁切；
+ *   2. 渲染层不得再按 data-window-frame 裁整窗四角（换了不透明窗口后那层裁切只会
+ *      在四角切出透明的洞，壁纸也一并被切掉）；
+ *   3. 应用内壁纸与半透明面板必须保留：壁纸铺在内容层，而不是靠窗口透明透出桌面。
  */
-test('Windows 主窗口自绘圆角，最大化时切回方角', () => {
-  assert.match(mainSource, /transparent:\s*true/);
+test('Windows 主窗口使用原生圆角与系统阴影，不透明', () => {
+  assert.doesNotMatch(mainSource, /transparent:\s*true/);
   const style = readFileSync(path.join(appRoot, 'src', 'renderer', 'style.css'), 'utf8');
-  assert.match(style, /\[data-window-frame="rounded"\] body\s*\{[^}]*border-radius[^}]*contain:\s*paint/);
-  const rendererSource = readFileSync(path.join(appRoot, 'src', 'renderer', 'renderer.ts'), 'utf8');
-  assert.match(rendererSource, /onWindowState\(\(state\) => \{\s*document\.documentElement\.dataset\.windowFrame/);
+  assert.doesNotMatch(style, /data-window-frame/);
+  assert.match(style, /#wallpaper-layer\s*\{/);
+  assert.match(style, /\[data-wallpaper="on"\]/);
 });
 
 test('work-app 不再把 JavaScript 回调挂进 Win32 窗口过程', () => {

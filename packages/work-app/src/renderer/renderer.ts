@@ -332,8 +332,6 @@ declare global {
       switchBranch: (branch: string) => Promise<{ ok: boolean; message: string; branch?: string }>;
       setTheme: (theme: 'light' | 'dark' | 'system') => void;
       setTitleBarOverlay: (colors: { bg?: string; symbol: string }) => void;
-      /** 窗口最大化/全屏状态：决定四角要不要保留圆角（见 style.css 的 data-window-frame）。 */
-      onWindowState: (callback: (state: { maximized: boolean; fullScreen: boolean }) => void) => () => void;
       /** ── 壁纸：图片的读盘/缩放/落盘都在主进程，这里只收 dataURL ── */
       loadWallpaper: () => Promise<{ dataUrl: string | null }>;
       pickWallpaper: () => Promise<{ ok: boolean; cancelled?: boolean; message?: string; dataUrl?: string }>;
@@ -9988,11 +9986,6 @@ window.addEventListener('keydown', (event) => {
 
 window.mocode.onAgentEvent(handleAgentEvent);
 window.mocode.onState((next) => updateState(next));
-// 四角圆角只在非最大化/非全屏时保留：最大化时窗口贴满工作区，留圆角会在屏幕边缘漏出桌面。
-// 首屏初值由 index.html 的同步脚本按平台写入（避免首帧方角闪一下），这里只做后续修正。
-window.mocode.onWindowState((state) => {
-  document.documentElement.dataset.windowFrame = state.maximized || state.fullScreen ? 'square' : 'rounded';
-});
 // 标题栏徽章 → 跳到「最久等待」的那个任务并把审批卡摆出来。
 // 主进程的系统通知被点击时也走同一条路径（见 handleAgentEvent 的 attention_open）。
 attentionBadge.addEventListener('click', () => { void jumpToPendingTask(); });
