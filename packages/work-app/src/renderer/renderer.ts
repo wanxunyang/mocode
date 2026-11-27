@@ -3815,15 +3815,19 @@ function syncConvRailActive(): void {
   dots.forEach((dot, index) => dot.classList.toggle('is-current', index === Math.min(current, dots.length - 1)));
 }
 
-/** 点击小点仍保留键盘/无障碍跳转；鼠标用户直接在整条轨道范围内连续滚动。 */
-convRail.addEventListener('click', (event) => {
-  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('.conv-rail-dot');
-  if (!button) return;
-  const index = Number(button.dataset.rail ?? '');
-  const message = conversation.querySelectorAll<HTMLElement>('.message.user')[index];
+/** 跳到某条用户消息:停在视口顶部往下 RAIL_ANCHOR_OFFSET,给它这一轮回答留出阅读空间。 */
+function jumpToRailMessage(messageIndex: number): void {
+  const message = conversation.querySelectorAll<HTMLElement>('.message.user')[messageIndex];
   if (!message) return;
   // 手写滚动而不是 scrollIntoView:要控制"停在顶部往下一点"。
   conversation.scrollTo({ top: Math.max(0, message.offsetTop - RAIL_ANCHOR_OFFSET), behavior: 'smooth' });
+}
+
+/** 键盘(Tab + Enter)走原生 click,鼠标点击由 pointerup 处理(见下方,指针捕获会吞掉 click 的 target)。 */
+convRail.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('.conv-rail-dot');
+  if (!button) return;
+  jumpToRailMessage(Number(button.dataset.rail ?? ''));
 });
 
 /* ── 小点悬停气泡 ────────────────────────────────────────
@@ -3891,6 +3895,14 @@ convRail.addEventListener('pointerenter', (event) => {
   railPointerY = event.clientY - rect.top;
   requestRailScrub();
 });
+/**
+ * 按下时记下落在哪条线上 + 起点 Y。
+ * ⚠ 必须在 pointerdown 里取 target:一旦 setPointerCapture,后续 pointerup/click 都会
+ * 重定向到轨道本身,`closest('.conv-rail-dot')` 就恒为 null —— 点击跳转会被静默吞掉。
+ */
+let railPressIndex = -1;
+let railPressClientY = 0;
+let railPressDragged = false;
 convRail.addEventListener('pointermove', (event) => {
   // 只要指针**落在轨道里**就跟滚动,不要求先按下 —— 像拖动滚动条一样连续定位。
   // 必须自己比边界:pointerdown 里会 setPointerCapture,之后的 move 会继续投递到
@@ -3902,10 +3914,23 @@ convRail.addEventListener('pointermove', (event) => {
 });
 // 按下时接管指针:拖到轨道外面(甚至窗口边缘)也继续跟随,松手才交还。
 convRail.addEventListener('pointerdown', (event) => {
+  const dot = (event.target as HTMLElement).closest<HTMLElement>('.conv-rail-dot');
+  // data-rail 存的就是**消息下标**(不是点下标),直接可用。
+  railPressIndex = dot ? Number(dot.dataset.rail ?? '') : -1;
+  railPressClientY = event.clientY;
+  railPressDragged = false;
   convRail.setPointerCapture(event.pointerId);
+});
+convRail.addEventListener('pointermove', (event) => {
+  // 位移超过阈值才算拖动:几像素的手抖不该把"点某一条"变成"拖到别处"。
+  if (Math.abs(event.clientY - railPressClientY) > 4) railPressDragged = true;
 });
 convRail.addEventListener('pointerup', (event) => {
   if (convRail.hasPointerCapture(event.pointerId)) convRail.releasePointerCapture(event.pointerId);
+  // 单击某条线 = 跳到那条用户消息(这是原有行为,不能因为指针捕获而丢掉)。
+  if (!railPressDragged && railPressIndex >= 0) jumpToRailMessage(railPressIndex);
+  railPressIndex = -1;
+  railPressDragged = false;
 });
 // 离开轨道(或 pointercancel)就把放大还原,否则点会停在被放大的状态。
 convRail.addEventListener('pointerleave', () => {
