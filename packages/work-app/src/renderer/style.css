@@ -1353,7 +1353,10 @@ textarea::placeholder { color: var(--text-subtle); }
 }
 .conv-rail-dot:hover::before { background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%)); }
 /* 当前读到的那一轮:实心底色(浅色主题 = 近黑,深色主题 = 近白)。 */
-.conv-rail-dot.is-current::before { background: var(--text-strong); }
+.conv-rail-dot.is-current::before {
+  /* 当前阅读位置不能覆盖鼠标渐进色,否则会在鼠标下方额外出现一根黑线。 */
+  background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%));
+}
 /* 悬停气泡:小点只有 2–6px,原生 title 要等约 1s 且不换行 —— 换成进入即弹。
  * pointer-events: none 让气泡永不吃掉鼠标(否则一进气泡就 mouseleave → 闪烁);
  * position: fixed 由 JS 定 left/top,理由见 renderer.ts 的 showRailBubble 注释。 */
