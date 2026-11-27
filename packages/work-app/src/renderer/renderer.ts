@@ -3601,7 +3601,15 @@ function scheduleFollowBottom(): void {
   requestFollowBottom();
 }
 
-// 用户主动滚动:离开底部超过阈值,直到再次回到底之前都不再自动跟。
+/** 切换任务后补一次贴底：输入区、状态行和字体布局可能在同步渲染后才完成。 */
+function scheduleTaskSwitchScroll(): void {
+  queueMicrotask(() => {
+    smartScrollToBottom(true);
+    requestAnimationFrame(() => smartScrollToBottom(true));
+  });
+}
+
+// 用户主动滚动:离开底部超过阈值,直到再次回到底之前都不再跟。
 // 高亮重算要遍历每条用户消息的 offsetTop —— 滚动事件每秒几十次，必须并到一帧一次。
 const requestScrollSync = frameThrottle(() => {
   userScrolled = !isAtBottom();
@@ -5248,6 +5256,10 @@ function handleRuntimeReady(payload: Record<string, unknown>): void {
  */
 function switchToTask(taskId: string, history?: HistoryItem[], recovery?: RecoverySnapshot | null): void {
   closeConvSearch();
+  // 滚动位置属于当前视图，不应把上一个任务手动上翻的状态带进来。
+  // 否则后面的状态行 / 流式输出会被 smartScrollToBottom 视为「用户正在看历史」而留在视口下面。
+  userScrolled = false;
+  jumpToLatest.classList.add('hidden');
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
@@ -5327,6 +5339,9 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
   setRunning(isRunning(taskId));
   promptInput.focus();
+  // syncComposerTo 可能改变输入卡高度，第一次贴底时布局还未稳定；在微任务和下一帧各补一次，
+  // 确保正在运行任务的最新输出与状态行落在真正的底部。
+  scheduleTaskSwitchScroll();
 }
 
 function openInspector(tab: InspectorTab): void {
