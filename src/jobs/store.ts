@@ -30,6 +30,9 @@ export interface JobRecord {
   worktree?: boolean;
   /** worktree 改动导出的 patch 主工作区绝对路径(worktree 销毁前导出,防成果自毁)。 */
   patchPath?: string;
+  /** schedule 触发的 job 元数据。 */
+  scheduleId?: string;
+  scheduleRunId?: string;
 }
 
 /** 与 session 同风格的时间戳 id：YYYYMMDD-HHMMSS-rand。 */

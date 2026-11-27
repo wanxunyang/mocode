@@ -40,6 +40,7 @@ import { checkCommand, type PackageManager } from '../checks.js';
 // 空间内联区/展开区都要把「任务」与「终端会话」按时间混排：规则单独成纯函数，可单测。
 import { splitSpaceEntries, isActiveTaskStatus, type SpaceEntry } from './space-entries.js';
 import { splitRecentTasks } from './recent-tasks.js';
+import { ToolTurnOwner } from './tool-turn-owner.js';
 import {
   reasoningCapabilityForPreset,
   type EffortValue,
@@ -236,6 +237,12 @@ declare global {
       rollback: (value: { id: string; userIndex: number }) => Promise<{ ok: boolean; message?: string; state?: WorkState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       /** 分叉会话:复制会话并保留到第 userIndex 轮结束,建一个新任务（返回它的 state/task/history）。 */
       forkTask: (value: { id: string; userIndex: number }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
+      scheduleList: () => Promise<unknown[]>;
+      scheduleSave: (payload: Record<string, unknown>) => Promise<unknown>;
+      scheduleDelete: (id: string) => Promise<boolean>;
+      scheduleToggle: (id: string, enabled: boolean) => Promise<unknown>;
+      scheduleRunNow: (id: string) => Promise<unknown>;
+      scheduleRuns: (id: string) => Promise<unknown[]>;
       clearTasks: (projectId?: string) => Promise<WorkState>;
       deleteTask: (id: string) => Promise<WorkState | null>;
       renameTask: (id: string, title: string) => Promise<WorkState | null>;
@@ -2272,6 +2279,8 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
   return message;
 }
 const activeTools = new Map<string, HTMLDetailsElement>();
+/** 工具 id → 首次出现时所属的助手消息；steering 后的延迟事件仍复用这个落点。 */
+const toolTurnOwners = new ToolTurnOwner<HTMLElement>();
 /** 工具 id → 开始时间,用于完成后显示耗时。 */
 const toolStartTimes = new Map<string, number>();
 /** 文件编辑类工具不进「工具调用集合」:改了什么必须让用户第一眼看到,不能埋进组里。 */
@@ -2858,7 +2867,7 @@ function appendToolOutput(payload: Record<string, unknown>): void {
         ? [...stream.items].reverse().find((entry) => entry.kind === 'tool' && entry.id === id)
         : undefined;
       if (!item || item.kind !== 'tool' || item.done) return;
-      addTool({ id, name: item.name, output: item.output }, false, stream?.steerSink?.turn ?? undefined);
+      addTool({ id, name: item.name, output: item.output }, false, toolTurnOwners.for(id));
     }, TOOL_OUTPUT_THROTTLE_MS),
   );
 }
@@ -4217,7 +4226,7 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
   userTurnIndex = userIndex;
   // 被删掉的那一轮里可能还有「运行中」的工具行挂在 activeTools 上:
   // 不清就会留下指向已脱离文档的节点,后面同 id 的事件会往空气里更新。
-  activeTools.clear(); toolStartTimes.clear();
+  activeTools.clear(); toolTurnOwners.clear(); toolStartTimes.clear();
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
   const stream = streamFor(viewing);
   const targetUser = stream.items.map((item, i) => ({ item, i })).filter(({ item }) => item.kind === 'user')[userIndex];
@@ -4271,7 +4280,7 @@ async function regenerate(): Promise<void> {
   // 目标 user 留在 DOM 里，序号要回到「它之后」——否则下一次截断会按偏移的序号切错位置。
   userTurnIndex = regenerationUserIndex + 1;
   // 被删掉的回答里可能有仍在运行的随身工具行，一并作废，避免更新到已脱离文档的节点。
-  activeTools.clear(); toolStartTimes.clear();
+  activeTools.clear(); toolTurnOwners.clear(); toolStartTimes.clear();
   const stream = streamFor(viewing);
   const targetUser = [...stream.items].map((item, i) => ({ item, i })).filter(({ item }) => item.kind === 'user')[regenerationUserIndex];
   if (targetUser) stream.items.length = targetUser.i + 1;
@@ -4979,7 +4988,10 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
           existing && existing.kind === 'tool' && existing.output !== output && hasSubAgentProgressLine(existing.output)
             ? { ...payload, output: existing.output }
             : payload;
-        addTool(mergedForDom, completed, sink ? (existing ? sink.turn ?? undefined : steerTurnFor(sink) ?? undefined) : undefined);
+        const owner = id ? toolTurnOwners.for(id) : undefined;
+        const turn = owner ?? (sink ? (sink.turn ?? steerTurnFor(sink) ?? undefined) : undefined);
+        if (id && turn) toolTurnOwners.remember(id, turn);
+        addTool(mergedForDom, completed, turn);
       }
       // dev_server 就绪时把 readyUrl 记下来：浏览器面板地址栏旁边给一个一键入口。
       if (completed && String(payload.name ?? '') === 'dev_server') {
@@ -4999,7 +5011,13 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       const item = id ? [...stream.items].reverse().find((entry) => entry.kind === 'tool' && entry.id === id) : undefined;
       if (item && item.kind === 'tool') item.output += chunk;
       else stream.items.push({ kind: 'tool', id, name: String(payload.name ?? 'tool'), args: '', output: chunk, done: false });
-      if (viewing) appendToolOutput(payload);
+      if (viewing) {
+        const sink = stream.steerSink;
+        const owner = id ? toolTurnOwners.for(id) : undefined;
+        const turn = owner ?? (sink ? (sink.turn ?? steerTurnFor(sink) ?? undefined) : undefined);
+        if (id && turn) toolTurnOwners.remember(id, turn);
+        appendToolOutput(payload);
+      }
       break;
     }
     case 'model_retry': {
@@ -5263,7 +5281,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-  activeTools.clear(); toolStartTimes.clear();
+  activeTools.clear(); toolTurnOwners.clear(); toolStartTimes.clear();
   approvalPanel.classList.add('hidden');
   const cached = streams.get(taskId);
   const source = transcriptSource(cached, recovery, history);
@@ -5937,7 +5955,7 @@ $('#new-task').addEventListener('click', () => void startNewTask());
 const extensionsView = $('#extensions-view');
 const extensionsViewBody = $('#extensions-view-body');
 /** 扩展整页视图承载两类内容：扩展（skills/mcp）与记忆面板。 */
-type ExtensionsViewTab = 'skills' | 'mcp' | PanelKind;
+type ExtensionsViewTab = 'skills' | 'mcp' | 'schedules' | PanelKind;
 let extensionsActiveTab: ExtensionsViewTab = 'skills';
 /** 仍留在扩展整页视图里的数据面板。用量已挪进设置（设置分类 `usage`），不在这里。 */
 const PANEL_TABS: readonly PanelKind[] = ['memory'];
@@ -5951,9 +5969,10 @@ async function renderExtensionsView(): Promise<void> {
   if (!extensionsViewBody) return;
   const title = document.querySelector('#extensions-view-title');
   const tab = extensionsActiveTab;
-  if (title) title.textContent = t(PANEL_TABS.includes(tab as PanelKind) ? PANEL_TITLE_KEYS[tab as PanelKind] : tab === 'skills' ? 'nav.skills' : 'nav.mcp');
+  if (title) title.textContent = t(PANEL_TABS.includes(tab as PanelKind) ? PANEL_TITLE_KEYS[tab as PanelKind] : tab === 'skills' ? 'nav.skills' : tab === 'schedules' ? 'nav.schedules' : 'nav.mcp');
   if (PANEL_TABS.includes(tab as PanelKind)) await renderPanel(tab as PanelKind, extensionsViewBody);
   else if (tab === 'skills') await renderSkillsView(extensionsViewBody);
+  else if (tab === 'schedules') await renderSchedulesView(extensionsViewBody);
   else await renderMcpView(extensionsViewBody);
 }
 
@@ -5971,6 +5990,7 @@ function hideExtensionsView(): void {
 
 $('#nav-skills').addEventListener('click', () => showExtensionsView('skills'));
 $('#nav-mcp').addEventListener('click', () => showExtensionsView('mcp'));
+$('#nav-schedules').addEventListener('click', () => showExtensionsView('schedules'));
 // 面板模块只依赖这几个注入函数（避免与 renderer 互相 import 成环）。
 initPanels({
   t,
@@ -10184,3 +10204,13 @@ document.addEventListener('click', (event) => {
 // hover 高亮按浅色算（近黑半透明），压在深色标题栏上完全看不见，切一次主题才对齐。
 syncTitleBarOverlay();
 window.mocode.setTheme(currentSavedTheme());
+
+/** 定时任务管理页：配置与运行结果独立于普通任务列表。 */
+async function renderSchedulesView(container: HTMLElement): Promise<void> {
+  const schedules = await window.mocode.scheduleList() as Array<{ id: string; name: string; prompt: string; cron: string; enabled: boolean; projectRoot: string; notifyEmail: boolean }>;
+  container.innerHTML = `<div class="settings-block"><div class="settings-block-head"><b>${t('nav.schedules')}</b><span>只发送执行结果通知</span></div><div class="schedule-list">${schedules.length ? schedules.map((item) => `<div class="settings-row"><span class="settings-row-body"><b class="settings-row-title">${escapeHtml(item.name)}</b><span class="settings-row-sub">${escapeHtml(item.cron)} · ${escapeHtml(item.projectRoot)} · ${item.enabled ? '已启用' : '已暂停'}</span></span><button class="btn-secondary" data-schedule-toggle="${escapeHtml(item.id)}">${item.enabled ? '暂停' : '启用'}</button><button class="btn-secondary" data-schedule-run="${escapeHtml(item.id)}">立即运行</button><button class="btn-danger" data-schedule-delete="${escapeHtml(item.id)}">删除</button></div>`).join('') : `<div class="settings-empty">暂无定时任务</div>`}</div><form id="schedule-form" class="settings-form"><input class="field-input" name="name" placeholder="任务名称" required /><input class="field-input" name="cron" placeholder="Cron，例如 0 9 * * *" required /><textarea class="field-input" name="prompt" placeholder="执行提示词" required></textarea><button class="btn-primary" type="submit">新建并启用</button></form></div>`;
+  container.querySelectorAll<HTMLButtonElement>('[data-schedule-toggle]').forEach((button) => button.addEventListener('click', async () => { const item = schedules.find((s) => s.id === button.dataset.scheduleToggle); if (item) { await window.mocode.scheduleToggle(item.id, !item.enabled); await renderSchedulesView(container); } }));
+  container.querySelectorAll<HTMLButtonElement>('[data-schedule-delete]').forEach((button) => button.addEventListener('click', async () => { await window.mocode.scheduleDelete(button.dataset.scheduleDelete!); await renderSchedulesView(container); }));
+  container.querySelectorAll<HTMLButtonElement>('[data-schedule-run]').forEach((button) => button.addEventListener('click', async () => { await window.mocode.scheduleRunNow(button.dataset.scheduleRun!); showToast('success', '已提交立即运行'); }));
+  container.querySelector<HTMLFormElement>('#schedule-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget as HTMLFormElement); const project = selectedProject(); if (!project) return; await window.mocode.scheduleSave({ name: String(form.get('name') ?? ''), cron: String(form.get('cron') ?? ''), prompt: String(form.get('prompt') ?? ''), projectId: project.id, notifyEmail: true }); await renderSchedulesView(container); });
+}

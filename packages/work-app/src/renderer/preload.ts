@@ -272,6 +272,12 @@ contextBridge.exposeInMainWorld('mocode', {
     ipcRenderer.on('work:agent-event', listener);
     return () => ipcRenderer.removeListener('work:agent-event', listener);
   },
+  scheduleList: (): Promise<unknown[]> => ipcRenderer.invoke('work:schedule-list'),
+  scheduleSave: (payload: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('work:schedule-save', payload),
+  scheduleDelete: (id: string): Promise<boolean> => ipcRenderer.invoke('work:schedule-delete', id),
+  scheduleToggle: (id: string, enabled: boolean): Promise<unknown> => ipcRenderer.invoke('work:schedule-toggle', id, enabled),
+  scheduleRunNow: (id: string): Promise<unknown> => ipcRenderer.invoke('work:schedule-run-now', id),
+  scheduleRuns: (id: string): Promise<unknown[]> => ipcRenderer.invoke('work:schedule-runs', id),
   onState: (callback: (state: ProjectState) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, payload: ProjectState) => callback(payload);
     ipcRenderer.on('work:state', listener);

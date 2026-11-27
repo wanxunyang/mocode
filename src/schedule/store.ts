@@ -20,6 +20,10 @@ export interface ScheduleRecord {
   worktree?: boolean;
   sessionDir?: string;
   botName?: string;
+  /** work-app 工作空间元数据。 */
+  projectId?: string;
+  projectRoot?: string;
+  notifyEmail?: boolean;
   createdAt: string;
   lastRunAt?: string;
 }
@@ -68,6 +72,9 @@ export interface NewScheduleInput {
   worktree?: boolean;
   sessionDir?: string;
   botName?: string;
+  projectId?: string;
+  projectRoot?: string;
+  notifyEmail?: boolean;
 }
 
 /** 创建并落盘一个 schedule。 */
@@ -84,6 +91,10 @@ export function createSchedule(input: NewScheduleInput): ScheduleRecord {
     ...(webhookToken ? { webhookToken } : {}),
     ...(input.worktree ? { worktree: true } : {}),
     ...(input.sessionDir ? { sessionDir: input.sessionDir } : {}),
+    ...(input.botName ? { botName: input.botName } : {}),
+    ...(input.projectId ? { projectId: input.projectId } : {}),
+    ...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
+    ...(input.notifyEmail !== undefined ? { notifyEmail: input.notifyEmail } : {}),
     createdAt: new Date().toISOString(),
   };
   saveSchedule(record);

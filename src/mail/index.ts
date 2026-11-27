@@ -346,6 +346,17 @@ function normMessageId(raw: string | undefined | null): string {
     .toLowerCase();
 }
 
+export async function sendConfiguredMail(subject: string, text: string, html?: string): Promise<boolean> {
+  const cfg = getMailConfig();
+  if (!cfg) return false;
+  try {
+    await sendMail(cfg, subject, text, `mocode-result-${Date.now().toString(36)}@localhost`, html);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function sendMail(
   cfg: MailConfig,
   subject: string,

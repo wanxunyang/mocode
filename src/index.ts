@@ -1,4 +1,5 @@
 import { exitAltScreen } from './ui/layout.js';
+import { readFileSync } from 'node:fs';
 import { readConfigFile } from './config/file.js';
 import { detectLanguage, setLanguage, t } from './i18n/index.js';
 import { shutdownRuntime, shutdownRuntimeSync } from './runtime/shutdown.js';
@@ -146,6 +147,18 @@ async function main(): Promise<void> {
     const code = await runSuperviseCli(args.slice(1));
     await shutdownRuntime();
     process.exit(code);
+  }
+
+  if (args.includes('--notify-schedule-result')) {
+    const file = args[args.indexOf('--notify-schedule-result') + 1];
+    if (!file) process.exit(1);
+    try {
+      const payload = JSON.parse(readFileSync(file, 'utf8')) as { subject: string; text: string; html?: string };
+      const { sendConfiguredMail } = await import('./mail/index.js');
+      process.exit((await sendConfiguredMail(payload.subject, payload.text, payload.html)) ? 0 : 2);
+    } catch {
+      process.exit(2);
+    }
   }
 
   // Job runner 内部模式：detached 子进程入口。

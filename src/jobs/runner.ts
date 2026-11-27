@@ -7,6 +7,9 @@ import { deleteCheckpoint } from './checkpoint.js';
 import { runHeadless } from '../headless.js';
 import { sendNotification } from '../notify/index.js';
 import { config } from '../config/index.js';
+import { getSchedule } from '../schedule/store.js';
+import { getScheduleRun } from '../schedule/runs.js';
+import { finalizeScheduleRun } from '../schedule/result.js';
 
 export async function runJobRunner(jobId: string, resume = false): Promise<number> {
   const record = getJob(jobId);
@@ -39,6 +42,7 @@ export async function runJobRunner(jobId: string, resume = false): Promise<numbe
       elapsedMs: Date.now() - startedAt,
       model: config.model,
     });
+    await finalizeScheduledRun(record);
     return 1;
   }
 
@@ -58,5 +62,14 @@ export async function runJobRunner(jobId: string, resume = false): Promise<numbe
       model: config.model,
     });
   }
+  await finalizeScheduledRun(record);
   return exitCode;
+}
+
+async function finalizeScheduledRun(record: import('./store.js').JobRecord): Promise<void> {
+  if (!record.scheduleId || !record.scheduleRunId) return;
+  const schedule = getSchedule(record.scheduleId);
+  const run = getScheduleRun(record.scheduleRunId);
+  if (!schedule || !run) return;
+  await finalizeScheduleRun(schedule, run);
 }

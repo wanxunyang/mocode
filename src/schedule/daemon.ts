@@ -15,6 +15,7 @@ import { getSandboxRoot } from '../sandbox/index.js';
 import { cronMatches } from './cron.js';
 import { listSchedules, updateSchedule } from './store.js';
 import type { ScheduleRecord } from './store.js';
+import { createScheduleRunId, saveScheduleRun } from './runs.js';
 
 const DEFAULT_PORT = 8788;
 
@@ -68,11 +69,16 @@ function minuteKey(d: Date): string {
 /** 触发一个 schedule：launch 后台 job + 记 lastRunAt。 */
 async function fireSchedule(s: ScheduleRecord, now: Date): Promise<void> {
   const { launchBackgroundJob } = await import('../jobs/launch.js');
+  const runId = createScheduleRunId();
+  const startedAt = now.toISOString();
   const { record } = launchBackgroundJob(s.prompt, {
     ...(s.worktree ? { worktree: true } : {}),
     ...(s.sessionDir ? { sessionDir: s.sessionDir } : {}),
     ...(s.botName ? { botName: s.botName } : {}),
+    scheduleId: s.id,
+    scheduleRunId: runId,
   });
+  saveScheduleRun({ id: runId, scheduleId: s.id, jobId: record.id, status: 'running', startedAt });
   updateSchedule(s.id, { lastRunAt: now.toISOString() });
   process.stdout.write(`[${now.toISOString()}] fired ${s.name} (${s.id}) → job ${record.id}\n`);
 }

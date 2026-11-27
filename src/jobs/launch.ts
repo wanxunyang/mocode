@@ -57,6 +57,8 @@ export interface LaunchOptions {
   sessionDir?: string;
   worktree?: boolean;
   botName?: string;
+  scheduleId?: string;
+  scheduleRunId?: string;
 }
 
 /** 创建记录并启动 detached job。spawn 失败时记录置 failed。 */
@@ -73,6 +75,8 @@ export function launchBackgroundJob(prompt: string, opts: LaunchOptions = {}): L
     ...(opts.sessionDir ? { sessionDir: opts.sessionDir } : {}),
     ...(opts.worktree ? { worktree: true } : {}),
     ...(opts.botName ? { botName: opts.botName } : {}),
+    ...(opts.scheduleId ? { scheduleId: opts.scheduleId } : {}),
+    ...(opts.scheduleRunId ? { scheduleRunId: opts.scheduleRunId } : {}),
   };
   saveJob(record);
 
