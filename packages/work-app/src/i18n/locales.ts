@@ -498,6 +498,9 @@ export const zhCN = {
   // ── mermaid 图 ──
   'md.mermaidFailed': '图渲染失败：{message}',
   'md.mermaidUnavailable': '绘图组件未加载',
+  'md.mermaidZoomOut': '缩小 Mermaid 图',
+  'md.mermaidZoomIn': '放大 Mermaid 图',
+  'md.mermaidFullscreen': '全屏查看 Mermaid 图',
 
   // ─ 审批面板 ─
   'approval.title': '需要你的确认',
@@ -1798,6 +1801,9 @@ export const enUS: Record<LocaleKey, string> = {
   // ── mermaid diagrams ──
   'md.mermaidFailed': 'Diagram failed: {message}',
   'md.mermaidUnavailable': 'renderer not loaded',
+  'md.mermaidZoomOut': 'Zoom out Mermaid diagram',
+  'md.mermaidZoomIn': 'Zoom in Mermaid diagram',
+  'md.mermaidFullscreen': 'View Mermaid diagram fullscreen',
 
   // ─ Approval panel ──
   'approval.title': 'Your confirmation is required',

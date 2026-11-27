@@ -27,6 +27,17 @@ let loading: Promise<MermaidApi | null> | null = null;
 /** 已 initialize 过的主题；mermaid 的 theme 只能通过 initialize 换。 */
 let initializedTheme = '';
 let seq = 0;
+const MIN_SCALE = 0.25;
+const MAX_SCALE = 4;
+const SCALE_STEP = 0.25;
+let fullscreen: HTMLElement | null = null;
+let fullscreenStage: HTMLElement | null = null;
+let fullscreenCanvas: HTMLElement | null = null;
+let fullscreenScale = 1;
+let fullscreenX = 0;
+let fullscreenY = 0;
+let fullscreenDragging = false;
+let fullscreenDragStart = { x: 0, y: 0, originX: 0, originY: 0 };
 
 function currentTheme(): 'dark' | 'default' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'default';
@@ -57,7 +68,11 @@ function ensureInit(api: MermaidApi): void {
     // 文档里的图来自用户自己的文件，不该执行其中的脚本 / 链接。strict 仍允许 <br/> 换行，
     // 这是 mermaid 图里最常见的排版手段（本项目的方案文档就大量用它）。
     securityLevel: 'strict',
-    fontFamily: 'inherit',
+    // Mermaid 的 SVG 文本测量对中文和多行 label 不稳定，显式给出中文字体与字号，
+    // 并让 flowchart 节点走 HTML label 布局，避免最后一行文字落在节点裁切框外。
+    fontFamily: '"Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", sans-serif',
+    fontSize: 16,
+    flowchart: { htmlLabels: true, useMaxWidth: true },
   });
   initializedTheme = theme;
 }
@@ -106,7 +121,8 @@ async function paint(blocks: HTMLElement[]): Promise<void> {
       // 源码 `<pre>` 必须留着：主题切换后要按新 theme 重画，图是从这段文本来的。
       // 画成功时靠 CSS（[data-mermaid-state="rendered"]）把它藏起来。
       el.querySelector('.md-mermaid-svg')?.remove();
-      el.insertAdjacentHTML('afterbegin', `<div class="md-mermaid-svg">${svg}</div>`);
+      el.insertAdjacentHTML('afterbegin', mermaidMarkup(svg));
+      bindMermaidControls(el);
       el.querySelector('.md-mermaid-error')?.remove();
       el.dataset.mermaidState = 'rendered';
       el.dataset.mermaidTheme = currentTheme();
@@ -114,6 +130,138 @@ async function paint(blocks: HTMLElement[]): Promise<void> {
       // mermaid 的报错文案是英文且带语法位置，原样附在本地化前缀后面比吞掉有用得多。
       fail(el, error instanceof Error ? error.message : String(error));
     }
+  }
+}
+
+function mermaidMarkup(svg: string): string {
+  return `<div class="md-mermaid-svg">
+    <div class="md-mermaid-toolbar" role="toolbar">
+      <button type="button" data-mermaid-action="decrease" aria-label="${t('md.mermaidZoomOut')}" title="${t('md.mermaidZoomOut')}">−</button>
+      <span data-mermaid-scale aria-live="polite">100%</span>
+      <button type="button" data-mermaid-action="increase" aria-label="${t('md.mermaidZoomIn')}" title="${t('md.mermaidZoomIn')}">+</button>
+      <button type="button" data-mermaid-action="fullscreen" aria-label="${t('md.mermaidFullscreen')}" title="${t('md.mermaidFullscreen')}">⛶</button>
+    </div>
+    <div class="md-mermaid-stage" data-mermaid-stage>
+      <div class="md-mermaid-canvas" data-mermaid-canvas>${svg}</div>
+    </div>
+  </div>`;
+}
+
+function clampScale(value: number, snap = true): number {
+  const clamped = Math.min(MAX_SCALE, Math.max(MIN_SCALE, value));
+  // 按钮走 25% 一档；Ctrl+滚轮保持连续，否则滚一格就跳一大截。
+  return snap ? Math.round(clamped / SCALE_STEP) * SCALE_STEP : clamped;
+}
+
+function updateScale(host: HTMLElement, scale: number, snap = true): void {
+  const canvas = host.querySelector<HTMLElement>('[data-mermaid-canvas]');
+  const label = host.querySelector<HTMLElement>('[data-mermaid-scale]');
+  if (!canvas || !label) return;
+  const next = clampScale(scale, snap);
+  // 用 zoom 而不是 transform：transform 不改变布局尺寸，放大后滚动条不会出现，
+  // 图会被舞台裁掉。work-app 只在 Chromium 里跑，zoom 的布局语义正好是我们要的。
+  canvas.style.zoom = String(next);
+  label.textContent = `${Math.round(next * 100)}%`;
+  host.dataset.mermaidScale = String(next);
+}
+
+function bindMermaidControls(host: HTMLElement): void {
+  if (host.dataset.mermaidControlsBound === '1') return;
+  host.dataset.mermaidControlsBound = '1';
+  updateScale(host, Number(host.dataset.mermaidScale ?? 1));
+  host.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-mermaid-action]');
+    if (!button) return;
+    const action = button.dataset.mermaidAction;
+    if (action === 'decrease' || action === 'increase') {
+      const current = Number(host.dataset.mermaidScale ?? 1);
+      updateScale(host, current + (action === 'increase' ? SCALE_STEP : -SCALE_STEP));
+    } else if (action === 'fullscreen') {
+      openFullscreen(host);
+    }
+  });
+  host.querySelector('[data-mermaid-stage]')?.addEventListener('wheel', (event) => {
+    const wheel = event as WheelEvent;
+    if (!wheel.ctrlKey) return;
+    wheel.preventDefault();
+    const current = Number(host.dataset.mermaidScale ?? 1);
+    updateScale(host, current * Math.exp(-wheel.deltaY * 0.002), false);
+  }, { passive: false });
+}
+
+function ensureFullscreen(): void {
+  if (fullscreen) return;
+  fullscreen = document.createElement('div');
+  fullscreen.className = 'md-mermaid-fullscreen hidden';
+  fullscreen.innerHTML = `<div class="md-mermaid-fullscreen-toolbar" role="toolbar">
+    <button type="button" data-mermaid-fullscreen-action="decrease" aria-label="${t('md.mermaidZoomOut')}" title="${t('md.mermaidZoomOut')}">−</button>
+    <span data-mermaid-fullscreen-scale aria-live="polite">100%</span>
+    <button type="button" data-mermaid-fullscreen-action="increase" aria-label="${t('md.mermaidZoomIn')}" title="${t('md.mermaidZoomIn')}">+</button>
+    <button type="button" data-mermaid-fullscreen-action="close" aria-label="${t('common.close')}" title="${t('common.close')}">×</button>
+  </div><div class="md-mermaid-fullscreen-stage" data-mermaid-fullscreen-stage></div>`;
+  document.body.append(fullscreen);
+  document.addEventListener('keydown', onMermaidKeyDown);
+  fullscreenStage = fullscreen.querySelector('[data-mermaid-fullscreen-stage]');
+  fullscreen.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-mermaid-fullscreen-action]');
+    if (!button) return;
+    const action = button.dataset.mermaidFullscreenAction;
+    if (action === 'close') closeFullscreen();
+    else setFullscreenScale(fullscreenScale + (action === 'increase' ? SCALE_STEP : -SCALE_STEP));
+  });
+  fullscreenStage?.addEventListener('wheel', (event) => {
+    const wheel = event as WheelEvent;
+    if (!wheel.ctrlKey) return;
+    wheel.preventDefault();
+    setFullscreenScale(fullscreenScale * Math.exp(-wheel.deltaY * 0.002), false);
+  }, { passive: false });
+  fullscreenStage?.addEventListener('pointerdown', (event) => {
+    if (!fullscreenCanvas) return;
+    fullscreenDragging = true;
+    fullscreenDragStart = { x: event.clientX, y: event.clientY, originX: fullscreenX, originY: fullscreenY };
+    fullscreenStage?.setPointerCapture(event.pointerId);
+  });
+  fullscreenStage?.addEventListener('pointermove', (event) => {
+    if (!fullscreenDragging) return;
+    fullscreenX = fullscreenDragStart.originX + event.clientX - fullscreenDragStart.x;
+    fullscreenY = fullscreenDragStart.originY + event.clientY - fullscreenDragStart.y;
+    updateFullscreenTransform();
+  });
+  fullscreenStage?.addEventListener('pointerup', () => { fullscreenDragging = false; });
+}
+
+function updateFullscreenTransform(): void {
+  if (fullscreenCanvas) fullscreenCanvas.style.transform = `translate(${fullscreenX}px, ${fullscreenY}px) scale(${fullscreenScale})`;
+  fullscreen?.querySelector('[data-mermaid-fullscreen-scale]')?.replaceChildren(document.createTextNode(`${Math.round(fullscreenScale * 100)}%`));
+}
+
+function setFullscreenScale(scale: number, snap = true): void {
+  fullscreenScale = clampScale(scale, snap);
+  updateFullscreenTransform();
+}
+
+function openFullscreen(host: HTMLElement): void {
+  ensureFullscreen();
+  if (!fullscreen || !fullscreenStage) return;
+  fullscreenStage.replaceChildren(host.querySelector('[data-mermaid-canvas]')?.firstElementChild?.cloneNode(true) ?? document.createElement('div'));
+  fullscreenCanvas = fullscreenStage.firstElementChild as HTMLElement;
+  fullscreenScale = 1;
+  fullscreenX = 0;
+  fullscreenY = 0;
+  fullscreen.classList.remove('hidden');
+  updateFullscreenTransform();
+}
+
+function closeFullscreen(): void {
+  fullscreen?.classList.add('hidden');
+  fullscreenCanvas = null;
+  fullscreenDragging = false;
+}
+
+function onMermaidKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && fullscreen && !fullscreen.classList.contains('hidden')) {
+    event.preventDefault();
+    closeFullscreen();
   }
 }
 
