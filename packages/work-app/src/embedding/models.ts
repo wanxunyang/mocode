@@ -26,7 +26,11 @@ export const EMBEDDING_MODELS: readonly EmbeddingModel[] = [
     repo: 'ibm-granite/granite-embedding-97m-multilingual-r2',
     revision: 'c61e626',
     dimension: 384,
-    threshold: 0.78,
+    // 0.75 是实测值，不是估的：用本机真实向量索引（326 条）跑 24 条「换一种说法」的中文查询，
+    // 走真实 searchEntriesHybrid 融合后比 top3 命中（多 6 条、不丢原有的）：
+    //   0.70/0.72 无净收益（过线太多，融合被噪声稀释）｜0.74 +1｜0.75 +6｜0.76 +5｜0.77/0.78 +3
+    // 纯关键词基线是 top3 9/24。原值 0.78 只适合查询里直接带条目原词（分数天然 0.85+）的场景。
+    threshold: 0.75,
     queryPrefix: '',
     padId: 179935,
     assets: [
