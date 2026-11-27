@@ -18,6 +18,8 @@ export const ICONS: Record<string, string> = {
 
   // 导航 / sidebar
   'circle-plus': `<svg ${SVG_ATTRS}><circle cx="10" cy="10" r="6.5"/><path d="M10 7v6M7 10h6"/></svg>`,
+  // 定时任务：表盘 + 时针分针。指到 10:10（钟表广告位）比整点更像「时间」而非进度圈。
+  'clock': `<svg ${SVG_ATTRS}><circle cx="10" cy="10" r="6.6"/><path d="M10 6.2V10l2.6 1.6"/></svg>`,
   'folder': `<svg ${SVG_ATTRS}><path d="M2.5 6.8a1 1 0 0 1 1-1h4l1.5 1.5h7.5a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V6.8z"/></svg>`,
   'folder-open': `<svg ${SVG_ATTRS}><path d="M2.5 6.8a1 1 0 0 1 1-1h4l1.5 1.5h7.5a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V6.8z"/><path d="M2 8h16"/></svg>`,
   'plus': `<svg ${SVG_ATTRS}><path d="M10 4v12M4 10h12"/></svg>`,

@@ -2391,25 +2391,29 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .md-mermaid-toolbar button { min-width: 26px; height: 24px; padding: 0 6px; border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-sm); line-height: 1; display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .md-mermaid-toolbar button:hover { background: var(--surface-hover); color: var(--color-ink); }
 .md-mermaid-toolbar [data-mermaid-scale] { min-width: 44px; text-align: center; font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
-/* 舞台是滚动容器：原始尺寸的图居中，超宽时保留横向滚动。 */
-.md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; text-align: center; }
-.md-mermaid-canvas { display: inline-block; transform-origin: top left; transition: transform var(--dur-micro) var(--ease-out); width: max-content; text-align: left; }
-/* 不用 max-width: 100% 压缩 Mermaid 的 SVG —— 图保持原始尺寸，缩放只由工具栏 zoom 控制。 */
-.md-mermaid-canvas svg { display: block; max-width: none !important; width: auto; height: auto; margin: 0; }
+/* 舞台和画布占满可用宽度，SVG 按比例自适应；避免百分比 SVG 放进 max-content 后宽度坍缩为 0。 */
+.md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; text-align: center; min-height: 120px; }
+.md-mermaid-canvas { display: block; transform-origin: top left; transition: zoom var(--dur-micro) var(--ease-out); width: 100%; text-align: left; }
+/* 内嵌图默认完整适配卡片宽度；放大时由 canvas.zoom 承担缩放。 */
+.md-mermaid-canvas svg { display: block; width: 100% !important; max-width: 100% !important; height: auto; margin: 0; }
+/* Mermaid 的 HTML label 不能被全局 markdown/代码块规则截断；节点高度由 Mermaid 计算，
+   label 内容允许完整溢出，避免中文多行标签最后一行只显示半行。 */
+.md-mermaid-canvas foreignObject, .md-mermaid-canvas foreignObject > div { overflow: visible !important; }
+.md-mermaid-canvas foreignObject > div { height: auto !important; min-height: 100% !important; }
 .md-mermaid-stage::-webkit-scrollbar { width: 6px; height: 6px; }
 .md-mermaid-stage::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
 
 /* 全屏预览：整窗遮罩 + 居中画布。图是从会话里的节点克隆来的，关掉不会把原图带走。 */
 .md-mermaid-fullscreen { position: fixed; z-index: var(--z-modal); inset: 0; display: flex; flex-direction: column; background: var(--color-scrim); backdrop-filter: blur(6px); }
 .md-mermaid-fullscreen.hidden { display: none; }
-.md-mermaid-fullscreen-toolbar { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs); pointer-events: auto; }
+.md-mermaid-fullscreen-toolbar { flex: 0 0 auto; position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs) var(--space-xs) var(--space-lg); pointer-events: auto; }
 .md-mermaid-fullscreen-toolbar button { min-width: 32px; height: 30px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-md); line-height: 1; display: grid; place-items: center; box-shadow: var(--shadow-soft); cursor: pointer; pointer-events: auto; }
 .md-mermaid-fullscreen-toolbar button:hover { background: var(--surface-hover); color: var(--text-strong); }
 .md-mermaid-fullscreen-toolbar [data-mermaid-fullscreen-scale] { min-width: 56px; text-align: center; color: var(--text-default); font-family: var(--font-outlier); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 /* cursor / touch-action：整块画布可按住拖动平移（指针事件在 mermaid.ts 里接线）。 */
-.md-mermaid-fullscreen-stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--space-lg); overflow: hidden; cursor: grab; touch-action: none; }
+.md-mermaid-fullscreen-stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--space-lg); overflow: hidden; cursor: grab; touch-action: none; pointer-events: auto; }
 .md-mermaid-fullscreen-stage:active { cursor: grabbing; }
-.md-mermaid-fullscreen-stage > svg { display: block; width: auto; height: auto; max-width: min(1200px, calc(100vw - 96px)); max-height: calc(100vh - 96px); }
+.md-mermaid-fullscreen-stage > svg { display: block; width: auto !important; height: auto; max-width: none !important; max-height: none !important; }
 /* 错误行：语法错时源码下面直接跟一句为什么，而不是让用户对着一块没画出来的图猜。 */
 .message-body.md-rendered .md-mermaid-error { padding: 4px var(--space-md) var(--space-xs); border-top: var(--rule-soft); color: var(--color-fail); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.5; white-space: pre-wrap; }
 /* 画图中：源码先压暗一点，读得出「这是过渡态」而不是最终样子。 */
@@ -3062,3 +3066,87 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .history-file-head code { min-width: 0; overflow-wrap: anywhere; color: var(--color-ink-soft); font-family: var(--font-outlier); }
 /* diff 与内容两块都可能很长：各自限高自己滚，不让面板整体变成一条长卷。 */
 .history-file-view .file-preview { max-height: 46vh; }
+/* ── 定时任务页 ─────────────────────────────────────────────
+ * 结构：标题区（hero）→ 新建/编辑表单 → 任务卡片列表 → 卡片内运行记录。
+ * 与 Skills / MCP 共用 #extensions-view 整页容器，所以只补自己这层排版。 */
+.schedule-page { display: flex; flex-direction: column; gap: var(--space-lg); }
+
+.schedule-hero { display: flex; align-items: center; gap: var(--space-sm); }
+.schedule-hero-mark { flex: 0 0 34px; width: 34px; height: 34px; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--color-accent-soft); color: var(--color-accent-ink); }
+.schedule-hero-mark .icon { width: 18px; height: 18px; }
+.schedule-hero-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.schedule-hero-text b { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.01em; color: var(--color-ink); }
+.schedule-hero-text span { color: var(--color-subtle); font-size: var(--text-xs); }
+
+.schedule-list { display: flex; flex-direction: column; gap: var(--space-sm); }
+.schedule-card { display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); }
+.schedule-card.is-paused { background: var(--surface-sunken); }
+.schedule-card-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.schedule-card-title { display: flex; align-items: center; gap: var(--space-2xs); color: var(--color-ink); font-size: var(--text-sm); font-weight: 500; }
+.schedule-card-meta, .schedule-card-next { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--color-muted); font-size: var(--text-xs); }
+.schedule-card-meta .icon, .schedule-card-next .icon { flex: 0 0 14px; width: 14px; height: 14px; color: var(--color-subtle); }
+.schedule-card-next { color: var(--color-accent-ink); }
+.schedule-card-next.muted { color: var(--color-subtle); }
+.schedule-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.schedule-card-actions .settings-action { display: inline-flex; align-items: center; gap: 4px; }
+.schedule-card-actions .settings-action .icon { width: 13px; height: 13px; }
+
+.schedule-pill { padding: 1px 7px; border-radius: var(--radius-full); font-size: var(--text-2xs); font-weight: 500; }
+.schedule-pill.on { background: color-mix(in oklab, var(--color-success) 16%, transparent); color: var(--color-success); }
+.schedule-pill.off { background: var(--color-paper-3); color: var(--color-subtle); }
+
+.schedule-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2xs); padding: var(--space-lg); border: 1px dashed var(--color-rule); border-radius: var(--radius-md); background: var(--surface-sunken); color: var(--color-subtle); }
+.schedule-empty .icon { width: 22px; height: 22px; color: var(--color-accent-ink); }
+.schedule-empty b { color: var(--color-ink-soft); font-size: var(--text-sm); font-weight: 500; }
+.schedule-empty span { font-size: var(--text-xs); line-height: 1.6; }
+.schedule-empty .btn-primary { margin-top: var(--space-2xs); }
+
+.schedule-form { display: flex; flex-direction: column; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-accent-ring); border-radius: var(--radius-md); background: var(--surface-raised); }
+.schedule-form-head { display: flex; align-items: center; gap: var(--space-2xs); color: var(--color-accent-ink); font-size: var(--text-sm); }
+.schedule-form-head .icon { width: 16px; height: 16px; }
+.schedule-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.schedule-field > span { color: var(--color-muted); font-size: var(--text-2xs); font-weight: 500; }
+.schedule-field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-sm); }
+.schedule-field-row .schedule-field { flex: 0 0 auto; }
+.schedule-field-row .field-input[type="time"] { width: 128px; }
+.schedule-field-row .field-input[type="number"] { width: 96px; }
+.schedule-check { display: flex; align-items: center; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-xs); }
+.schedule-form-actions { display: flex; gap: var(--space-2xs); }
+.schedule-error { color: var(--color-fail); font-size: var(--text-xs); }
+
+/* 频率分段选择器：与 .panel-tabs 同一套视觉，但铺满一行、可换行。 */
+.schedule-seg { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-sunken); width: fit-content; }
+.schedule-seg button { padding: 5px 12px; border-radius: calc(var(--radius-sm) - 2px); color: var(--color-muted); font-size: var(--text-xs); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.schedule-seg button:hover { color: var(--color-ink); }
+.schedule-seg button.active { background: var(--surface-raised); color: var(--color-accent-ink); font-weight: 500; box-shadow: var(--shadow-whisper); }
+
+.schedule-weekdays { display: flex; flex-wrap: wrap; gap: 4px; }
+.schedule-weekday { min-width: 40px; padding: 5px 8px; border: var(--rule-hair); border-radius: var(--radius-sm); background: transparent; color: var(--color-muted); font-size: var(--text-2xs); }
+.schedule-weekday:hover { background: var(--surface-hover); color: var(--color-ink); }
+.schedule-weekday.active { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent-ink); font-weight: 500; }
+
+.schedule-preview { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-xs); }
+.schedule-preview .icon { width: 14px; height: 14px; }
+.schedule-preview code { margin-left: auto; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+.schedule-preview.error { background: color-mix(in oklab, var(--color-fail) 12%, transparent); color: var(--color-fail); }
+
+.schedule-runs { display: flex; flex-direction: column; gap: 2px; padding-top: var(--space-2xs); border-top: var(--rule-hair); }
+.schedule-run { display: flex; align-items: flex-start; gap: var(--space-2xs); padding: 6px var(--space-2xs); }
+.schedule-run-status { flex: 0 0 7px; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--color-subtle); }
+.schedule-run-status.ok { background: var(--color-success); }
+.schedule-run-status.fail { background: var(--color-fail); }
+.schedule-run-status.running { background: var(--color-warn); }
+.schedule-run-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.schedule-run-body b { color: var(--color-ink-soft); font-size: var(--text-xs); font-weight: 500; }
+.schedule-run-meta { color: var(--color-subtle); font-size: var(--text-2xs); }
+.schedule-run-error { color: var(--color-fail); font-size: var(--text-2xs); overflow-wrap: anywhere; }
+.schedule-link { flex: 0 0 auto; color: var(--color-accent-ink); font-size: var(--text-2xs); text-decoration: underline; text-underline-offset: 2px; }
+.schedule-runs-empty { padding: var(--space-sm) 0; color: var(--color-subtle); font-size: var(--text-2xs); text-align: center; }
+
+/* 壁纸模式：卡片与表单跟其它面一起半透明，浮层文字面不登记。 */
+:root[data-wallpaper="on"] .schedule-card,
+:root[data-wallpaper="on"] .schedule-form,
+:root[data-wallpaper="on"] .schedule-empty,
+:root[data-wallpaper="on"] .schedule-seg {
+  background-color: color-mix(in oklab, var(--surface-raised) 40%, transparent);
+}

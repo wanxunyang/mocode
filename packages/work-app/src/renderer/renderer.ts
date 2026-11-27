@@ -10,6 +10,7 @@ import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
+import { renderSchedulesView as renderSchedulesPage } from './schedules-view.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
 import { isLongComposerText, mergeComposerText } from './composer-text.js';
 import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
@@ -10238,12 +10239,24 @@ document.addEventListener('click', (event) => {
 syncTitleBarOverlay();
 window.mocode.setTheme(currentSavedTheme());
 
-/** 定时任务管理页：配置与运行结果独立于普通任务列表。 */
+/** 定时任务管理页（实现在 schedules-view.ts）：列表 + 可视化时间配置 + 运行记录。 */
 async function renderSchedulesView(container: HTMLElement): Promise<void> {
-  const schedules = await window.mocode.scheduleList() as Array<{ id: string; name: string; prompt: string; cron: string; enabled: boolean; projectRoot: string; notifyEmail: boolean }>;
-  container.innerHTML = `<div class="settings-block"><div class="settings-block-head"><b>${t('nav.schedules')}</b><span>只发送执行结果通知</span></div><div class="schedule-list">${schedules.length ? schedules.map((item) => `<div class="settings-row"><span class="settings-row-body"><b class="settings-row-title">${escapeHtml(item.name)}</b><span class="settings-row-sub">${escapeHtml(item.cron)} · ${escapeHtml(item.projectRoot)} · ${item.enabled ? '已启用' : '已暂停'}</span></span><button class="btn-secondary" data-schedule-toggle="${escapeHtml(item.id)}">${item.enabled ? '暂停' : '启用'}</button><button class="btn-secondary" data-schedule-run="${escapeHtml(item.id)}">立即运行</button><button class="btn-danger" data-schedule-delete="${escapeHtml(item.id)}">删除</button></div>`).join('') : `<div class="settings-empty">暂无定时任务</div>`}</div><form id="schedule-form" class="settings-form"><input class="field-input" name="name" placeholder="任务名称" required /><input class="field-input" name="cron" placeholder="Cron，例如 0 9 * * *" required /><textarea class="field-input" name="prompt" placeholder="执行提示词" required></textarea><button class="btn-primary" type="submit">新建并启用</button></form></div>`;
-  container.querySelectorAll<HTMLButtonElement>('[data-schedule-toggle]').forEach((button) => button.addEventListener('click', async () => { const item = schedules.find((s) => s.id === button.dataset.scheduleToggle); if (item) { await window.mocode.scheduleToggle(item.id, !item.enabled); await renderSchedulesView(container); } }));
-  container.querySelectorAll<HTMLButtonElement>('[data-schedule-delete]').forEach((button) => button.addEventListener('click', async () => { await window.mocode.scheduleDelete(button.dataset.scheduleDelete!); await renderSchedulesView(container); }));
-  container.querySelectorAll<HTMLButtonElement>('[data-schedule-run]').forEach((button) => button.addEventListener('click', async () => { await window.mocode.scheduleRunNow(button.dataset.scheduleRun!); showToast('success', '已提交立即运行'); }));
-  container.querySelector<HTMLFormElement>('#schedule-form')?.addEventListener('submit', async (event) => { event.preventDefault(); const form = new FormData(event.currentTarget as HTMLFormElement); const project = selectedProject(); if (!project) return; await window.mocode.scheduleSave({ name: String(form.get('name') ?? ''), cron: String(form.get('cron') ?? ''), prompt: String(form.get('prompt') ?? ''), projectId: project.id, notifyEmail: true }); await renderSchedulesView(container); });
+  await renderSchedulesPage(container, {
+    t,
+    escapeHtml,
+    icon,
+    projects: (state?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
+    selectedProjectId: state?.selectedProjectId,
+    api: {
+      list: () => window.mocode.scheduleList(),
+      save: (payload) => window.mocode.scheduleSave(payload),
+      remove: (id) => window.mocode.scheduleDelete(id),
+      toggle: (id, enabled) => window.mocode.scheduleToggle(id, enabled),
+      runNow: (id) => window.mocode.scheduleRunNow(id),
+      runs: (id) => window.mocode.scheduleRuns(id),
+    },
+    notify: (level, text) => showToast(level, text),
+    openTask: (taskId) => { hideExtensionsView(); void openTask(taskId); },
+    confirm: (message) => window.confirm(message),
+  });
 }

@@ -1,6 +1,10 @@
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { parseCron } from './schedule-cron.js';
+
+// 表达式解析/匹配/下次时间只在 schedule-cron.ts 维护一份：renderer 也要用它算预览。
+export { cronMatches, nextRunAt, parseCron } from './schedule-cron.js';
 
 export type ScheduleRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 export interface DesktopSchedule {
@@ -10,25 +14,6 @@ export interface DesktopSchedule {
 export interface DesktopScheduleRun {
   id: string; scheduleId: string; taskId: string; status: ScheduleRunStatus;
   startedAt: string; finishedAt?: string; summary?: string; error?: string; notification?: 'sent' | 'skipped' | 'failed';
-}
-
-export function cronMatches(expression: string, date = new Date()): boolean {
-  const fields = expression.trim().split(/\s+/);
-  if (fields.length !== 5) throw new Error('cron must have exactly 5 fields');
-  const ranges = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 6]] as const;
-  const values = fields.map((field, index) => {
-    const set = new Set<number>();
-    for (const part of field.split(',')) {
-      const [body, stepText] = part.split('/'); const step = stepText ? Number(stepText) : 1;
-      const [min, max] = ranges[index]; let lo = body === '*' ? min : Number(body); let hi = body === '*' ? max : lo;
-      if (body.includes('-')) [lo, hi] = body.split('-').map(Number) as [number, number];
-      if (!Number.isInteger(step) || step < 1 || lo < min || hi > max || lo > hi) throw new Error('invalid cron field');
-      for (let value = lo; value <= hi; value += step) set.add(value);
-    }
-    return set;
-  });
-  const actual = [date.getMinutes(), date.getHours(), date.getDate(), date.getMonth() + 1, date.getDay()];
-  return values.every((set, index) => set.has(actual[index]!));
 }
 
 export interface ScheduleStore {
@@ -62,8 +47,9 @@ export function createScheduleStore(root: string): ScheduleStore {
   return {
     list,
     save(input) {
-      if (!input.name.trim() || !input.prompt.trim() || !input.cron.trim() || !input.projectId || !input.projectRoot) throw new Error('invalid scheduled task');
-      cronMatches(input.cron, new Date(0));
+      // projectId 可以为空 = 不绑定工作空间（跑在 scratch 里），所以不强制要求 projectRoot。
+      if (!input.name.trim() || !input.prompt.trim() || !input.cron.trim()) throw new Error('invalid scheduled task');
+      parseCron(input.cron);
       const current = input.id ? read<DesktopSchedule>(scheduleFile(input.id)) : null;
       const record: DesktopSchedule = { ...input, id: input.id ?? `schedule-${randomUUID()}`, createdAt: current?.createdAt ?? new Date().toISOString(), name: input.name.trim(), prompt: input.prompt.trim(), cron: input.cron.trim() };
       atomicJson(scheduleFile(record.id), record); return record;

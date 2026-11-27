@@ -105,7 +105,7 @@ import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
 import { MemoryEmbeddingService } from './embedding/service.js';
 import type { EmbeddingAction } from './embedding/models.js';
-import { createScheduleStore, type DesktopSchedule, type DesktopScheduleRun } from './schedules.js';
+import { createScheduleStore, type DesktopSchedule } from './schedules.js';
 import { cronMatches } from './schedules.js';
 import { sendScheduleMail } from './schedule-mail.js';
 
@@ -124,7 +124,16 @@ if (app.isPackaged) configureAttachmentModulePath(path.join(process.resourcesPat
  * 是 tsc 测试编译的输出。
  */
 const IGNORED_DIRECTORIES = TREE_SKIP_DIRECTORIES;
-const desktopSchedules = new Map<string, ReturnType<typeof createScheduleStore>>();
+/**
+ * 定时任务统一存 userData/schedules。
+ * 不按项目根目录分仓：任务可以「不绑定工作空间」，而往用户仓库里写 .mocode/schedules
+ * 还会把仓库弄脏。绑定关系只是记录里的 projectId，不决定落盘位置。
+ */
+let desktopScheduleStore: ReturnType<typeof createScheduleStore> | null = null;
+function scheduleStore(): ReturnType<typeof createScheduleStore> {
+  desktopScheduleStore ??= createScheduleStore(app.getPath('userData'));
+  return desktopScheduleStore;
+}
 let scheduleTimer: ReturnType<typeof setInterval> | null = null;
 const scheduledTaskRuns = new Map<string, { store: ReturnType<typeof createScheduleStore>; runId: string; scheduleId: string }>();
 
@@ -996,18 +1005,28 @@ function repairTaskSortKeys(): number {
 }
 function selectedProject(): Project { return state.projects.find((item) => item.id === state.selectedProjectId) ?? state.projects[0]; }
 function taskById(id?: string): TaskRecord | undefined { return state.tasks.find((item) => item.id === id); }
-function scheduleStoreFor(project: Project): ReturnType<typeof createScheduleStore> {
-  const existing = desktopSchedules.get(project.id);
-  if (existing) return existing;
-  const store = createScheduleStore(path.join(project.root, '.mocode'));
-  desktopSchedules.set(project.id, store);
-  return store;
-}
 function allDesktopSchedules(): DesktopSchedule[] {
-  return state.projects.flatMap((project) => scheduleStoreFor(project).list());
+  return scheduleStore().list();
 }
-function scheduleProject(schedule: DesktopSchedule): Project | undefined {
-  return state.projects.find((project) => project.id === schedule.projectId && path.resolve(project.root) === path.resolve(schedule.projectRoot));
+/**
+ * 为一次触发建任务记录 + 运行记录，并登记终态收敛。tick 与「立即运行」共用。
+ * 跑的目录由 task.projectId 决定（空串 → scratch），不需要另传 project。
+ */
+function launchScheduleRun(schedule: DesktopSchedule): TaskRecord {
+  const now = new Date().toISOString();
+  const store = scheduleStore();
+  const task: TaskRecord = {
+    id: randomUUID(), projectId: schedule.projectId, title: schedule.name, status: 'queued' as TaskStatus,
+    createdAt: now, updatedAt: now, changedFiles: [],
+  };
+  const runId = randomUUID();
+  store.saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now });
+  scheduledTaskRuns.set(task.id, { store, runId, scheduleId: schedule.id });
+  state.tasks.unshift(task);
+  saveState();
+  broadcastState();
+  void ensureAgent(task).send({ type: 'run', id: task.id, prompt: schedule.prompt } as HostCommand);
+  return task;
 }
 
 /**
@@ -2418,33 +2437,33 @@ function installIpc(): void {
   ipcMain.handle('work:get-state', () => state);
   ipcMain.handle('work:schedule-list', () => allDesktopSchedules());
   ipcMain.handle('work:schedule-save', (_event, payload: Record<string, unknown>) => {
-    const project = typeof payload.projectId === 'string' ? state.projects.find((item) => item.id === payload.projectId) : undefined;
-    if (!project || typeof payload.name !== 'string' || typeof payload.prompt !== 'string' || typeof payload.cron !== 'string') return { ok: false, message: 'invalid scheduled task' };
-    const store = scheduleStoreFor(project);
-    try { return { ok: true, schedule: store.save({ id: typeof payload.id === 'string' ? payload.id : undefined, name: payload.name, prompt: payload.prompt, cron: payload.cron, enabled: payload.enabled !== false, projectId: project.id, projectRoot: project.root, notifyEmail: payload.notifyEmail !== false }) }; }
-    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+    // projectId 允许为空串 = 不绑定工作空间；只校验填进来的那个 id 真的存在。
+    const projectId = typeof payload.projectId === 'string' ? payload.projectId : '';
+    const project = projectId ? state.projects.find((item) => item.id === projectId) : undefined;
+    if (projectId && !project) return { ok: false, message: 'workspace not found' };
+    if (typeof payload.name !== 'string' || typeof payload.prompt !== 'string' || typeof payload.cron !== 'string') return { ok: false, message: 'invalid scheduled task' };
+    try {
+      return { ok: true, schedule: scheduleStore().save({
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        name: payload.name, prompt: payload.prompt, cron: payload.cron,
+        enabled: payload.enabled !== false,
+        projectId, projectRoot: project?.root ?? '',
+        notifyEmail: payload.notifyEmail !== false,
+      }) };
+    } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
   });
-  ipcMain.handle('work:schedule-delete', (_event, id: string) => {
-    for (const store of desktopSchedules.values()) if (store.remove(id)) return true;
-    return false;
-  });
-  ipcMain.handle('work:schedule-toggle', (_event, id: string, enabled: boolean) => {
-    for (const store of desktopSchedules.values()) { const updated = store.update(id, { enabled: enabled === true }); if (updated) return updated; }
-    return null;
-  });
-  ipcMain.handle('work:schedule-runs', (_event, id: string) => state.projects.flatMap((project) => scheduleStoreFor(project).runs(id)));
-  ipcMain.handle('work:schedule-run-now', async (_event, id: string) => {
+  ipcMain.handle('work:schedule-delete', (_event, id: string) => scheduleStore().remove(id));
+  ipcMain.handle('work:schedule-toggle', (_event, id: string, enabled: boolean) => scheduleStore().update(id, { enabled: enabled === true }));
+  ipcMain.handle('work:schedule-runs', (_event, id: string) => scheduleStore().runs(id));
+  ipcMain.handle('work:schedule-run-now', (_event, id: string) => {
     const schedule = allDesktopSchedules().find((item) => item.id === id);
-    const project = schedule ? scheduleProject(schedule) : undefined;
-    if (!schedule || !project) return { ok: false, message: 'schedule not found' };
-    const now = new Date().toISOString();
-    const task = { id: randomUUID(), projectId: project.id, title: schedule.name, status: 'queued' as TaskStatus, createdAt: now, updatedAt: now, changedFiles: [] };
-    const runId = randomUUID();
-    scheduleStoreFor(project).saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now });
-    scheduledTaskRuns.set(task.id, { store: scheduleStoreFor(project), runId, scheduleId: schedule.id });
-    state.tasks.unshift(task); state.selectedTaskId = task.id; state.selectedProjectId = project.id; saveState(); broadcastState();
-    const agent = ensureAgent(task);
-    void agent.send({ type: 'run', id: task.id, prompt: schedule.prompt } as HostCommand);
+    if (!schedule) return { ok: false, message: 'schedule not found' };
+    const task = launchScheduleRun(schedule);
+    // 绑定空间的任务跳到它自己的空间，不绑定的（scratch）保持当前选中空间不变。
+    if (schedule.projectId) state.selectedProjectId = schedule.projectId;
+    state.selectedTaskId = task.id;
+    saveState();
+    broadcastState();
     return { ok: true, task };
   });
   ipcMain.handle('work:pick-project', async () => {
@@ -3843,15 +3862,13 @@ app.whenReady().then(async () => {
       if (!schedule.enabled || !cronMatches(schedule.cron, now)) continue;
       const last = schedule.lastRunAt ? new Date(schedule.lastRunAt) : null;
       if (last && last.getFullYear() === now.getFullYear() && last.getMonth() === now.getMonth() && last.getDate() === now.getDate() && last.getHours() === now.getHours() && last.getMinutes() === now.getMinutes()) continue;
-      const project = scheduleProject(schedule); if (!project) continue;
-      const store = scheduleStoreFor(project);
-      store.update(schedule.id, { lastRunAt: now.toISOString() });
-      const task = { id: randomUUID(), projectId: project.id, title: schedule.name, status: 'queued' as TaskStatus, createdAt: now.toISOString(), updatedAt: now.toISOString(), changedFiles: [] };
-      const runId = randomUUID();
-      store.saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now.toISOString() });
-      scheduledTaskRuns.set(task.id, { store, runId, scheduleId: schedule.id });
-      state.tasks.unshift(task); saveState(); broadcastState();
-      void ensureAgent(task).send({ type: 'run', id: task.id, prompt: schedule.prompt } as HostCommand);
+      scheduleStore().update(schedule.id, { lastRunAt: now.toISOString() });
+      try {
+        launchScheduleRun(schedule);
+      } catch (error) {
+        // 单个任务起不来不能拖垮整轮 tick，否则其余定时任务一起静默。
+        recordCrash('schedule-tick', error instanceof Error ? (error.stack ?? error.message) : String(error));
+      }
     }
   }, 15_000);
   scheduleTimer.unref();
