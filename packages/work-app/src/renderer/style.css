@@ -10,7 +10,8 @@
    整套间距与字号会连坐缩水 6.25%(13px 实测变 12.19px)。 */
 html { font-size: 16px; }
 html, body {
-  width: 100%; height: 100%; margin: 0; overflow-x: clip;
+  /* 窗口外壳不能随焦点或大纲跳转滚动，滚动由各面板自己处理。 */
+  width: 100%; height: 100%; margin: 0; overflow: clip;
   background: var(--surface-content);
   color: var(--text-strong);
   font-family: var(--font-body);
@@ -19,7 +20,7 @@ html, body {
   /* 禁止合成粗体/斜体:伪粗笔画是"廉价感"最直接的来源,详见 tokens.css 顶部说明。 */
   font-synthesis: none;
 }
-body { font-size: var(--text-md); overflow: hidden; }
+body { font-size: var(--text-md); }
 
 /* ── 窗口四角 ─────────────────────────────────────────────────
  * Windows 主窗口是 transparent:true（见 main.ts 的 thickFrame 注释），四角由这里裁出来：
@@ -40,7 +41,6 @@ body { font-size: var(--text-md); overflow: hidden; }
 :root[data-window-frame="rounded"] { background: transparent; }
 :root[data-window-frame="rounded"] body {
   border-radius: var(--window-corner-radius);
-  overflow: hidden;
   contain: paint;
 }
 
@@ -565,7 +565,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *
  * ⚠ 这一档是定稿，用户明确要求「这个弹层不用再改」——「再实一点」指的是点进六个
  * 模块后的检查器面板（下文的 .inspector），不是这块弹层。改档前先看清对象。 */
-:root[data-wallpaper="on"] :is(.tools-menu, .extensions-view) {
+:root[data-wallpaper="on"] .tools-menu {
   background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 42%)), transparent);
   backdrop-filter: blur(16px) saturate(1.15);
 }
@@ -2679,11 +2679,11 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
   .doc-view-main { padding: var(--space-lg) var(--space-lg) calc(var(--space-lg) * 2); }
 }
 
-.extensions-view { position: absolute; z-index: var(--z-page); inset: 0; display: flex; flex-direction: column; background: var(--surface-content); animation: fade-in var(--dur-short) var(--ease-out) both; }
+.extensions-view { position: absolute; z-index: var(--z-page); inset: 0; display: flex; flex-direction: column; animation: fade-in var(--dur-short) var(--ease-out) both; }
 .extensions-view.hidden { display: none; }
 
-/* 扩展页与工具箱共用磨砂底。隐藏被覆盖的内容，同时保留会话区尺寸和滚动位置。 */
-:root[data-wallpaper="on"] .workspace:has(> .extensions-view:not(.hidden)) > :is(.workspace-actions, .sidebar-floating-toggle, .empty-state, .thread, .inspector, .composer-area) {
+/* 三个页面共用输出区底色，只切换前景内容，保留会话尺寸和滚动位置。 */
+.workspace:has(> .extensions-view:not(.hidden)) > :is(.workspace-actions, .sidebar-floating-toggle, .empty-state, .thread, .inspector, .composer-area) {
   visibility: hidden;
 }
 :root[data-wallpaper="on"] .extensions-view :is(.settings-row:not(.active), .memory-card, .panel-tabs button.active, .btn-ghost) {
@@ -2696,10 +2696,7 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
   background-color: color-mix(in oklab, var(--surface-hover) 55%, transparent);
 }
 
-/* 不画分隔线：这三个页面（Skill 市场 / MCP 接入 / 记忆）共用本容器，整页是半透明磨砂面
- * （见上方 :root[data-wallpaper="on"] .extensions-view），一条 --border-subtle 的实线压上去
- * 就成了一道横向白缝（用户反馈）。标题层级靠 48px 高度与回退按钮承担，与 .sidebar-footer
- * 删掉 border-top 是同一条理由。 */
+/* 标题层级靠 48px 高度与返回按钮区分，避免分隔线在壁纸上形成白缝。 */
 .extensions-header { height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: var(--space-sm); padding: 0 var(--space-md); }
 .extensions-header .icon-button { width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .extensions-header .icon-button:hover { background: var(--surface-hover); color: var(--text-strong); }
