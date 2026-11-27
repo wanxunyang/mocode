@@ -1111,6 +1111,10 @@ function memoryEmbedding(): MemoryEmbeddingService {
   return embeddingService ??= new MemoryEmbeddingService(path.join(app.getPath('userData'), 'models', 'graph-search'), {
     fetchFile: (url, options) => net.fetch(url, options),
     progress: (progress) => pushRenderer('work:embedding-progress', progress),
+    // 向量子进程异常退出以前完全静默：用户看到的是「点了没反应」或「应用自己关了」，
+    // 而 crash.log 里一行都没有。原生层崩溃不会触发 process.on('uncaughtException')，
+    // 所以只能在这里把子进程退出码记进同一个文件。
+    report: (detail) => recordCrash('embedding-worker', detail),
   });
 }
 
