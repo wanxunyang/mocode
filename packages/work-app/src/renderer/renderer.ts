@@ -3639,6 +3639,12 @@ const RAIL_PAD_Y = 12;
 const RAIL_DOT_STEPS = [6, 5, 4, 3, 2];
 /** 每档点尺寸配的间隙 —— 点越小间隙越小,尽量把长会话也一一对应地排下。 */
 const railGapFor = (dot: number): number => (dot >= 6 ? 6 : dot >= 4 ? 4 : 2);
+/** 指针附近的圆点按距离连续放大。 */
+const RAIL_MAGNIFY_RADIUS = 44;
+const RAIL_MAGNIFY_BOOST = 1.15;
+let railDotCenters: number[] = [];
+let railAppliedScales: number[] = [];
+let railPointerY = 0;
 
 /**
  * 上一次建点时**第一条用户消息**的节点引用 + 当时的条数。
@@ -3665,6 +3671,8 @@ function syncConvRail(): void {
     railAnchorUser = null;
     railAnchorCount = 0;
     railTargets = [];
+    railDotCenters = [];
+    railAppliedScales = [];
     return;
   }
   convRail.classList.remove('hidden');
@@ -3699,6 +3707,7 @@ function syncConvRail(): void {
     .join('');
   convRail.style.setProperty('--rail-dot', `${dot}px`);
   convRail.style.setProperty('--rail-gap', `${gap}px`);
+  measureRailDotCenters();
   railAnchorUser = users[0]!;
   railAnchorCount = users.length;
   syncConvRailActive();
@@ -3714,6 +3723,48 @@ function syncConvRail(): void {
  * 于是每一条的距离都相等、高亮永远停在第一个点(实测踩过)。
  * 现查的代价只是一次 querySelectorAll,远比"高亮静默失真"划算。
  */
+function measureRailDotCenters(): void {
+  railDotCenters = Array.from(convRail.querySelectorAll<HTMLElement>('.conv-rail-dot'), (dot) =>
+    dot.offsetTop + dot.offsetHeight / 2,
+  );
+  railAppliedScales = [];
+}
+
+function resetRailMagnification(): void {
+  const dots = convRail.querySelectorAll<HTMLElement>('.conv-rail-dot');
+  dots.forEach((dot) => { dot.style.removeProperty('--rail-scale'); });
+  railAppliedScales = [];
+}
+
+function updateRailMagnification(pointerY: number): void {
+  const dots = convRail.querySelectorAll<HTMLElement>('.conv-rail-dot');
+  dots.forEach((dot, index) => {
+    const distance = Math.abs((railDotCenters[index] ?? 0) - pointerY);
+    const influence = Math.max(0, 1 - distance / RAIL_MAGNIFY_RADIUS);
+    const scale = 1 + influence * RAIL_MAGNIFY_BOOST;
+    if (railAppliedScales[index] !== scale) {
+      dot.style.setProperty('--rail-scale', scale.toFixed(3));
+      railAppliedScales[index] = scale;
+    }
+  });
+}
+
+function scrubConversationAtRailY(pointerY: number): void {
+  const maxScroll = Math.max(0, conversation.scrollHeight - conversation.clientHeight);
+  if (!railDotCenters.length || maxScroll <= 0) return;
+  // 比例必须落在「首点中心 → 末点中心」这段上,不能铺满整条轨道:
+  // 点数少时点是 justify-content:center 居中的,铺满全程会让「悬停第一个点」滚到会话中段。
+  const first = railDotCenters[0]!;
+  const last = railDotCenters[railDotCenters.length - 1]!;
+  const ratio = Math.max(0, Math.min(1, (pointerY - first) / Math.max(1, last - first)));
+  conversation.scrollTop = ratio * maxScroll;
+  updateRailMagnification(pointerY);
+  syncConvRailActive();
+}
+
+/** 指针每动一下都读 scrollHeight / clientHeight 会与写 scrollTop 交替触发布局 —— 并到一帧一次。 */
+const requestRailScrub = frameThrottle(() => { scrubConversationAtRailY(railPointerY); });
+
 function syncConvRailActive(): void {
   const dots = convRail.querySelectorAll<HTMLElement>('.conv-rail-dot');
   if (!dots.length) return;
@@ -3741,7 +3792,7 @@ function syncConvRailActive(): void {
   dots.forEach((dot, index) => dot.classList.toggle('is-current', index === Math.min(current, dots.length - 1)));
 }
 
-/** 点击小点:把那条用户消息滚到视口靠上位置 —— 留出它后面这一轮回答的阅读空间。 */
+/** 点击小点仍保留键盘/无障碍跳转；鼠标用户直接在整条轨道范围内连续滚动。 */
 convRail.addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('.conv-rail-dot');
   if (!button) return;
@@ -3811,6 +3862,34 @@ function showRailBubble(dot: HTMLElement): void {
   railBubbleEl.style.left = `${Math.round(left)}px`;
   railBubbleEl.style.top = `${Math.round(top)}px`;
 }
+
+convRail.addEventListener('pointerenter', (event) => {
+  const rect = convRail.getBoundingClientRect();
+  railPointerY = event.clientY - rect.top;
+  requestRailScrub();
+});
+convRail.addEventListener('pointermove', (event) => {
+  // 只要指针**落在轨道里**就跟滚动,不要求先按下 —— 像拖动滚动条一样连续定位。
+  // 必须自己比边界:pointerdown 里会 setPointerCapture,之后的 move 会继续投递到
+  // 轨道外面,不拦就把"鼠标已离开轨道"也算成拖动。
+  const rect = convRail.getBoundingClientRect();
+  if (event.clientY < rect.top || event.clientY > rect.bottom) return;
+  railPointerY = event.clientY - rect.top;
+  requestRailScrub();
+});
+// 按下时接管指针:拖到轨道外面(甚至窗口边缘)也继续跟随,松手才交还。
+convRail.addEventListener('pointerdown', (event) => {
+  convRail.setPointerCapture(event.pointerId);
+});
+convRail.addEventListener('pointerup', (event) => {
+  if (convRail.hasPointerCapture(event.pointerId)) convRail.releasePointerCapture(event.pointerId);
+});
+// 离开轨道(或 pointercancel)就把放大还原,否则点会停在被放大的状态。
+convRail.addEventListener('pointerleave', () => {
+  resetRailMagnification();
+  hideRailBubble();
+});
+convRail.addEventListener('pointercancel', () => { resetRailMagnification(); });
 
 convRail.addEventListener('mouseover', (event) => {
   const dot = (event.target as HTMLElement).closest<HTMLElement>('.conv-rail-dot');
