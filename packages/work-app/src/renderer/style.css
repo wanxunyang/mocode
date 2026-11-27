@@ -1342,18 +1342,16 @@ textarea::placeholder { color: var(--text-subtle); }
   position: absolute;
   left: 50%;
   top: 50%;
-  /* 视觉点尺寸 = min(6px, 占位档位) —— 档位降到 4/3/2px 时,圆点跟着缩小,
-     否则 6px 的点在 2px 的占位盒里会互相盖住对方。 */
-  --rail-visual: min(6px, var(--rail-dot));
-  width: var(--rail-visual);
-  height: var(--rail-visual);
-  margin: calc(-1 * var(--rail-visual) / 2) 0 0 calc(-1 * var(--rail-visual) / 2);
+  /* 横向短线:固定高度避免相邻项目重叠,长度由鼠标距离渐进变化。 */
+  width: 9px;
+  height: 2px;
+  margin: -1px 0 0 -4.5px;
   border-radius: var(--radius-full);
   background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%));
-  transform: scale(var(--rail-scale, 1));
+  transform: scaleX(var(--rail-scale, 1));
   transition: background var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
 }
-.conv-rail-dot:hover::before { background: var(--text-muted); }
+.conv-rail-dot:hover::before { background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%)); }
 /* 当前读到的那一轮:实心底色(浅色主题 = 近黑,深色主题 = 近白)。 */
 .conv-rail-dot.is-current::before { background: var(--text-strong); }
 /* 悬停气泡:小点只有 2–6px,原生 title 要等约 1s 且不换行 —— 换成进入即弹。
@@ -2401,8 +2399,8 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 /* 全屏预览：整窗遮罩 + 居中画布。图是从会话里的节点克隆来的，关掉不会把原图带走。 */
 .md-mermaid-fullscreen { position: fixed; z-index: var(--z-modal); inset: 0; display: flex; flex-direction: column; background: var(--color-scrim); backdrop-filter: blur(6px); }
 .md-mermaid-fullscreen.hidden { display: none; }
-.md-mermaid-fullscreen-toolbar { display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs); }
-.md-mermaid-fullscreen-toolbar button { min-width: 32px; height: 30px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-md); line-height: 1; display: grid; place-items: center; box-shadow: var(--shadow-soft); }
+.md-mermaid-fullscreen-toolbar { position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs); pointer-events: auto; }
+.md-mermaid-fullscreen-toolbar button { min-width: 32px; height: 30px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-md); line-height: 1; display: grid; place-items: center; box-shadow: var(--shadow-soft); cursor: pointer; pointer-events: auto; }
 .md-mermaid-fullscreen-toolbar button:hover { background: var(--surface-hover); color: var(--text-strong); }
 .md-mermaid-fullscreen-toolbar [data-mermaid-fullscreen-scale] { min-width: 56px; text-align: center; color: var(--text-default); font-family: var(--font-outlier); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 /* cursor / touch-action：整块画布可按住拖动平移（指针事件在 mermaid.ts 里接线）。 */

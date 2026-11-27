@@ -3654,9 +3654,9 @@ const RAIL_PAD_Y = 12;
 const RAIL_DOT_STEPS = [6, 5, 4, 3, 2];
 /** 每档点尺寸配的间隙 —— 点越小间隙越小,尽量把长会话也一一对应地排下。 */
 const railGapFor = (dot: number): number => (dot >= 6 ? 6 : dot >= 4 ? 4 : 2);
-/** 鼠标所在位置的圆点最大,邻近圆点按距离渐进缩小。 */
+/** 鼠标所在位置的线段最长,邻近线段按距离渐进缩短。 */
 const RAIL_MAGNIFY_RADIUS = 42;
-const RAIL_MAGNIFY_BOOST = 1.4;
+const RAIL_MAGNIFY_BOOST = 2.4;
 let railDotCenters: number[] = [];
 let railAppliedScales: number[] = [];
 let railPointerY = 0;
