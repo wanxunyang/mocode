@@ -1071,7 +1071,7 @@ function sealTurn(): HTMLElement | null {
     renderMessageBody(block, text);
   }
   // 与 finalizeTurn 同一条判据:有点内容才留(工具行 / 错误行也算),否则收掉这个空气泡。
-  const hasContent = !!message.querySelector('.message-body') || !!message.querySelector('.tool-entry') || !!message.querySelector('.message-error');
+  const hasContent = !!message.querySelector('.message-body, .tool-entry, .message-error, .thread-notice');
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
   if (!hasContent) { message.remove(); return null; }
   message.dataset.sealed = '1';
@@ -1092,7 +1092,10 @@ function addNotice(notice: StreamNotice): void {
   block.dataset.notice = JSON.stringify(notice);
   block.textContent = text;
   setEmptyStateVisible(false);
-  conversation.appendChild(block);
+  // 自动压缩属于当前回复：续段先显示署名，再显示提示和后续输出。
+  // 手动压缩可以发生在两轮之间，仍作为独立会话事件展示。
+  const target = notice.manual ? conversation : startAssistantTurn().querySelector<HTMLElement>('.message-content')!;
+  target.appendChild(block);
   if (isAtBottom()) smartScrollToBottom(true);
 }
 
@@ -2990,7 +2993,7 @@ function finalizeTurn(message: HTMLElement | null): void {
   // 空轮次:既没有文字、也没有工具行、也没有错误行（启动失败 / 被中止 / 一个 token 都没吐）。
   // 助手消息是 run 一开始就建好的,不收掉就会留下一个只有头像和 "MoCode" 的空气泡；
   // 但**带错误行时必须留着** —— 那行是唯一能在会话里看到失败的东西。
-  if (!parts.length && !message.querySelector('.tool-entry') && !message.querySelector('.message-error')) {
+  if (!parts.length && !message.querySelector('.tool-entry, .message-error, .thread-notice')) {
     message.remove();
     if (activeAssistant === message) { activeAssistant = null; activeTextBlock = null; activeToolGroup = null; }
     if (pinned) smartScrollToBottom(true);
@@ -5204,7 +5207,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
           if (!currentTurn()) startAssistantTurn();
           showTurnError(item.message);
         } else if (item.kind === 'notice') {
-          // 系统提示行挂在会话流上、不挂助手消息：恢复现场时顺序与实时一致。
+          // 与实时事件共用同一展示顺序。
           addNotice(item.notice);
         } else if (item.kind === 'changes') {
           renderChangeSnapshot(taskId, item);
