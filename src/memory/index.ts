@@ -8,6 +8,7 @@ export {
   loadAll,
   gcMemories,
   supersedeEntry,
+  updateEntry,
   flushRecallStats,
   pendingRecallCount,
   computeDedupKey,

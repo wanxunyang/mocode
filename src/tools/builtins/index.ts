@@ -123,7 +123,14 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   // note_append 与 plan_update 同款:只写内部 notes.md 笔记段,不作 project mutation 追踪/diff/回滚;串行 + 固定资源键排队。
   note_append: { effect: 'write', concurrency: 'serial', resources: () => ['session-notepad'] },
   memory_save: { effect: 'write', concurrency: 'serial', resources: memoryResource },
-  memory_search: { effect: 'write', concurrency: 'serial', resources: memoryResource },
+  // memory_search 自 R0.2 起已不再逐次写盘:命中只累加内存脏集(pendingRecall),
+  // 由轮末/退出/flush 阈值统一落盘。所以它不再是写工具:
+  //  - effect=read 让资源锁取 read 模式,与 memory_save/update/forget 的 write 锁互斥,
+  //    同时两个 search 可并发(它们只读同一份文件、各拿各的对象副本);
+  //  - concurrency=parallel 允许同批多路检索真正并行,不再被同批其它 search 排住。
+  // 脏集本身是同步读改写(`pendingRecall.set(id, count+1)`),JS 单线程内不会交错,
+  // 且 flush 后 `applyPendingRecall` 会把它加回条目,不存在丢计数窗口。
+  memory_search: { effect: 'read', concurrency: 'parallel', resources: memoryResource },
   memory_list: { effect: 'read', concurrency: 'serial', resources: memoryResource },
   memory_update: { effect: 'write', concurrency: 'serial', resources: memoryResource },
   memory_forget: { effect: 'write', concurrency: 'serial', resources: memoryResource },

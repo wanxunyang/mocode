@@ -54,6 +54,8 @@ import {
   listReviewQueue,
   inspectReviewItem,
   applyReviewPick,
+  // G9 字段级改错
+  updateEntry,
   type AuditRecord,
   type MemoryEntry,
 } from '../../memory/index.js';
@@ -547,6 +549,93 @@ export const memoryCommands: CommandHandler[] = [
       return next();
     }
     layout.contentWrite(renderEntryDetail(hit) + '\n');
+    return next();
+  },
+  // ── G9 字段级改错 ──────────────────────────────────────────────────────
+  //
+  // 为什么需要它:`memory_update` 是给模型用的整体改写,而「这条的 trigger 写错了」
+  // 是用户视角的**单字段**动作。让用户为了改一行 trigger 去重写 summary+body,
+  // 等于逼他把正文打一遍——代价高到没人会用,于是写错的 trigger 会永久留着,
+  // 而 trigger 直接进前摄倒排索引,错了就是持续的错误命中。
+  //
+  // 刻意只开放四个字段:summary/body(内容)、trigger/action(条件与动作)。
+  // name 会牵动 id(由归一化 name 派生),改它等于换一条记忆;type/scope 会改变
+  // 生命周期与可见范围,两者都该走「存新条 + supersede」而不是原地改。
+  (ctx) => {
+    if (ctx.line !== '/memory edit' && !ctx.line.startsWith('/memory edit ')) return unhandled();
+    const rest = ctx.line.slice('/memory edit'.length).trim();
+    // value 允许含空格,所以只切前两段,其余整体作为值。
+    const m = /^(\S+)\s+(\S+)(?:\s+([\s\S]*))?$/.exec(rest);
+    if (!m) {
+      layout.contentWrite(
+        `${ui.dim}用法:/memory edit <id> <summary|body|trigger|action> <新值>${ui.reset}` +
+          `${ui.dim}(清空条件/动作用 --clear)${ui.reset}\n`,
+      );
+      return next();
+    }
+    const [, rawId, rawField, rawValue] = m;
+    const field = rawField!.toLowerCase();
+    const value = (rawValue ?? '').trim();
+    const FIELDS = ['summary', 'body', 'trigger', 'action'] as const;
+    if (!(FIELDS as readonly string[]).includes(field)) {
+      layout.contentWrite(
+        `${ui.dim}(不支持的字段 ${field};只能改 ${FIELDS.join(' / ')}。` +
+          `name 会牵动 id、type/scope 会改生命周期,请用 memory_save + supersede)${ui.reset}\n`,
+      );
+      return next();
+    }
+    const clearing = value === '--clear';
+    if (!clearing && !value) {
+      layout.contentWrite(`${ui.dim}(缺少新值;清空 trigger/action 用 --clear)${ui.reset}\n`);
+      return next();
+    }
+    // summary 与 body 是必填内容,清空会让条目失去索引行与正文,直接拒绝。
+    if (clearing && (field === 'summary' || field === 'body')) {
+      layout.contentWrite(`${ui.dim}(${field} 不能清空:它是条目内容本身;要删整条用 /memory forget)${ui.reset}\n`);
+      return next();
+    }
+    // 支持 id 前缀,与 /memory show 同一口径(概览里的 id 很长)。
+    const all = loadAll();
+    const hit = all.find((e) => e.id === rawId) ?? all.find((e) => e.id.startsWith(rawId!));
+    if (!hit) {
+      layout.contentWrite(`${ui.dim}(找不到记忆 [${rawId}])${ui.reset}\n`);
+      return next();
+    }
+    const before =
+      field === 'summary'
+        ? hit.summary
+        : field === 'body'
+          ? hit.body
+          : field === 'trigger'
+            ? (hit.trigger ?? '')
+            : (hit.action ?? '');
+    const r = updateEntry(hit.id, {
+      [field]: clearing ? '' : value,
+      reason: `user edited ${field} via /memory edit`,
+    });
+    if (!r.ok) {
+      if ('blocked' in r) {
+        layout.contentWrite(`${ui.dim}(${memoryWriteBlockedMessage(r.blocked)})${ui.reset}\n`);
+      } else {
+        layout.contentWrite(`${ui.dim}(条目 ${hit.id} 已不存在,可能刚被删除)${ui.reset}\n`);
+      }
+      return next();
+    }
+    appendAudit({
+      at: new Date().toISOString(),
+      action: 'write',
+      detail: `user edited ${field} via /memory edit`,
+      ids: [hit.id],
+      scope: hit.scope,
+    });
+    // summary 进启动索引段,trigger 进前摄倒排索引:两者都必须让当前会话立刻生效,
+    // 否则用户改完看不到效果,会以为没写进去。
+    refreshSystemPrompt(ctx);
+    const shownBefore = before.length > 120 ? `${before.slice(0, 120)}…` : before || '(空)';
+    const shownAfter = clearing ? '(已清空)' : value.length > 120 ? `${value.slice(0, 120)}…` : value;
+    layout.contentWrite(`${ui.accent}${hit.id}${ui.reset}${ui.dim} ${field}${ui.reset}\n`);
+    layout.contentWrite(`  ${ui.dim}- ${shownBefore}${ui.reset}\n`);
+    layout.contentWrite(`  ${ui.dim}+ ${shownAfter}${ui.reset}\n`);
     return next();
   },
   // ── R16.4 来源链 ────────────────────────────────────────────────────────
