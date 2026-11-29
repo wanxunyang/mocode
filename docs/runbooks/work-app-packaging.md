@@ -71,16 +71,18 @@ Windows 自带 Edge，命中率接近 100%，用户无感。**验证方法**：�
 
 ## 6. 图标
 
-`assets/icon.png` 是主图。换图标时用一张至少 1024 × 1024 的方形 PNG，在安装了 Python 和 Pillow 的环境里运行：
+`assets/icon-source.png` 是母图（1024 × 1024，透明底、无底板，由早期带深蓝圆角底板的 `icon.png` 抠出）。脚本优先读它，读不到才退回 `icon.png`；换图标时也可直接传一张至少 1024 × 1024 的方形 PNG。在安装了 Python 和 Pillow 的环境里运行：
 
 ```powershell
+node packages/work-app/scripts/gen-app-icon.mjs            # 用 icon-source.png
 node packages/work-app/scripts/gen-app-icon.mjs "新图标.png"
 ```
 
+- `icon.png` — 1024 母图的副本，开发态窗口图标（`src/main.ts`）和 macOS 打包读它
 - `icon.ico` — Windows，**必须多尺寸**（单 256×256 会让任务栏/文件列表小图标糊）
 - `icon.icns` — macOS
 - `icons/*.png` — Linux 多尺寸目录
-- `icon-mark.png` — 首页标语旁的透明小狐狸，单独维护
+- `icon-mark.png` — 首页标语旁的透明小狐狸，单独维护（与母图同一只狐狸、不同画风，**不要**拿它当打包母图）
 - `agent-avatar.png` — Agent 回复区使用的透明头像，单独维护
 
 ## 7. 联网下载项与镜像
