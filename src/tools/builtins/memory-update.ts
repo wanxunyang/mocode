@@ -11,13 +11,20 @@ function parseAnchorInputs(raw: unknown): AnchorInput[] {
   const out: AnchorInput[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const a = item as { kind?: unknown; path?: unknown; symbol?: unknown };
+    const a = item as { kind?: unknown; path?: unknown; symbol?: unknown; section?: unknown };
     const p = typeof a.path === 'string' ? a.path.trim() : '';
     if (!p) continue;
     // R7.1:非法 kind 按 file 处理(与 memory_save 同口径),不因此丢整条锚点。
     const k = a.kind === 'dir' || a.kind === 'url' ? a.kind : undefined;
     const s = typeof a.symbol === 'string' ? a.symbol.trim() : '';
-    out.push({ ...(k ? { kind: k } : {}), path: p, ...(s ? { symbol: s } : {}) });
+    // R7.5:文档小节;symbol 优先(与 anchor.ts / memory_save 同口径)。
+    const sec = !s && typeof a.section === 'string' ? a.section.trim() : '';
+    out.push({
+      ...(k ? { kind: k } : {}),
+      path: p,
+      ...(s ? { symbol: s } : {}),
+      ...(sec ? { section: sec } : {}),
+    });
   }
   return out;
 }
@@ -50,7 +57,7 @@ export const memoryUpdateTool: Tool = {
       anchors: {
         type: 'array',
         description:
-          'Anchors — REPLACES the whole set (pass [] to clear). Pass paths/symbols only; hashes are recomputed at write time. Choose kind by WHAT the memory is about: file (default) when it is about code in one file (prefer symbol); dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" (notices added/removed/renamed entries, ignores edits inside files); url when the fact came from a specific web page (provenance only, never fetched so never verified or reported stale). Use this so a later change surfaces the memory as stale instead of silently serving an outdated fact.',
+          'Anchors — REPLACES the whole set (pass [] to clear). Pass paths/symbols/sections only; hashes are recomputed at write time. Choose kind by WHAT the memory is about: file (default) when its about code in one file — prefer symbol for a function, or section when the memory is about ONE section of a living document (a design doc, spec, or README chapter, e.g. "2. 现状对账") since a whole-file anchor goes stale on every unrelated edit; dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" (notices added/removed/renamed entries, ignores edits inside files); url when the fact came from a specific web page (provenance only, never fetched so never verified or reported stale). Use this so a later change surfaces the memory as stale instead of silently serving an outdated fact.',
         items: {
           type: 'object',
           properties: {
@@ -66,6 +73,11 @@ export const memoryUpdateTool: Tool = {
             symbol: {
               type: 'string',
               description: 'Optional function/class/const name; prefers a fragment over the whole file',
+            },
+            section: {
+              type: 'string',
+              description:
+                'Optional Markdown heading text when the memory is about ONE section of a document, e.g. "2. 现状对账"; nest with " > " for a subsection. Ignored when symbol is also given. Rejected (never widened to the whole file) if the heading cannot be found.',
             },
           },
           required: ['path'],

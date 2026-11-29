@@ -16,14 +16,21 @@ function parseAnchorInputs(raw: unknown): AnchorInput[] {
   const out: AnchorInput[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
-    const a = item as { kind?: unknown; path?: unknown; symbol?: unknown };
+    const a = item as { kind?: unknown; path?: unknown; symbol?: unknown; section?: unknown };
     const p = typeof a.path === 'string' ? a.path.trim() : '';
     if (!p) continue;
     // R7.1:非法 kind 一律按 file 处理。静默纠正比报错好——报错会让模型整条记忆都放弃写,
     // 而它本来只是想锚一个文件,顺带把 kind 拼错了。
     const k = a.kind === 'dir' || a.kind === 'url' ? a.kind : undefined;
     const s = typeof a.symbol === 'string' ? a.symbol.trim() : '';
-    out.push({ ...(k ? { kind: k } : {}), path: p, ...(s ? { symbol: s } : {}) });
+    // R7.5:文档小节。symbol 优先(与 anchor.ts 的 sliceTarget 同口径),两者都给时只用 symbol。
+    const sec = !s && typeof a.section === 'string' ? a.section.trim() : '';
+    out.push({
+      ...(k ? { kind: k } : {}),
+      path: p,
+      ...(s ? { symbol: s } : {}),
+      ...(sec ? { section: sec } : {}),
+    });
   }
   return out;
 }
@@ -35,15 +42,16 @@ function parseAnchorInputs(raw: unknown): AnchorInput[] {
  */
 function anchorNoteOf(anchors: readonly AnchorInput[]): string {
   if (anchors.length === 0) return '';
+  // R7.5:`§小节` 与 `#symbol` 分开渲染,与 anchor.ts 的 anchorLabel 同口径。
+  const labelOf = (a: { path: string; symbol?: string; section?: string }): string =>
+    a.symbol ? `${a.path}#${a.symbol}` : a.section ? `${a.path}§${a.section}` : a.path;
   const built = buildAnchors(anchors);
-  const ok = built.map((a) => (a.symbol ? `${a.path}#${a.symbol}` : a.path));
-  const failed = anchors
-    .filter((a) => !ok.includes(a.symbol ? `${a.path}#${a.symbol}` : a.path))
-    .map((a) => (a.symbol ? `${a.path}#${a.symbol}` : a.path));
+  const ok = built.map(labelOf);
+  const failed = anchors.filter((a) => !ok.includes(labelOf(a))).map(labelOf);
   if (failed.length === 0) return `;锚定代码 ${ok.length} 处`;
   return ok.length > 0
-    ? `;锚定代码 ${ok.length} 处(未锚定: ${failed.join(', ')} — 文件或符号不存在)`
-    : `;锚点全部未生效(${failed.join(', ')} — 文件或符号不存在)`;
+    ? `;锚定代码 ${ok.length} 处(未锚定: ${failed.join(', ')} — 文件、符号或小节不存在)`
+    : `;锚点全部未生效(${failed.join(', ')} — 文件、符号或小节不存在)`;
 }
 
 // ---------- memory_save ----------
@@ -106,7 +114,7 @@ export const memorySaveTool: Tool = {
       anchors: {
         type: 'array',
         description:
-          'Anchors: the thing this memory talks about, so a later change marks the memory stale instead of silently serving an outdated fact. Pass paths/symbols only — hashes are computed for you at write time. Anchors that cannot be resolved are dropped. Choose kind by WHAT the memory is about: kind=file (default) when it is about code in one file (prefer symbol); kind=dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" or "no test lives under src/" — it notices added/removed/renamed entries but ignores edits inside files; kind=url when the fact came from a specific web page ("the vendor documents X at <url>") — it is recorded as provenance only, never fetched, so it can never be verified or reported stale.',
+          'Anchors: the thing this memory talks about, so a later change marks the memory stale instead of silently serving an outdated fact. Pass paths/symbols/sections only — hashes are computed for you at write time. Anchors that cannot be resolved are dropped. Choose kind by WHAT the memory is about: kind=file (default) when it is about code in one file (prefer symbol); kind=dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" or "no test lives under src/" — it notices added/removed/renamed entries but ignores edits inside files; kind=url when the fact came from a specific web page ("the vendor documents X at <url>") — it is recorded as provenance only, never fetched, so it can never be verified or reported stale. For a living document use section instead of anchoring the whole file.',
         items: {
           type: 'object',
           properties: {
@@ -124,6 +132,11 @@ export const memorySaveTool: Tool = {
               type: 'string',
               description:
                 'Optional function/class/const name. Prefer this over a whole-file anchor — it avoids false staleness when unrelated code in the same file changes.',
+            },
+            section: {
+              type: 'string',
+              description:
+                'Optional Markdown heading text when the memory is about ONE SECTION of a document (a design doc, spec, or README chapter) rather than the file as a whole — e.g. "2. 现状对账". Nest with " > " for a subsection, e.g. "3. 路线图 > R2". Prefer this over a whole-file anchor for living documents: a whole-file anchor goes stale on every unrelated edit, and a marker that is always lit gets ignored. Ignored when symbol is also given. If the heading cannot be found the anchor is rejected, never widened to the whole file.',
             },
           },
           required: ['path'],

@@ -127,6 +127,8 @@ export interface RelocateProposal {
   to: string;
   /** 锚点原本带的符号片段；新文件里不存在时会在写入阶段被拒。 */
   symbol?: string;
+  /** R7.5 锚点原本带的文档小节；新文件里标题改名时会在写入阶段被拒。 */
+  section?: string;
   /** 旧父目录名仍在新路径中出现 = 强证据。 */
   parentMatched: boolean;
 }
@@ -195,6 +197,7 @@ export function collectRelocationProposals(root?: string, entries: readonly Memo
           from,
           to: pool[0],
           ...(anchor.symbol ? { symbol: anchor.symbol } : {}),
+          ...(anchor.section ? { section: anchor.section } : {}),
           parentMatched: pool === parentMatched && parentMatched.length === 1,
         });
         continue;
@@ -251,7 +254,17 @@ export function applyRelocations(
       out.failed.push({ id: p.id, from: p.from, reason: `${p.to} 已不存在` });
       continue;
     }
-    const rebuilt = buildAnchor({ kind: 'file', path: p.to, ...(p.symbol ? { symbol: p.symbol } : {}) }, base);
+    // R7.5:section 必须一起带过去。丢了它等于把「这一小节」静默升级成「整篇」——
+    // 正是 buildAnchor 明确拒绝的退化,只是换了个地方发生。
+    const rebuilt = buildAnchor(
+      {
+        kind: 'file',
+        path: p.to,
+        ...(p.symbol ? { symbol: p.symbol } : {}),
+        ...(p.section ? { section: p.section } : {}),
+      },
+      base,
+    );
     if (!rebuilt.ok) {
       // 符号在新文件里找不到是常见情形（搬家常伴随rename），必须说出来而不是静默丢锚点。
       out.failed.push({ id: p.id, from: p.from, reason: `重锚 ${p.to} 失败：${rebuilt.reason}` });
@@ -268,7 +281,8 @@ export function applyRelocations(
   return out;
 }
 
-/** 供命令层渲染的一行摘要。 */
+/** 供命令层渲染的一行摘要。`§小节` 与 `#symbol` 分开,与 anchorLabel 同口径。 */
 export function describeRelocation(p: RelocateProposal): string {
-  return `${p.from} → ${p.symbol ? `${p.to}#${p.symbol}` : p.to}`;
+  const suffix = p.symbol ? `#${p.symbol}` : p.section ? `§${p.section}` : '';
+  return `${p.from} → ${p.to}${suffix}`;
 }

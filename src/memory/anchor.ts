@@ -29,6 +29,17 @@ const MAX_ANCHOR_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_SYMBOL_FRAGMENT_LINES = 400;
 
 /**
+ * 文档小节最长行数。超过则**拒绝写入锚点**,不截断。
+ *
+ * 比 `MAX_SYMBOL_FRAGMENT_LINES` 宽松一些:文档小节普遍比函数长。但同样必须封顶——
+ * 一条锚在「整个文件几乎是这一小节」上的记忆,等价于整篇锚点,本轮想消除的「文档一改
+ * 就整条标脏」又回来了。
+ *
+ * 截断是绝对不行的:截断点之后的任何改动都判 fresh,那是**假 fresh**,比不锚更危险。
+ */
+export const MAX_SECTION_LINES = 600;
+
+/**
  * R7.1 目录锚点最多看多少个子项。
  *
  * 为什么要封顶:`evaluateAnchor` 在 `listEntries` / `searchEntries` / `proactive` 这些
@@ -64,6 +75,18 @@ export interface MemoryAnchor {
   /** 可选符号名:有则只锚定该符号的片段,避免「文件里别的函数改了」造成误报。 */
   symbol?: string;
   /**
+   * 可选文档小节:Markdown 的**标题文本**(嵌套用 ` > ` 分隔,例如 `3. 路线图 > R2`)。
+   *
+   * 解决的是整篇文档锚点的固有缺陷:文档是活的,`design-notes/` 一天改十次,整篇
+   * contentHash 锚点就会一直亮着 `STALE-CODE`——而**常年亮着的标记等于没有标记**,
+   * 模型会学会无视它。锚到小节后,「别的章节改了」不再算脏,只有这一节变了才标。
+   *
+   * 与 `symbol` 互斥(两者都给时以 `symbol` 为准),判定时二选一——不造第二条路径。
+   * 切片找不到该小节时**拒绝写入**,绝不退化成整篇:退化的后果是「用户以为锚了小节、
+   * 其实锚了整篇」,而它看起来完全正常。
+   */
+  section?: string;
+  /**
    * 原始内容哈希,**与 read_file artifact hash 同口径**。
    *
    * `url` 锚点没有它(离线算不出来),故为可选。缺省时 `evaluateAnchor` 走
@@ -86,6 +109,8 @@ export interface AnchorInput {
   kind?: 'file' | 'dir' | 'url';
   path: string;
   symbol?: string;
+  /** R7.5:文档小节(标题文本,嵌套用 ` > ` 分隔)。与 `symbol` 互斥,`symbol` 优先。 */
+  section?: string;
 }
 
 export type AnchorStatus = 'fresh' | 'stale' | 'missing' | 'unknown';
@@ -230,6 +255,96 @@ export function extractSymbolFragment(text: string, symbol: string): string | nu
   return fragment.trim() ? fragment : null;
 }
 
+// ── 文档小节片段(R7.5)─────────────────────────────────────────────────────
+
+interface HeadingLine {
+  index: number;
+  level: number;
+  /** 去掉行尾闭合 `#` 与首尾空白后的标题文本。 */
+  title: string;
+}
+
+/** ATX 标题(`# 标题` / `## 标题 ##`)。setext(`===` 下划线)不支持:它无法表达层级路径。 */
+function parseHeading(line: string): { level: number; title: string } | null {
+  const m = /^(#{1,6})[ \t]+(.*)$/.exec(line);
+  if (!m) return null;
+  // 行尾闭合井号:`## 标题 ##` → `标题`。只剥「空白 + #+ 到行尾」,不碰中间的 `#`。
+  const title = m[2].replace(/[ \t]+#+[ \t]*$/, '').trim();
+  if (!title) return null;
+  return { level: m[1].length, title };
+}
+
+/** 围栏代码块的起止行(``` 或 ~~~)。 */
+function isFence(line: string): boolean {
+  return /^[ \t]*(?:```|~~~)/.test(line);
+}
+
+/** 该小节的范围:`[start, end)`。`end` 是下一个 level ≤ 当前 level 的标题行。 */
+function sectionRange(headings: readonly HeadingLine[], at: number): { start: number; end: number } {
+  const level = headings[at].level;
+  let end = headings.length; // 落到文件末尾也没关系,调用方用行数裁
+  for (let i = at + 1; i < headings.length; i++) {
+    if (headings[i].level <= level) {
+      end = i;
+      break;
+    }
+  }
+  return { start: headings[at].index, end };
+}
+
+/**
+ * 抽取 Markdown 小节:按标题文本(嵌套用 ` > ` 分隔)定位,返回**含标题行**的这一节正文。
+ *
+ * 三个刻意的取舍:
+ *  - **匹配是精确字符串**,不做大小写/全半角归一。锚点是确定性判据,模糊匹配等于猜;
+ *    猜错的方向是「锚到了一段不相干的文字」,然后一直判 fresh。
+ *  - **标题行本身算进片段**:标题改名说明这一小节的**身份**变了,应当判 stale。
+ *    不把标题算进去的话,「## 旧标题」换成「## 新标题」而正文没动会判 fresh——那是假 fresh。
+ *  - **找不到返 null,绝不退化成整篇**。退化看起来正常但静默改变了语义,是本条最危险的失败模式。
+ *
+ * 行数上限由调用方(`buildAnchor`)检查:本函数只负责切,不做策略决定。
+ */
+export function extractSectionFragment(text: string, section: string): string | null {
+  const wanted = section
+    .split('>')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (wanted.length === 0) return null;
+  const lines = text.split(/\r?\n/);
+  const headings: HeadingLine[] = [];
+  // 围栏代码块里的 `# foo` 是 shell 注释 / 代码内容,不是标题:不排除会把某一节
+  // 的终点提前截到代码块中间,切出来的片段既不是这一节、也永远对不上原文。
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (isFence(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const parsed = parseHeading(lines[i]);
+    if (parsed) headings.push({ index: i, ...parsed });
+  }
+  if (headings.length === 0) return null;
+
+  // 逐段收窄范围:第一段在全文里找,后续段只在上一段的范围内找。
+  let scopeStart = 0;
+  let scopeEnd = lines.length;
+  let found = -1;
+  for (const title of wanted) {
+    const at = headings.findIndex((h) => h.index >= scopeStart && h.index < scopeEnd && h.title === title);
+    if (at < 0) return null;
+    const range = sectionRange(headings, at);
+    scopeStart = range.start;
+    // 子节只在父节范围内:父节的下一个同级标题处截止。
+    scopeEnd = Math.min(range.end === headings.length ? lines.length : headings[range.end].index, scopeEnd);
+    found = at;
+  }
+  if (found < 0) return null;
+  const slice = lines.slice(scopeStart, scopeEnd).join('\n');
+  // 只剩空白说明切错了位置;宁可报找不到也不要产一个空片段。
+  return slice.trim() ? slice : null;
+}
+
 // ── 读取与判定(带 mtime 缓存)─────────────────────────────────────────────
 
 interface CachedFile {
@@ -293,6 +408,26 @@ function hashPair(text: string, path?: string): { contentHash: ContentHash; norm
 export type BuildAnchorResult = { ok: true; anchor: MemoryAnchor } | { ok: false; reason: string };
 
 /**
+ * 锚点要哈希的那段文本:`null` = 符号或小节不存在。
+ *
+ * **三处调用必须共用这一个函数**(buildAnchor / evaluateAnchor / evaluateAnchorsAgainst)。
+ * 分别写 if 会让「判定时用的切片」与「写入时用的切片」只差一个分支就开始静默错位——
+ * 那种 bug 的表现是「刚写完就 stale」或「怎么改都不 stale」,两者都极难从输出看出来。
+ *
+ * `symbol` 优先于 `section`:同时给时只走一条路径,不造两种语义。
+ */
+function sliceTarget(text: string, pick: { symbol?: string; section?: string }): string | null {
+  if (pick.symbol) return extractSymbolFragment(text, pick.symbol);
+  if (pick.section) return extractSectionFragment(text, pick.section);
+  return text;
+}
+
+/** 小节片段是否超过行数上限。只在 `section` 锚点上做(符号片段另有自己的上限)。 */
+function sectionTooLarge(fragment: string): boolean {
+  return fragment.split(/\r?\n/).length > MAX_SECTION_LINES;
+}
+
+/**
  * R7.1 目录指纹:只取**直接子项名单**(排序后)。
  *
  * 刻意**不含目录 mtime**——设计文档原写「子项名 + mtime」,实现时去掉:mtime 在
@@ -339,24 +474,37 @@ export function buildAnchor(input: AnchorInput, root?: string): BuildAnchorResul
   }
 
   const symbol = input.symbol?.trim() || undefined;
+  // symbol 优先:两者都给时静默选 symbol,不报错也不造第二套语义。
+  const section = symbol ? undefined : input.section?.trim() || undefined;
   const abs = resolveAnchorPath(rawPath, root);
   const file = readCached(abs);
   if (file.oversized) return { ok: false, reason: '文件过大,不做锚点' };
   if (file.text === null) return { ok: false, reason: '文件不存在或不可读' };
-  const target = symbol ? extractSymbolFragment(file.text, symbol) : file.text;
-  if (target === null) return { ok: false, reason: `文件里找不到符号 ${symbol}` };
+  const target = sliceTarget(file.text, { symbol, section });
+  if (target === null) {
+    // 找不到小节时**拒绝写入**,绝不退化成整篇:退化看起来正常,但语义已被换掉。
+    return {
+      ok: false,
+      reason: symbol ? `文件里找不到符号 ${symbol}` : `文档里找不到小节 ${section}`,
+    };
+  }
+  // 超长同样拒绝而不是截断:截断点之后的改动会判 fresh,那是假 fresh。
+  if (section && sectionTooLarge(target)) {
+    return { ok: false, reason: `小节过大(${MAX_SECTION_LINES} 行上限),不做锚点` };
+  }
   const anchorPath = toAnchorPath(rawPath, root);
   return {
     ok: true,
     anchor: {
       path: anchorPath,
       ...(symbol ? { symbol } : {}),
+      ...(section ? { section } : {}),
       ...hashPair(target, anchorPath),
     },
   };
 }
 
-/** 批量构建:丢弃失败项、按 kind+path+symbol 去重、封顶 MAX_ANCHORS。 */
+/** 批量构建:丢弃失败项、按 kind+path+symbol+section 去重、封顶 MAX_ANCHORS。 */
 export function buildAnchors(inputs: readonly AnchorInput[] | undefined, root?: string): MemoryAnchor[] {
   if (!inputs || inputs.length === 0) return [];
   const out: MemoryAnchor[] = [];
@@ -364,7 +512,9 @@ export function buildAnchors(inputs: readonly AnchorInput[] | undefined, root?: 
   for (const input of inputs) {
     const r = buildAnchor(input, root);
     if (!r.ok) continue;
-    const key = `${r.anchor.kind ?? 'file'}\u0000${r.anchor.path}\u0000${r.anchor.symbol ?? ''}`;
+    // section 必须进去重键:否则同文件的「小节 A」与「小节 B」会被当成重复,
+    // 只留下先出现的那个——用户拿到的是一半错位的锚点集。
+    const key = `${r.anchor.kind ?? 'file'}\u0000${r.anchor.path}\u0000${r.anchor.symbol ?? ''}\u0000${r.anchor.section ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(r.anchor);
@@ -396,8 +546,14 @@ export function evaluateAnchor(anchor: MemoryAnchor, root?: string): AnchorEvalu
   const file = readCached(abs);
   if (file.oversized) return { anchor, status: 'unknown', detail: '文件过大,未校验' };
   if (file.text === null) return { anchor, status: 'missing', detail: '文件已不存在' };
-  const target = anchor.symbol ? extractSymbolFragment(file.text, anchor.symbol) : file.text;
-  if (target === null) return { anchor, status: 'missing', detail: `符号 ${anchor.symbol} 已不存在` };
+  const target = sliceTarget(file.text, { symbol: anchor.symbol, section: anchor.section });
+  if (target === null) {
+    return {
+      anchor,
+      status: 'missing',
+      detail: anchor.symbol ? `符号 ${anchor.symbol} 已不存在` : `小节 ${anchor.section} 已不存在`,
+    };
+  }
   if (contentHash(target) === anchor.contentHash) return { anchor, status: 'fresh' };
   // 抗格式化兜底:只改了排版/注释不算过期。
   if (anchor.normHash && contentHash(normalizeForHash(target, anchor.path)) === anchor.normHash)
@@ -405,10 +561,17 @@ export function evaluateAnchor(anchor: MemoryAnchor, root?: string): AnchorEvalu
   return { anchor, status: 'stale', detail: '内容已变更' };
 }
 
-/** 锚点标签(工具输出与 `/memory show` 共用)。URL 直接给原文,不加 `#symbol`。 */
+/**
+ * 锚点标签(工具输出与 `/memory show` 共用)。URL 直接给原文。
+ *
+ * 小节用 `§` 前缀而不是 `#`:符号锚点已经占用了 `path#symbol`,混用会让
+ * 「`README.md#安装`」到底是符号还是小节变成一个需要看字段才能回答的问题。
+ */
 export function anchorLabel(anchor: MemoryAnchor): string {
   if ((anchor.kind ?? 'file') !== 'file') return anchor.path;
-  return anchor.symbol ? `${anchor.path}#${anchor.symbol}` : anchor.path;
+  if (anchor.symbol) return `${anchor.path}#${anchor.symbol}`;
+  if (anchor.section) return `${anchor.path}§${anchor.section}`;
+  return anchor.path;
 }
 
 /** 判定一条记忆的全部锚点。 */
@@ -461,11 +624,11 @@ export function evaluateAnchorsAgainst(
   const changed: string[] = [];
   const missing: string[] = [];
   for (const anchor of scoped) {
-    const target = anchor.symbol ? extractSymbolFragment(text, anchor.symbol) : text;
+    const target = sliceTarget(text, { symbol: anchor.symbol, section: anchor.section });
     const label = anchorLabel(anchor);
     if (target === null) {
-      // 符号不在**这个文件**里(调用方已按 path 过滤):文件在、符号没了(重命名/删除),
-      // 按 missing 处理。
+      // 符号/小节不在**这个文件**里(调用方已按 path 过滤):文件在、位置没了
+      // (重命名/删除/标题改名),按 missing 处理。
       missing.push(label);
       continue;
     }
