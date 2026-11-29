@@ -252,3 +252,14 @@ export {
   type RelocateScan,
   type RelocateApplyResult,
 } from './anchor-relocate.js';
+
+// R2.8:锚点复核执行面原本只服务 Electron 的 host command,终端侧走同一份
+// 判定与令牌逻辑(见 anchor-review.ts 末尾),避免出现第二套哈希口径。
+export {
+  listAnchorIssues,
+  inspectAnchorIssue,
+  refreshReviewedAnchor,
+  listReviewQueue,
+  inspectReviewItem,
+  applyReviewPick,
+} from './anchor-review.js';

@@ -1,7 +1,7 @@
 /**
  * R18 每轮静默召回:把「这轮问的东西」和旧记忆对上,不看模型有没有主动检索。
  *
- * 钉的是七件事(对应 src/memory/turn-recall.ts 头注释与 memory.md §R18):
+ * 钉的是九件事(对应 src/memory/turn-recall.ts 头注释与 memory.md §R18):
  *  1. 相关查询 → 段非空、带 id/summary/body 截断;无关查询 → **空串**(走 R15.5 下限);
  *  2. 开关关闭 / 查询过短 → 空串,且不计数;
  *  3. excludeIds 排除(R17 尾注已播过的条目不再重复);
@@ -9,10 +9,14 @@
  *  5. **纯读**:不改 recallCount、不写库文件。这条是硬约束:静默注入若顺手 bump,
  *     索引 policy 的 `recallCount>=1` 会把这些条目永久钉在顶部,「真被检索过」就失去意义;
  *  6. 计数 turns/hits 分开计(不能因"命中才计"退化成恒等式);
- *  7. stale 锚点打 STALE-CODE —— 与 memory_search 的口径一致。
+ *  7. stale 锚点打 STALE-CODE —— 与 memory_search 的口径一致;
+ *  8. **会话级去重**:同一条在同一会话内超过上限即静默,换会话可重新注入(实测单会话
+ *     重复投递最高 1143 次,去重必须在 limit 截断前完成);
+ *  9. 计数跨进程累计(只写不读会让线上文件永远停在两轮)。
  *
  * isolated() 必须同时改 HOME 与 cwd:store 的 global 路径读 HOME、project 路径读
- * process.cwd(),只改一个会让测试写进仓库真实记忆库。
+ * process.cwd(),只改一个会让测试写进仓库真实记忆库。会话身份是进程级单例,同样要
+ * 在用例前后 set/restore,否则上一个文件的 sessionId 会漏进来。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,6 +31,8 @@ import {
   __resetTurnRecallForTests,
 } from '../../src/memory/turn-recall.js';
 import { __resetPendingRecallForTests, loadAll, saveEntry } from '../../src/memory/store.js';
+import { __resetAdoptionForTests, adoptionStats } from '../../src/memory/adoption.js';
+import { setCurrentSessionId } from '../../src/session/state.js';
 
 function isolated(fn: () => void | Promise<void>): () => Promise<void> {
   return async () => {
@@ -43,13 +49,17 @@ function isolated(fn: () => void | Promise<void>): () => Promise<void> {
     process.env.USERPROFILE = homeDir;
     process.chdir(projDir);
     delete process.env.MOCODE_MEMORY_TURN_RECALL;
+    setCurrentSessionId(undefined, projDir);
     __resetTurnRecallForTests();
     __resetPendingRecallForTests();
+    __resetAdoptionForTests();
     try {
       await fn();
     } finally {
       __resetTurnRecallForTests();
       __resetPendingRecallForTests();
+      __resetAdoptionForTests();
+      setCurrentSessionId(undefined, cwd);
       if (home === undefined) delete process.env.HOME;
       else process.env.HOME = home;
       if (up === undefined) delete process.env.USERPROFILE;
@@ -235,11 +245,79 @@ test(
     seedRelevant();
     buildTurnRecallSection(RELEVANT_QUERY); // 命中
     buildTurnRecallSection('红烧肉怎么炖才不腻'); // 未命中
-    buildTurnRecallSection(RELEVANT_QUERY); // 命中
     const c = turnRecallCounters();
-    assert.equal(c.turns, 3, '检索过 3 轮');
-    assert.equal(c.hits, 2, '其中 2 轮拿到东西');
-    assert.equal(c.entries, 2, '累计送出 2 条');
+    assert.equal(c.turns, 2, '检索过 2 轮');
+    assert.equal(c.hits, 1, '其中 1 轮拿到东西');
+    assert.equal(c.entries, 1, '累计送出 1 条');
+  }),
+);
+
+test(
+  'R18:会话级去重 —— 同一条超过会话上限后静默,并记 already_fired',
+  isolated(() => {
+    seedRelevant();
+    const first = buildTurnRecallSection(RELEVANT_QUERY);
+    assert.match(first, /kimi-k3-uniqueitems/, '前置:首轮应命中');
+    const second = buildTurnRecallSection(RELEVANT_QUERY);
+    assert.match(second, /kimi-k3-uniqueitems/, '上限是 2:第二轮仍可用(会话中段真的又聊到同一个点)');
+
+    const third = buildTurnRecallSection(RELEVANT_QUERY);
+    assert.equal(third, '', '超过会话上限后必须静默,不再灌一遍');
+    assert.equal(
+      adoptionStats().suppressedByReason.already_fired,
+      1,
+      '被挡掉的那次仍要可观测(抑制走内存聚合,不按轮次膨胀)',
+    );
+
+    const c = turnRecallCounters();
+    assert.equal(c.turns, 3, '三轮都算“检索过”');
+    assert.equal(c.hits, 2, '但只有两轮真送出条目');
+  }),
+);
+
+test(
+  'R18:会话级去重 —— 换会话后同一条可重新注入',
+  isolated(() => {
+    seedRelevant();
+    setCurrentSessionId('session-a', process.cwd());
+    assert.notEqual(buildTurnRecallSection(RELEVANT_QUERY), '', '会话 A 首轮应命中');
+    assert.notEqual(buildTurnRecallSection(RELEVANT_QUERY), '', '会话 A 第二轮仍在配额内');
+    assert.equal(buildTurnRecallSection(RELEVANT_QUERY), '', '会话 A 第三轮应被静默');
+
+    setCurrentSessionId('session-b', process.cwd());
+    assert.match(buildTurnRecallSection(RELEVANT_QUERY), /kimi-k3-uniqueitems/, '换会话后不该还把上一条当“已投递”');
+  }),
+);
+
+test(
+  'R18:会话级去重不影响无会话身份的运行(headless 单次执行)',
+  isolated(() => {
+    seedRelevant();
+    assert.notEqual(buildTurnRecallSection(RELEVANT_QUERY), '', '无会话 id 时按同一桶处理');
+    assert.notEqual(buildTurnRecallSection(RELEVANT_QUERY), '', '同桶内仍按上限放行');
+    assert.equal(buildTurnRecallSection(RELEVANT_QUERY), '', '同桶内超限后静默');
+  }),
+);
+
+test(
+  'R18:计数跨进程累计 —— 只写不读会让线上数字永远停在两轮',
+  isolated(() => {
+    seedRelevant();
+    buildTurnRecallSection(RELEVANT_QUERY);
+    flushTurnRecallStats();
+    const before = turnRecallCounters();
+    assert.equal(before.turns, 1);
+    assert.ok(before.updatedAt, 'flush 后应有 updatedAt');
+
+    // 模拟进程重启:清掉内存计数与已投递集合,下一次访问必须从文件读回。
+    __resetTurnRecallForTests();
+    const restored = turnRecallCounters();
+    assert.equal(restored.turns, 1, '重启后应继承既有计数,而不是从 0 覆盖');
+    assert.equal(restored.hits, 1);
+    assert.equal(restored.updatedAt, before.updatedAt);
+
+    buildTurnRecallSection('红烧肉怎么炖才不腻');
+    assert.equal(turnRecallCounters().turns, 2, '继承值之上继续累加');
   }),
 );
 

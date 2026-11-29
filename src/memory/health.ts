@@ -28,13 +28,14 @@ import { readRecallStats } from './recall-stats.js';
 import { proactiveCounters } from './proactive.js';
 import { adoptionStats, type AdoptionStats } from './adoption.js';
 import { loadPendingCandidates } from './pending.js';
+import { loadLowValueFeedback } from './adoption-feedback.js';
 import { consolidationSkipStats } from './consolidate-skips.js';
 import { listInternalizedProfile, listProfileCandidates } from './persona.js';
 import { graphStats, type GraphStructureStats } from './graph.js';
 import { MAX_ACTIVE } from '../tools/constants.js';
 
 /** 快照结构版本。字段增删时自增,让读旧文件的人能立刻发现口径变了。 */
-export const MEMORY_HEALTH_SCHEMA_VERSION = 6;
+export const MEMORY_HEALTH_SCHEMA_VERSION = 7;
 
 export interface MemoryHealth {
   schemaVersion: number;
@@ -107,6 +108,15 @@ export interface MemoryHealth {
   profile: { internalized: number; candidates: number };
   /** R19:送达不等于采纳；pending 表示尚未搭载反思/压缩调用裁决。 */
   adoption: AdoptionStats;
+  /**
+   * R19 回流:采纳裁决如何影响封顶淘汰。
+   *
+   * 为什么必须单独可见:`adoption` 只告诉你「判了多少次不适用」,回答不了「这些结论有没有
+   * 真的改变留存」。真实库里 15 条 active 条目属于「判不适用≥3 且从未采纳」,
+   * 如果没有任何地方显示这个数字,回流就成了又一条「装了但不亮」的通道。
+   * 全零有两种含义(账本里没有这类条目 / 账本读不到),和 compaction 一样要说清。
+   */
+  adoptionFeedback: { lowValue: number; delivered: number; notApplicable: number; adopted: number };
   /**
    * R13 压缩→记忆交接队列。
    *
@@ -210,6 +220,15 @@ export function buildMemoryHealth(): MemoryHealth {
   const recall = readRecallStats();
   const pc = proactiveCounters();
   const adoption = adoptionStats();
+  // stats 里那个 `entries` 与 MemoryHealth 的 `entries` 同名,落到快照时改名 `lowValue`
+  // ——快照顶层已经有一个 entries 块,同名会让人以为是同一件事。
+  const feedbackStats = loadLowValueFeedback().stats;
+  const adoptionFeedback = {
+    lowValue: feedbackStats.entries,
+    delivered: feedbackStats.delivered,
+    notApplicable: feedbackStats.notApplicable,
+    adopted: feedbackStats.adopted,
+  };
   // R13:候选队列只在记忆开启时才存在；读失败/不存在 → 0 条(与 load 的静默容错一致)。
   const pendingCandidates = loadPendingCandidates();
   const oldestPendingAt = pendingCandidates.reduce<string | null>((oldest, c) => {
@@ -286,6 +305,7 @@ export function buildMemoryHealth(): MemoryHealth {
     },
     profile: { internalized, candidates },
     adoption,
+    adoptionFeedback,
     compaction: {
       pending: pendingCandidates.length,
       oldestAt: oldestPendingAt,
@@ -335,7 +355,13 @@ function collectWarnings(h: MemoryHealth): string[] {
     out.push(`已有 ${h.episodes.active} 条情节但零巩固:检查 R11 分组阈值是否过严,或巩固任务是否被开关关掉`);
   }
   if (h.entries.activeCapUsage > 0.8) {
-    out.push(`active 已占封顶 ${Math.round(h.entries.activeCapUsage * 100)}%:即将开始淘汰低召回条目`);
+    // 补一句「其中多少条是历史零采纳条目」:只报封顶占用率时,用户无法判断
+    // 下一轮淘汰会不会真按「送了几十次都没用过」这条判据走。
+    const lowValue = h.adoptionFeedback?.lowValue ?? 0;
+    out.push(
+      `active 已占封顶 ${Math.round(h.entries.activeCapUsage * 100)}%:即将开始淘汰低召回条目` +
+        (lowValue > 0 ? `(其中 ${lowValue} 条属于历史零采纳,会排在淘汰队首)` : ''),
+    );
   }
   if (h.derived.total > 0 && h.derived.staleRate > 0.5) {
     out.push(`派生条目 ${Math.round(h.derived.staleRate * 100)}% 已因源失效待复核:需要一轮反思去重写结论`);
@@ -349,12 +375,14 @@ function collectWarnings(h: MemoryHealth): string[] {
   // (实测真实库 4 条 missing 里 3 条是 tests/agent-core.test.ts → tests/agent/agent-core.test.ts)。
   if (h.anchors.missing >= 3) {
     out.push(
-      `${h.anchors.missing} 条记忆的锚点文件已不存在(多为文件搬家):用 /memory anchor relocate 重定位,不要当成记忆过期删掉`,
+      `${h.anchors.missing} 条记忆的锚点文件已不存在(多为文件搬家):用 /memory anchor review 或 /memory anchor relocate 重定位,不要当成记忆过期删掉`,
     );
   }
   if (h.anchors.anchored >= 6 && h.anchors.staleRate >= 0.4) {
+    // R2.8:动作要能被执行。此前只说「核对代码后 update」,终端里没有任何入口能清掉
+    // STALE-CODE,于是 80% 的锚点长期亮着——标记一旦永远亮着就会被无视。
     out.push(
-      `已锚定条目里 ${Math.round(h.anchors.staleRate * 100)}% 内容已变:这些记忆需核对代码后 update,否则会被当现状读`,
+      `已锚定条目里 ${Math.round(h.anchors.staleRate * 100)}% 内容已变:核对后跑 /memory anchor review 逐个确认,否则会被当现状读`,
     );
   }
   // R14:派生通道零产出时必须说清「不是坏了,是没人往里写」——否则每次看健康报告
@@ -490,6 +518,15 @@ export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): strin
       // stranded 单列并注明「不会再降」:它与 pending 长得像,要求的动作却完全相反。
       (h.adoption.stranded ? ` · 已结束会话滞留 ${h.adoption.stranded}(只能等 90 天归档)` : '') +
       ` · 已抑制 ${h.adoption.suppressed}`,
+  );
+  // R19 回流:0 也照常输出(同 compaction 的理由——「没见过这类条目」本身是要观测的状态)。
+  // 兼容旧快照:缺 adoptionFeedback 时按零值渲染,不让渲染函数因快照旧了而崩。
+  const feedback = h.adoptionFeedback ?? { lowValue: 0, delivered: 0, notApplicable: 0, adopted: 0 };
+  lines.push(
+    `采纳回流:低效 ${feedback.lowValue} 条` +
+      (feedback.lowValue > 0
+        ? `(合计投递 ${feedback.delivered} 次 · 判不适用 ${feedback.notApplicable} 次 · 采纳 ${feedback.adopted} 次;封顶时优先淘汰)`
+        : '(无「判不适用≥3 且从未采纳」的条目)'),
   );
   // 图谱结构：孤立点在图上是刻意保留的信号，所以碎片化只能在写入侧减少、在这里被看见。
   // 旧快照没有这一块（schemaVersion < 6），缺了就不渲染，不给一半数字。

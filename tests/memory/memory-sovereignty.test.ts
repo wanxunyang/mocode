@@ -370,7 +370,7 @@ test(
     assert.equal(tri.ok, false);
     assert.equal(appendPendingCandidates([{ kind: 'fact', text: '暂停中不该进队' }]), 0);
     assert.equal(loadPendingCandidates().length, 0);
-    assert.deepEqual(gcMemories(), { decayed: 0, capped: 0, gced: 0 });
+    assert.deepEqual(gcMemories(), { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 });
     assert.equal(flushRecallStats(), 0);
 
     // 文件一个字节都不能变(不只是"逻辑上没写")。

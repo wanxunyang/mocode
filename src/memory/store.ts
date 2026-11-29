@@ -27,6 +27,7 @@ import { buildMemorySearchIndex } from './search-index.js';
 import { canSearchSemantically, entrySemanticDocuments, hybridMemoryIds } from './semantic-search.js';
 import { buildAnchors, evaluateAnchors, type AnchorInput, type EntryAnchorState, type MemoryAnchor } from './anchor.js';
 import { memoryWriteBlockReason, type MemoryWriteBlocked } from './write-gate.js';
+import { loadLowValueFeedback } from './adoption-feedback.js';
 import { appendAudit } from './audit.js';
 
 // 写入总闸放在独立叶子模块(store/graph/pending 三处共用),这里转出,
@@ -1202,6 +1203,13 @@ export interface GcResult {
   decayed: number;
   capped: number;
   gced: number;
+  /**
+   * 本次封顶淘汰里,有多少条是因为「历史零采纳」被排到队首的(是 capped 的子集)。
+   *
+   * 单列出来是为了让这件事**可验证**:只看 capped 无法区分「按原口径淘汰」与
+   * 「采纳回流真的改变了次序」。为 0 时说明要么没触发封顶,要么低效集合为空。
+   */
+  lowValueCapped: number;
 }
 
 /**
@@ -1209,7 +1217,7 @@ export interface GcResult {
  *  ① archived 超 GC_DAYS → 硬删(**情节用 EPISODE_GC_DAYS**);
  *  ② active + !pinned + (lastRecalledAt|createdAt) 早于 DECAY_DAYS → archived
  *     (**情节用 EPISODE_DECAY_DAYS**);
- *  ③ active 数 > MAX_ACTIVE → 按 recallCount 低 × 最近未召回久 淘汰到 archived
+ *  ③ active 数 > MAX_ACTIVE → 按「历史零采纳 > recallCount 低 > 最近未召回久」淘汰到 archived
  *     (**情节不参与**:它有自己的 ① ②,若再占事实记忆的名额,每个会话一条会在
  *     两个月内把长期知识全部挤出封顶)。
  * pinned 豁免一切自动衰减。写回两文件(均按 scope 过滤)。
@@ -1217,11 +1225,11 @@ export interface GcResult {
 export function gcMemories(): GcResult {
   // 暂停/关闭期间不跑 GC:GC 会归档与硬删条目,那是比「写入」更重的破坏性动作。
   // 返回全零让调用方(启动/轮末/反思)无感跳过。
-  if (memoryWriteBlockReason()) return { decayed: 0, capped: 0, gced: 0 };
+  if (memoryWriteBlockReason()) return { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
   const all = loadAll();
-  if (all.length === 0) return { decayed: 0, capped: 0, gced: 0 };
+  if (all.length === 0) return { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
   const now = Date.now();
-  const result: GcResult = { decayed: 0, capped: 0, gced: 0 };
+  const result: GcResult = { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
 
   /**
    * 该条目适用的衰减/清除周期(R6:情节远比事实短命)。
@@ -1272,14 +1280,30 @@ export function gcMemories(): GcResult {
   }
 
   // ③ cap active —— 情节不计入(它已在 ② 走完自己的短周期)
-  const active = all
-    .filter((e) => e.status === 'active' && e.type !== 'episode')
-    .sort((a, b) => a.recallCount - b.recallCount || refTs(a) - refTs(b));
-  const excess = active.length - MAX_ACTIVE;
+  //
+  // R19 回流:排序多一段「低效优先」,三段全部升序 = 先被淘汰。
+  //   ① 历史上反复被判 not_applicable、且从未被采纳的条目(见 adoption-feedback.ts);
+  //   ② recallCount 少者;
+  //   ③ 最近未召回/未送达更久者。
+  //
+  // 为什么只动次序、不动别的:not_applicable 说的是「那几轮用不上这条」,不是「这条错了」——
+  // 一条 Windows 打包坑在二十个无关会话里都会被判不适用,但下次真打包时正是要它。
+  // 所以它只能在**必须淘汰**时决定先淘汰谁;出现过 adopted 的条目自动出队(下次统计自然翻案),
+  // 不 bump recallCount、不改 lastDeliveredAt、也不碰索引 policy(那是「要不要展示」的另一件事)。
+  const activeAll = all.filter((e) => e.status === 'active' && e.type !== 'episode');
+  const excess = activeAll.length - MAX_ACTIVE;
+  // 没触发封顶时这段排序没有消费者,读 1.7 MB 账本纯亏 —— 只在真淘汰时才问。
+  const lowValue = excess > 0 ? loadLowValueFeedback().ids : null;
+  const active = activeAll.sort((a, b) => {
+    const la = lowValue?.has(a.id) ? 0 : 1;
+    const lb = lowValue?.has(b.id) ? 0 : 1;
+    return la - lb || a.recallCount - b.recallCount || refTs(a) - refTs(b);
+  });
   if (excess > 0) {
     for (let i = 0; i < excess; i++) {
       const e = active[i];
       if (e.pinned) continue; // 双保险:排序后仍跳过 pinned
+      if (lowValue?.has(e.id)) result.lowValueCapped++;
       e.status = 'archived';
       e.updatedAt = nowIso();
       result.capped++;

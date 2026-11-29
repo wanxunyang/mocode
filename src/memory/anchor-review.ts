@@ -101,3 +101,120 @@ export function refreshReviewedAnchor(id: string, scope: MemoryScope, token: str
   if (result.ok) appendAudit({ at: new Date().toISOString(), action: 'write', detail: reason, ids: [id], scope });
   return result;
 }
+
+// ── 终端侧编排层(R2.8)────────────────────────────────────────────────────
+//
+// 上面三个函数是执行面(唯一调用方原本是 Electron 的 host command)。终端的
+// `/memory anchor review` 需要三件执行面不提供的东西:**可打印的 1-based 序号**
+// (用户照着列表敲数字,而不是抄 UUID)、**令牌前缀**(完整令牌 64 位字符没法
+// 让人肉眼对照)、以及**按锚点序号刷新**(让人手抄 token 是把内部约定外泄)。
+// 这里只做列表/详情的整形与序号→令牌的转换,判定与落库仍走上面的函数,
+// 避免出现第二套哈希口径。
+
+function shortToken(token: string): string {
+  return token.slice(0, 8);
+}
+
+/** 待复核队列:只列 active 且有失效锚点的条目,序号从 1 连续。 */
+export function listReviewQueue(): Array<{
+  index: number;
+  id: string;
+  scope: MemoryScope;
+  name: string;
+  changed: number;
+  missing: number;
+}> {
+  return listAnchorIssues().map((issue, i) => ({ index: i + 1, ...issue }));
+}
+
+/**
+ * 单条复核详情。锚点数组顺序即 `inspectAnchors` 的顺序,因此下标就是
+ * `/memory show` 里看到的序号 —— 复用 `inspectAnchorIssue` 而不是重算
+ * replacement/token,是因为那套哈希刻意绑定「核对那一刻的条目与文件版本」,
+ * 另写一份就会在「详情展示」与「确认写入」之间出现两个不同的判据。
+ */
+export function inspectReviewItem(
+  id: string,
+  scope: MemoryScope,
+):
+  | {
+      id: string;
+      scope: MemoryScope;
+      name: string;
+      summary: string;
+      anchors: Array<{
+        index: number;
+        label: string;
+        status: string;
+        detail?: string;
+        token: string;
+        tokenShort: string;
+        movedTo?: string;
+        refreshable: boolean;
+      }>;
+    }
+  | undefined {
+  const issue = inspectAnchorIssue(id, scope);
+  if (!issue) return undefined;
+  return {
+    id: issue.id,
+    scope: issue.scope,
+    name: issue.name,
+    summary: issue.summary,
+    anchors: issue.anchors.map((anchor, index) => {
+      // 没有 token 就没有 replacement:`unknown`(URL/超大文件)与
+      // 「文件已删且没有可定位的搬家目标」都落在这一类,它们不是可刷新项。
+      const refreshable = !!anchor.token && (anchor.status === 'stale' || anchor.status === 'missing');
+      return {
+        index,
+        label: anchor.label,
+        status: anchor.status,
+        ...(anchor.detail ? { detail: anchor.detail } : {}),
+        token: anchor.token ?? '',
+        tokenShort: anchor.token ? shortToken(anchor.token) : '',
+        ...(anchor.movedTo ? { movedTo: anchor.movedTo } : {}),
+        refreshable,
+      };
+    }),
+  };
+}
+
+/**
+ * 按锚点序号刷新。
+ *
+ * `expectedToken` 是「用户看到详情时」那次渲染给出的令牌。终端把确认拆成两条命令
+ * (先 `/memory anchor review 3` 看,再 `… 3 2` 写),两次之间文件完全可能被改过;
+ * 若这里当场重算令牌再写入,就等于**用旧判断确认了新内容**——那正是 contentHash
+ * 令牌要防的事。所以带上它、且与此刻重算的不一致时返回 `review-changed`,让用户
+ * 重新看一遍。省略它只在调用方确实刚刚同步渲染过同一份内容时才是正确的。
+ *
+ * `not-found` / `review-changed` / `blocked` 都原样透传:
+ *  - `review-changed` 不能自动重试(见上);
+ *  - `blocked` 是 `/memory pause` 或 `MEMORY_ENABLED=false`,用户需要知道没写成。
+ */
+export function applyReviewPick(
+  id: string,
+  scope: MemoryScope,
+  anchorIndex: number,
+  expectedToken?: string,
+):
+  | { ok: true; id: string; label: string; movedTo?: string }
+  | { ok: false; reason: 'not-found' | 'review-changed' | 'not-refreshable' | 'blocked' } {
+  const entry = activeEntry(id, scope);
+  if (!entry) return { ok: false, reason: 'not-found' };
+  const selected = inspectAnchors(entry).find((item) => item.index === anchorIndex);
+  if (!selected?.replacement || !selected.token) return { ok: false, reason: 'not-refreshable' };
+  if (expectedToken !== undefined && selected.token !== expectedToken) return { ok: false, reason: 'review-changed' };
+  const result = refreshReviewedAnchor(id, scope, selected.token);
+  if (!result.ok) {
+    if ('blocked' in result) return { ok: false, reason: 'blocked' };
+    if ('notFound' in result) return { ok: false, reason: 'not-found' };
+    return { ok: false, reason: 'review-changed' };
+  }
+  return {
+    ok: true,
+    id,
+    label: anchorLabel(selected.anchor),
+    ...(selected.movedTo ? { movedTo: selected.movedTo } : {}),
+  };
+}

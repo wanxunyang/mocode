@@ -50,6 +50,10 @@ import {
   // R2.7 锚点重定位
   collectRelocationProposals,
   applyRelocations,
+  // R2.8 锚点复核(内容已变的锚点重新确认)
+  listReviewQueue,
+  inspectReviewItem,
+  applyReviewPick,
   type AuditRecord,
   type MemoryEntry,
 } from '../../memory/index.js';
@@ -281,6 +285,16 @@ function parseForgetArgs(
 
 const FORGET_USAGE =
   '用法:/memory forget --all | --match <关键词> | --since <YYYY-MM-DD> [--scope global|project] [--dry-run]';
+
+/**
+ * 最近一次 `/memory anchor review <n>` 实际展示给用户的锚点令牌。
+ *
+ * 终端把「看」与「确认」拆成两条独立命令,两次之间文件完全可能被改过。若确认时
+ * 当场重算令牌,就变成「用旧判断认可新内容」——这正是 `anchor-review.ts` 里
+ * contentHash 令牌要防的事。所以这里留住展示时的那一份,确认时传回去比对,
+ * 不一致就让用户重看。只存当前进程内最近一次,不做持久化:过了几轮再确认本来就该重看。
+ */
+const lastReviewShown = new Map<string, { scope: 'project' | 'global'; tokens: string[]; refreshable: boolean[] }>();
 
 /**
  * 解析 `/memory seed 1,3,5` 的序号列表。
@@ -796,6 +810,148 @@ export const memoryCommands: CommandHandler[] = [
       for (const f of rr.failed) {
         layout.contentWrite(`  ${ui.yellow}! ${f.id}${ui.reset}${ui.dim}(${f.from}:${f.reason};未写入)${ui.reset}\n`);
       }
+      return next();
+    }
+
+    // ── R2.8 锚点复核(内容已变 / 文件搬家的锚点,核对后重新确认)─────────
+    // 与 relocate 分开:relocate 只处理「路径不见了且能找到唯一新位置」,
+    // 而这里是「路径还在但内容变了」——判据与动作都不同,混在一个分支里
+    // 会让两边都读不懂自己该干什么。
+    if (arg === 'review' || arg.startsWith('review ')) {
+      const sub = arg.slice('review'.length).trim();
+      const queue = listReviewQueue();
+
+      if (!sub) {
+        if (queue.length === 0) {
+          layout.contentWrite(`${ui.dim}(没有待复核的锚点:当前没有失效锚点)${ui.reset}\n`);
+          return next();
+        }
+        layout.contentWrite(
+          `${ui.accent}${queue.length} 条记忆的锚点已失效${ui.reset}` +
+            `${ui.dim}(内容已变 → 核对结论是否仍成立;文件丢失 → 确认新位置)${ui.reset}\n`,
+        );
+        for (const q of queue) {
+          const parts: string[] = [];
+          if (q.changed > 0) parts.push(`内容已变 ${q.changed}`);
+          if (q.missing > 0) parts.push(`文件丢失 ${q.missing}`);
+          layout.contentWrite(
+            `  ${ui.accent}${q.index}${ui.reset}  ${ui.dim}${q.id}${ui.reset}` +
+              `${ui.dim}(${parts.join(' · ')})${ui.reset}\n`,
+          );
+        }
+        layout.contentWrite(
+          `${ui.dim}/memory anchor review <序号> 看详情 · ` +
+            `/memory anchor review <序号> <锚点序号|all> 确认刷新${ui.reset}\n`,
+        );
+        return next();
+      }
+
+      // 只接受「<条目序号> [锚点序号|all]」两段:多写一段会被 parseSeedPicks 吞掉,
+      // 静默忽略用户意图比直接打用法更糟。
+      const tokens = sub.split(/\s+/).filter(Boolean);
+      const entryPicks = tokens.length > 0 ? parseSeedPicks(tokens[0]!) : [];
+      if (entryPicks.length !== 1 || tokens.length > 2) {
+        layout.contentWrite(
+          `${ui.dim}用法:/memory anchor review · /memory anchor review 3 · ` +
+            `/memory anchor review 3 2 · /memory anchor review 3 all${ui.reset}\n`,
+        );
+        return next();
+      }
+      const n = entryPicks[0]!;
+      const item = queue.find((q) => q.index === n);
+      if (!item) {
+        layout.contentWrite(
+          `${ui.dim}(序号 ${n} 超出范围:只有 ${queue.length} 条;先跑 /memory anchor review 看列表)${ui.reset}\n`,
+        );
+        return next();
+      }
+
+      if (tokens.length === 1) {
+        const detail = inspectReviewItem(item.id, item.scope);
+        if (!detail) {
+          // 列表与详情两次读之间条目被改/删:让用户重扫,而不是拿旧序号硬刷。
+          layout.contentWrite(`${ui.dim}(这条记忆刚刚变化了,重新跑 /memory anchor review 看列表)${ui.reset}\n`);
+          return next();
+        }
+        // 记住**这次展示的**令牌:确认时必须拿它去比对,否则「先看后改文件、
+        // 再确认」会被当成对当前内容的认可,而那正是 contentHash 令牌要防的事。
+        lastReviewShown.set(detail.id, {
+          scope: detail.scope,
+          tokens: detail.anchors.map((a) => a.token),
+          refreshable: detail.anchors.map((a) => a.refreshable),
+        });
+        layout.contentWrite(`${ui.accent}${detail.name}${ui.reset}${ui.dim}  ${detail.id}${ui.reset}\n`);
+        if (detail.summary) layout.contentWrite(`  ${ui.dim}${detail.summary}${ui.reset}\n`);
+        for (const a of detail.anchors) {
+          const tone = a.status === 'fresh' ? ui.dim : ui.yellow;
+          const moved = a.movedTo ? `${ui.dim} → ${a.movedTo}${ui.reset}` : '';
+          const why = a.refreshable ? '' : `${ui.dim}(不可刷新)${ui.reset}`;
+          layout.contentWrite(
+            `  ${ui.accent}${a.index + 1}${ui.reset} ${tone}[${a.status}]${ui.reset} ${a.label}${moved}` +
+              `${why}${a.detail ? `${ui.dim} — ${a.detail}${ui.reset}` : ''}\n`,
+          );
+        }
+        layout.contentWrite(
+          `${ui.dim}/memory anchor review ${n} <锚点序号|all> 确认刷新` +
+            `${ui.reset}${ui.dim}(确认即把「现在的内容」记为锚点,STALE 标记随之消失)${ui.reset}\n`,
+        );
+        return next();
+      }
+
+      // 确认必须建立在**看过详情**之上:没有那次展示就没有可供比对的令牌,
+      // 此时写入等于认可一份用户没看过的内容。
+      const shown = lastReviewShown.get(item.id);
+      if (!shown) {
+        layout.contentWrite(
+          `${ui.dim}(先看详情再确认:/memory anchor review ${n};刷新会把当前内容记为锚点)${ui.reset}\n`,
+        );
+        return next();
+      }
+
+      // 展示用 1-based,内部下标 0-based(与 inspectReviewItem().anchors[].index 一致)。
+      const picks = tokens[1] === 'all' ? [] : parseSeedPicks(tokens[1]!);
+      if (tokens[1] !== 'all' && picks.length === 0) {
+        layout.contentWrite(
+          `${ui.dim}用法:/memory anchor review ${n} <锚点序号>[,<序号>…] 或 /memory anchor review ${n} all${ui.reset}\n`,
+        );
+        return next();
+      }
+      const targets =
+        tokens[1] === 'all' ? shown.refreshable.flatMap((ok, i) => (ok ? [i] : [])) : picks.map((p) => p - 1);
+      if (targets.length === 0) {
+        layout.contentWrite(`${ui.dim}(这条没有可刷新的锚点;看 /memory anchor review ${n} 的详情)${ui.reset}\n`);
+        return next();
+      }
+
+      let refreshed = 0;
+      for (const idx of targets) {
+        if (!shown.refreshable[idx]) {
+          layout.contentWrite(
+            `  ${ui.yellow}! 锚点 ${idx + 1}${ui.reset}${ui.dim}(不可刷新:无替代锚点或文件已删;未写入)${ui.reset}\n`,
+          );
+          continue;
+        }
+        const r = applyReviewPick(item.id, shown.scope, idx, shown.tokens[idx]);
+        if (r.ok) {
+          refreshed += 1;
+          layout.contentWrite(`  ${ui.dim}+ ${r.label}${r.movedTo ? ` → ${r.movedTo}` : ''}${ui.reset}\n`);
+          continue;
+        }
+        // 失败逐条说清:静默跳过会让人以为锚点已经核对过了。
+        const why =
+          r.reason === 'review-changed'
+            ? '看详情之后条目或文件又被改过,请重新看一遍详情'
+            : r.reason === 'blocked'
+              ? '记忆写入已暂停(/memory pause 或 MEMORY_ENABLED=false)'
+              : r.reason === 'not-found'
+                ? '条目已不存在'
+                : '这个锚点没有可写入的替代(文件已删且找不到新位置)';
+        layout.contentWrite(`  ${ui.yellow}! 锚点 ${idx + 1}${ui.reset}${ui.dim}(${why};未写入)${ui.reset}\n`);
+      }
+      // 一次确认之后令牌即作废:锚点已重算,再拿旧令牌比对必然失败,
+      // 而「再确认一次」本身就该先重新看一遍。
+      lastReviewShown.delete(item.id);
+      layout.contentWrite(`${ui.dim}(复核完成:刷新 ${refreshed} · 未写入 ${targets.length - refreshed})${ui.reset}\n`);
       return next();
     }
 
