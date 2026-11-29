@@ -4918,15 +4918,20 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     case 'run_started': {
       // 「工具组路由」本身就是一次 LLM 调用 —— 首个 thinking 到来前的空窗必须有人交代。
       applyStatus(stream, viewing, busyStatus('starting', 'status.analyzing'));
-      // 新的一轮开跑 = host 刚把队首那条取出来：现在才把它落成会话里的用户气泡，
-      // 气泡出现的时机与「这一轮真的开始了」严格对齐（排队期间它只在排队行里）。
+      // 新的一轮开跑 = 无论由谁发起（本窗口提交 / 定时任务 / 其它入口），渲染层都必须记成
+      // 「运行中」。只在排队消息被取走时才置 true 的旧写法把定时任务那一轮一直留在空闲态：
+      // 之后的 text_delta / tool_started 走 resumableTurn() 的「非运行中不回落」分支，
+      // 而切任务时 switchToTask 又会把这条流当成已结束并 finish() 收口 —— 同一次 run 于是在
+      // 界面上裂成两个 MoCode 块（第一块还挂着复制 / 重新生成按钮）。
+      stream.running = true;
+      stream.interrupted = false;
+      stream.startedAt = Date.now();
+      stream.turnUsage = null;
+      // 现在才把队首那条落成会话里的用户气泡：气泡出现的时机与「这一轮真的开始了」严格对齐
+      // （排队期间它只在排队行里）。
       const queuedTurn = stream.queuedMessages.shift();
       if (queuedTurn) {
         const hasContent = Boolean(queuedTurn.text || queuedTurn.attachments.length);
-        stream.running = true;
-        stream.interrupted = false;
-        stream.startedAt = Date.now();
-        stream.turnUsage = null;
         stream.sessionAddsTurn = true;
         if (hasContent) {
           stream.items.push({ kind: 'user', text: queuedTurn.text, attachments: queuedTurn.attachments });
@@ -4945,6 +4950,13 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
         }
         // 新一轮的看门狗：否则 host 取走队首却没动静时再也没人上报。
         armRunWatchdog(taskId);
+      } else if (viewing) {
+        // 这一轮不是本窗口提交的（定时任务触发的 run）：会话里没有活跃轮次时才开一条，
+        // 否则首个 text_delta 会续写到上一条已收口的消息里。已有轮次（本窗口刚提交的那条）
+        // 一律沿用 —— 在 run_started 上重开一条会把同一轮切成两个 MoCode 块。
+        if (!currentTurn()) startAssistantTurn();
+        refreshTokenUsage();
+        setRunning(true);
       }
       break;
     }
@@ -5332,6 +5344,10 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
     stream.userRecords = recovery.items.filter((item) => item.kind === 'user').length;
     if (stream.interrupted) stream.items.push({ kind: 'error', message: t('main.task.staleRun') });
   }
+  // 事件缓冲可能从 run 中途才开始累积（窗口重载）：真正的运行态由主进程在 recovery.running
+  // 里给出（见 currentTaskWorkspace），这里不必也不该再用侧栏状态覆盖它 —— 那份 state 可能
+  // 迟到半拍（work:state 与 work:agent-event 是两条通道），把已收口的轮次重新标成运行中就会
+  // 留下一个永不结束的转圈。
   if (stream && stream.items.length) {
     // 回放整段放进 batchRender：一次切换要重建几百条消息与工具块，逐条各滚一次底、
     // 各重算一次工具集合行会触发上百次强制布局（用户感受就是「点会话卡一下」）。

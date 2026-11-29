@@ -31,7 +31,7 @@ import {
   type RawSessionRecord,
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
-import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog } from './recovery-log.js';
+import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
 // 浏览器面板的分区名由主进程与渲染层共用，见 browser-panel.ts。
@@ -1022,6 +1022,10 @@ function launchScheduleRun(schedule: DesktopSchedule): TaskRecord {
   const runId = randomUUID();
   store.saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now });
   scheduledTaskRuns.set(task.id, { store, runId, scheduleId: schedule.id });
+  // 这条 prompt 也要落进恢复日志：定时任务不经渲染层的 run 指令，user 记录没人写 ——
+  // 于是重开这个任务时会话里没有用户气泡，而结果邮件的「本轮最后一段正文」也失去了
+  // 「本轮从哪开始」的边界。与普通提交同源（见 work:agent-send 的 run 分支）。
+  taskRecovery(task.id).user(schedule.prompt);
   state.tasks.unshift(task);
   saveState();
   broadcastState();
@@ -1445,19 +1449,61 @@ process.on('unhandledRejection', (error) => {
   recordCrash('main-unhandled-rejection', error instanceof Error ? (error.stack ?? error.message) : String(error));
 });
 
+/**
+ * 这一轮 agent 的最后一条回复。
+ *
+ * 从恢复日志里取：run_completed 到达时正文早已全部落盘（写日志是同步的），host 也可能已经
+ * 结束，不能再向它要。范围限定在「最后一条 user 记录之后」，取值是其中**最后一段**正文 ——
+ * 一轮里模型常分好几段说话（工具之间各一段），用户要的是结论那段；把开场的
+ * 「我先看组合现状……再拉行情」当结果发出去，等于什么都没说。
+ */
+function lastAssistantReply(snapshot: RecoverySnapshot | null): string {
+  if (!snapshot) return '';
+  const items = snapshot.items;
+  let start = 0;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    if (items[i]!.kind === 'user') { start = i + 1; break; }
+  }
+  // 只往回找最近的那一段正文：再往前是上一批工具之前的过程叙述。
+  for (let i = items.length - 1; i >= start; i -= 1) {
+    const item = items[i]!;
+    if (item.kind === 'text' && item.text.trim()) return item.text.trim();
+  }
+  return '';
+}
+
 function finalizeDesktopScheduleRun(taskId: string, status: 'succeeded' | 'failed', error?: string): void {
   const pending = scheduledTaskRuns.get(taskId);
   if (!pending) return;
+  scheduledTaskRuns.delete(taskId);
   const finishedAt = new Date().toISOString();
   const run = pending.store.runs().find((item) => item.id === pending.runId);
   const schedule = pending.store.list().find((item) => item.id === pending.scheduleId);
-  if (schedule && run && schedule.notifyEmail !== false) {
-    void sendScheduleMail({
-      subject: `[mocode] 定时任务${status === 'succeeded' ? '成功' : '失败'} · ${schedule.name}`,
-      text: [`定时任务${status === 'succeeded' ? '成功' : '失败'}`, `任务: ${schedule.name}`, `工作空间: ${schedule.projectRoot}`, `任务记录: ${taskId}`, `开始: ${run.startedAt}`, `结束: ${finishedAt}`, error ? `错误: ${error}` : '结果已完成'].join('\\n'),
-    }).then((result) => pending.store.updateRun(pending.runId, { notification: result }));
-  }
-  scheduledTaskRuns.delete(taskId);
+  // 运行记录以前只在开跑时写过一行，status / finishedAt 从不落盘 —— 列表里那次运行
+  // 就永远显示「运行中」。终态在这里补上，通知结果稍后再补（邮件是异步的）。
+  pending.store.updateRun(pending.runId, { status, finishedAt, ...(error ? { error } : {}) });
+  if (!schedule || !run || schedule.notifyEmail === false) return;
+  void (async () => {
+    // 邮件正文的主体是 agent 自己的结论；读不到现场时退化成元信息，绝不让邮件变空。
+    const reply = lastAssistantReply(await readRecoveryAsync(recoveryRoot(), taskId, false).catch(() => null));
+    const headline = status === 'succeeded' ? '定时任务成功' : '定时任务失败';
+    const text = [
+      `${headline} · ${schedule.name}`,
+      '',
+      reply || (error ? `错误: ${error}` : '（这一轮没有可展示的回复）'),
+      '',
+      '---',
+      `工作空间: ${schedule.projectRoot}`,
+      `任务记录: ${taskId}`,
+      `开始: ${run.startedAt}`,
+      `结束: ${finishedAt}`,
+    ].join('\n');
+    const result = await sendScheduleMail({
+      subject: `[mocode] ${headline} · ${schedule.name}`,
+      text,
+    });
+    pending.store.updateRun(pending.runId, { notification: result });
+  })();
 }
 
 function updateTaskFromAgent(envelope: HostEnvelope): void {
