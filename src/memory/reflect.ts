@@ -16,6 +16,7 @@ import { chat, type ChatMessage } from '../llm/index.js';
 // 不会把 config/store 拉进 memory 的依赖图。
 import { getCurrentSessionId, withCurrentSessionIdProvider } from '../session/state.js';
 import { config, isMemoryEnabled } from '../config/index.js';
+import { loadAdoptionTally } from './adoption-feedback.js';
 import {
   saveEntry,
   updateEntry,
@@ -176,6 +177,37 @@ export function snapshotTranscript(history: ChatMessage[], K: number): string {
 }
 
 // ── 记忆样本(供 LLM 判断 update/forget)──────────────────────────────────────
+
+/**
+ * 「该有 trigger 但还没有,且被反复投递」的条目 id → 投递次数。
+ *
+ * R1.5.4 的驱动信号。R1.5 上线后提示词⑪就允许事后补 trigger,但真实库实践证明
+ * 「允许」不等于「会发生」:样本里那批条目一直只写 `trigger: (缺,可借 updates 补)`,
+ * 模型从来不去补——它没有理由相信这条记忆真在某个场景反复出现。而采纳账本恰好有
+ * 这个证据:同一条被投递 N 次说明它多次被判定与本轮问题相关。把 N 一起摆出来,
+ * 就把「可以补」变成了「这里有证据说明该补」。
+ *
+ * 只作提示,不做写入:补哪条、怎么措辞仍由模型判断(它知道本次会话的真实场景)。
+ */
+function triggerGapHints(all: readonly { id: string; type: string; trigger?: string }[]): Map<string, number> {
+  const out = new Map<string, number>();
+  let tally: Map<string, { delivered: number }>;
+  try {
+    tally = loadAdoptionTally();
+  } catch {
+    return out; // 账本读不到不该让反思失败
+  }
+  if (tally.size === 0) return out;
+  for (const e of all) {
+    if (e.trigger?.trim()) continue;
+    if (!wantsTrigger(e.type as MemoryType)) continue;
+    const n = tally.get(e.id)?.delivered ?? 0;
+    // 门槛 3 与 adoption-feedback 的 DELIVERED_MIN 同口径:1–2 次是巧合,不是场景。
+    if (n >= 3) out.set(e.id, n);
+  }
+  return out;
+}
+
 function buildMemorySample(): string {
   const all = loadAll().filter((e) => e.status === 'active');
   if (all.length === 0) return '(无)';
@@ -184,9 +216,17 @@ function buildMemorySample(): string {
   const stale = loadStalenessMap();
   const byCreated = [...all].sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   const byRecall = [...all].sort((a, b) => a.recallCount - b.recallCount);
+  // R1.5.4:第三桶——该有 trigger 却缺、且被反复投递的条目。前两桶按「最老 / 最冷」取样,
+  // 这类条目往往 recallCount=0(静默投递刻意不 bump recallCount),于是永远进不了样本,
+  // 补 trigger 的通道就一直是空的。
+  const gapHints = triggerGapHints(all);
+  const byGap = [...all]
+    .filter((e) => gapHints.has(e.id))
+    .sort((a, b) => (gapHints.get(b.id) ?? 0) - (gapHints.get(a.id) ?? 0));
   const picked = new Map<string, (typeof all)[number]>();
   for (const e of byCreated.slice(0, 10)) picked.set(e.id, e);
   for (const e of byRecall.slice(0, 10)) picked.set(e.id, e);
+  for (const e of byGap.slice(0, 5)) picked.set(e.id, e);
   const list = [...picked.values()].slice(0, 20);
   return list
     .map((e) => {
@@ -194,7 +234,12 @@ function buildMemorySample(): string {
       // R3:把 trigger 现状一并给模型看。缺 trigger 的条件式条目在反思样本里显式标出,
       // 模型才知道有机会借 updates 补上(否则 propmpt 里那条"可事后补 trigger"永远无从触发)。
       const when = e.trigger ? `trigger: ${e.trigger}` : '';
-      const gap = !e.trigger && wantsTrigger(e.type) ? 'trigger: (缺,可借 updates 补)' : '';
+      // R1.5.4:把「被投递过 N 次」当证据一并给出,而不是只写「可以补」。
+      const gapCount = gapHints.get(e.id) ?? 0;
+      const gap =
+        !e.trigger && wantsTrigger(e.type)
+          ? `trigger: (缺${gapCount >= 3 ? `,本会话/历史已被投递 ${gapCount} 次,说明它确实反复相关 — 建议用 updates 按刚才的实际场景补上` : ',可借 updates 补'})`
+          : '';
       const st = stale.get(e.id);
       const staleNote = st?.stale
         ? `derivedFrom: ${(e.derivedFrom ?? []).join(', ')} — 其中已失效: ${[

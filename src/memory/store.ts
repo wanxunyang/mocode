@@ -763,7 +763,9 @@ function prepareEntrySearch(query: string, opts: SearchOpts) {
   // archived(标题匹配得分高),limit=5 就会把 active 的那条彻底挤出去——排序再对
   // 也排不出一个根本没被取回的条目。多取一截、排完再截,才能保证「active 优先」
   // 在结果条数受限时也成立。
-  const searchN = status === 'any' ? Math.min(pool.length, Math.max(limit * 4, limit + 10)) : limit;
+  // 非 active 的查询都可能命中「同一 dedupKey 的旧版本链」:折叠发生在截断之后的话,
+  // 被折掉的条目会白占 limit 名额,返回条数凭空变少。所以一律多取一截再折再截。
+  const searchN = status === 'active' ? limit : Math.min(pool.length, Math.max(limit * 4, limit + 10));
   if (terms.length === 0) {
     top.push(...pool.slice(0, searchN));
   } else {
@@ -777,20 +779,55 @@ function prepareEntrySearch(query: string, opts: SearchOpts) {
   return { pool, top, status, limit, searchN };
 }
 
+/**
+ * R14.4:同一 `dedupKey` 的链只留最新一条。
+ *
+ * 为什么需要:`dedupKey` 说的是「不同名、同一件事」。`saveEntry` 会拦住新写入的重复,
+ * 但存量数据有机会出现(历史导入、`updateEntry` 把两条内容改成一致、旧版本没有该字段时
+ * 惰性补算)。这类链一旦出现在检索结果里,模型会读到同一结论的两个版本——更糟的是
+ * 若旧版本是 `superseded`,它仍占一个 limit 名额。
+ *
+ * 判定用 `updatedAt ?? createdAt`;**时间戳打平时活条目优先**,因为展示一条已被取代的
+ * 旧版本是这里最坏的结果。折叠放在排序与截断之前,顺序反了被折掉的条目会白占名额。
+ */
+function collapseDedupChains(top: MemoryEntry[]): MemoryEntry[] {
+  if (top.length < 2) return top;
+  const best = new Map<string, MemoryEntry>();
+  for (const e of top) {
+    const key = dedupKeyOf(e);
+    const cur = best.get(key);
+    if (!cur || isNewerForDisplay(e, cur)) best.set(key, e);
+  }
+  if (best.size === top.length) return top;
+  return top.filter((e) => best.get(dedupKeyOf(e)) === e);
+}
+
+function isNewerForDisplay(a: MemoryEntry, b: MemoryEntry): boolean {
+  const ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+  const tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+  if (ta !== tb) return ta > tb;
+  const ra = a.status === 'active' ? 0 : 1;
+  const rb = b.status === 'active' ? 0 : 1;
+  return ra < rb;
+}
+
 function finishEntrySearch(top: MemoryEntry[], status: MemoryStatus | 'any', limit: number): MemoryEntry[] {
-  if (status === 'any' && top.length > 0) {
+  // R14.4:先折叠链再排序截断(理由见 collapseDedupChains 上方注释——顺序反了被折掉的
+  // 条目会白占 limit 名额,返回条数凭空变少)。
+  const collapsed = collapseDedupChains(top);
+  if (status !== 'active' && collapsed.length > 0) {
     // 稳定排序:同组内保持 BM25 分数序,只是把 active 整体提到非 active 之前。
     const rank = (e: MemoryEntry): number => (e.status === 'active' ? 0 : 1);
-    top.sort((a, b) => rank(a) - rank(b));
-    top.length = Math.min(top.length, limit);
+    collapsed.sort((a, b) => rank(a) - rank(b));
   }
-  if (top.length === 0) return [];
+  if (collapsed.length > limit) collapsed.length = limit;
+  if (collapsed.length === 0) return [];
   // bump recall:只累加到内存脏集,不落盘(R0.2)。搜索是纯读语义,不该让每次
   // memory_search 都整文件重写;增量由 loadAll 即时体现(计数立刻可见),
   // 落盘交给轮末 / 退出 / 下一个写操作。同一条目多次命中在脏集内累加。
   const now = nowIso();
   installExitFlush(); // 脏集出现即保障退出兜底(幂等)
-  for (const e of top) {
+  for (const e of collapsed) {
     const prev = pendingRecall.get(e.id);
     pendingRecall.set(e.id, {
       scope: e.scope,
@@ -803,7 +840,7 @@ function finishEntrySearch(top: MemoryEntry[], status: MemoryStatus | 'any', lim
   // 兜底:非 REPL 入口(headless / 单次工具调用)不会走到轮末 flush,
   // 脏集长期不落盘会随进程退出丢失。攒够阈值就地刷一次。
   if (pendingRecall.size >= PENDING_RECALL_FLUSH_THRESHOLD) flushRecallStats();
-  return top;
+  return collapsed;
 }
 
 export function searchEntries(query: string, opts: SearchOpts = {}): MemoryEntry[] {

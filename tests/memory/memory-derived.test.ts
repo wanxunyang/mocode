@@ -23,6 +23,7 @@ import {
   listEntries,
   searchEntries,
   loadStalenessMap,
+  updateEntry,
   __resetPendingRecallForTests,
 } from '../../src/memory/store.js';
 import { memorySearchTool } from '../../src/tools/builtins/memory-search.js';
@@ -368,6 +369,59 @@ test(
       hits.some((e) => e.id === d),
       '派生结论仍可被默认检索命中——它可能依然正确,不该因源失效而消失',
     );
+  }),
+);
+
+// ── R14.4 同 dedupKey 只展示最新一条 ─────────────────────────────────────---
+//
+// 真实库当前 0 组重复(所以这条长期被标「无数据可驱」),但它是**存量数据有机会出现**的
+// 形态而非猜测:导入历史包、`updateEntry` 把两条内容改成一致、旧条目惰性补算 dedupKey
+// 撞车,都会造出「同一件事的两个版本」。这类链一旦进检索结果,模型会读到同一结论的两版。
+
+test(
+  'R14.4:同一 dedupKey 的链在检索里只展示最新一条(status=any)',
+  isolated(() => {
+    // 两条不同名(所以 id 不同、saveEntry 拦不住),再让内容变成完全一致 → 同 dedupKey。
+    const older = mkSrc('旧版结论甲');
+    const newer = mkSrc('新版结论乙');
+    const shared = { summary: '组件缓存策略统一定为写穿', body: '写穿覆盖,不做回写' };
+    assert.ok(updateEntry(older, shared).ok);
+    assert.ok(updateEntry(newer, shared).ok);
+
+    const hits = searchEntries('组件缓存策略', { status: 'any', limit: 10 });
+    const ids = hits.filter((e) => e.summary === shared.summary).map((e) => e.id);
+    assert.equal(ids.length, 1, `同 dedupKey 只应留一条,实际: ${ids.join(',')}`);
+    // 留下的必须是 updatedAt 更晚的那次写入(newer 后写)。
+    const all = loadAll();
+    const expected = [older, newer]
+      .map((id) => all.find((e) => e.id === id)!)
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))[0].id;
+    assert.equal(ids[0], expected);
+  }),
+);
+
+test(
+  'R14.4:折叠在截断之前完成 —— 折掉链后仍能取到 limit 条',
+  isolated(() => {
+    // 2 对重复链 + 1 条独立条目,limit=3。
+    // 若折叠发生在截断**之后**:raw top3 全是链成员 → 折完只剩 2 条、名额白丢。
+    // 折叠在之前:raw 5 条先折成 3 条,再截 → 能取满 3 条。
+    for (const [a, b, text] of [
+      ['链一甲', '链一乙', '同一条结论一'],
+      ['链二甲', '链二乙', '同一条结论二'],
+    ] as const) {
+      const first = mkSrc(a);
+      const second = mkSrc(b);
+      assert.ok(updateEntry(first, { summary: text, body: `${text}正文` }).ok);
+      assert.ok(updateEntry(second, { summary: text, body: `${text}正文` }).ok);
+    }
+    mkSrc('独立条目丙', '独立的第三条结论');
+
+    const hits = searchEntries('同一条结论', { status: 'any', limit: 3 });
+    assert.equal(hits.length, 3, `折掉两条链后仍应取满 limit=3,实际 ${hits.length}`);
+    // 同一个 dedupKey 在结果里不得出现两次。
+    const keys = hits.map((e) => e.summary + '\u0000' + e.body);
+    assert.equal(new Set(keys).size, hits.length, '结果里不得有同 dedupKey 的两条');
   }),
 );
 

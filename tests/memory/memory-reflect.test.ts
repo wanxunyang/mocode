@@ -21,6 +21,8 @@ import {
   __resetReflectThrottleForTests,
 } from '../../src/memory/reflect.js';
 import { appendPendingCandidates } from '../../src/memory/pending.js';
+import { saveEntry } from '../../src/memory/store.js';
+import { __resetAdoptionFeedbackCacheForTests } from '../../src/memory/adoption-feedback.js';
 import { adoptionStats, recordMemoryDelivery } from '../../src/memory/adoption.js';
 import { ensureProjectRoot, importGraphPart, loadScopeGraph, projectSpineIds } from '../../src/memory/graph.js';
 import { readAudit } from '../../src/memory/audit.js';
@@ -459,5 +461,109 @@ test(
     const r = await runReflection('user: hi');
     assert.equal(r.pendingConsumed, 2);
     assert.match(formatReflectResult(r), /压缩候选2/);
+  }),
+);
+// ── R1.5.4 补 trigger 的驱动信号 ────────────────────────────────────────────
+//
+// 背景:提示词⑪从 R1.5 起就允许「事后用 updates 补 trigger」,但真实库 58/95 条带
+// trigger 之后就不再增长——因为样本里只写「(缺,可借 updates 补)」,模型没有任何证据
+// 说明这条记忆真的会在某个场景反复出现,于是永远不去补。
+//
+// 采纳账本恰好有这份证据:同一条被投递 N 次 = 它多次被判定与本轮问题相关。
+// 这里钉三件事:高投递的缺 trigger 条目会被捞进样本且写出次数、投递不足门槛的不提、
+// 已有 trigger 的不出现该提示。
+
+test(
+  'R1.5.4:被反复投递却缺 trigger 的条目进反思样本并带投递次数',
+  isolated(async () => {
+    const gap = saveEntry({
+      name: 'gap-note',
+      summary: '压缩前必须先切候选再封顶',
+      body: '顺序反了会整段被截掉',
+      type: 'pitfall',
+    });
+    assert.ok(gap.ok);
+    const gapId = (gap as { ok: true; id: string }).id;
+
+    const covered = saveEntry({
+      name: 'covered-note',
+      summary: '已有条件的坑',
+      body: '正文',
+      type: 'pitfall',
+      trigger: '构造工具 schema 发给 dashscope 时',
+    });
+    assert.ok(covered.ok);
+    const coveredId = (covered as { ok: true; id: string }).id;
+
+    // 账本:gap 投递 3 次(达到门槛),covered 也投递 3 次但已有 trigger。
+    mkdirSync(join(process.cwd(), '.mocode'), { recursive: true });
+    const rows = [gapId, gapId, gapId, coveredId, coveredId, coveredId].map((id, i) => ({
+      id: `row-${i}`,
+      at: new Date().toISOString(),
+      memoryId: id,
+      channel: 'turn_recall',
+      kind: 'delivered',
+    }));
+    writeFileSync(
+      join(process.cwd(), '.mocode', 'memory-adoption.jsonl'),
+      rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8',
+    );
+    __resetAdoptionFeedbackCacheForTests();
+
+    let prompt = '';
+    __setChatCreateImpl(async (params) => {
+      const messages = (params as unknown as { messages: ChatMessage[] }).messages;
+      prompt = messages.map((m) => String(m.content ?? '')).join('\n');
+      return sse('{"saves":[],"updates":[],"forgets":[],"triples":[]}');
+    });
+    await runReflection('user: 这次又碰到了压缩候选被截断的问题');
+
+    assert.ok(prompt.includes(gapId), '缺 trigger 的条目必须进样本');
+    assert.match(prompt, /已被投递 3 次/, `应写出投递次数当证据,实际片段: ${prompt.slice(0, 800)}`);
+    assert.ok(
+      !new RegExp(`${coveredId}[^\\n]*\\n[\\s\\S]{0,200}已被投递`).test(prompt),
+      '已有 trigger 的条目不应再出现「缺 trigger」提示',
+    );
+  }),
+);
+
+test(
+  'R1.5.4:投递次数不到门槛(1–2 次)不提「反复相关」,只保留可补提示',
+  isolated(async () => {
+    const thin = saveEntry({
+      name: 'thin-note',
+      summary: '只碰到过一次的条件',
+      body: '正文',
+      type: 'decision',
+    });
+    assert.ok(thin.ok);
+    const thinId = (thin as { ok: true; id: string }).id;
+
+    mkdirSync(join(process.cwd(), '.mocode'), { recursive: true });
+    const rows = [thinId, thinId].map((id, i) => ({
+      id: `thin-${i}`,
+      at: new Date().toISOString(),
+      memoryId: id,
+      channel: 'turn_recall',
+      kind: 'delivered',
+    }));
+    writeFileSync(
+      join(process.cwd(), '.mocode', 'memory-adoption.jsonl'),
+      rows.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8',
+    );
+    __resetAdoptionFeedbackCacheForTests();
+
+    let prompt = '';
+    __setChatCreateImpl(async (params) => {
+      const messages = (params as unknown as { messages: ChatMessage[] }).messages;
+      prompt = messages.map((m) => String(m.content ?? '')).join('\n');
+      return sse('{"saves":[],"updates":[],"forgets":[],"triples":[]}');
+    });
+    await runReflection('user: 一次普通的会话');
+
+    assert.ok(prompt.includes(thinId), '2 次投递的条目仍按原有取样规则在第 3 桶外,但可在前两桶出现');
+    assert.ok(!/已被投递 \d+ 次/.test(prompt), `2 次不足以说「反复相关」: ${prompt.slice(0, 600)}`);
   }),
 );

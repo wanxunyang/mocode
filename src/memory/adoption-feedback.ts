@@ -50,18 +50,20 @@ export interface LowValueFeedback {
 const EMPTY: LowValueFeedback = { ids: new Set(), stats: { entries: 0, delivered: 0, notApplicable: 0, adopted: 0 } };
 
 /** 单条记忆的账本摘要。 */
-interface Tally {
+export interface AdoptionTally {
   delivered: number;
   notApplicable: number;
   adopted: number;
 }
 
-interface CacheEntry {
+interface LedgerSnapshot {
   key: string;
-  value: LowValueFeedback;
+  /** 全部 memoryId 的明细(不只是低效那批):R1.5.4 要用「投递多」当补 trigger 的驱动信号。 */
+  tally: Map<string, AdoptionTally>;
+  lowValue: LowValueFeedback;
 }
 
-let cache: CacheEntry | null = null;
+let cache: LedgerSnapshot | null = null;
 
 function ledgerPath(cwd?: string): string {
   return path.join(cwd ?? process.cwd(), '.mocode', 'memory-adoption.jsonl');
@@ -89,9 +91,9 @@ export function __resetAdoptionFeedbackCacheForTests(): void {
 }
 
 /** 从账本累计每个 memoryId 的投递/不适用/采纳次数。坏行一律跳过,绝不抛。 */
-function tallyLedger(raw: string): Map<string, Tally> {
-  const out = new Map<string, Tally>();
-  const bump = (id: string, field: keyof Tally, n = 1): void => {
+function tallyLedger(raw: string): Map<string, AdoptionTally> {
+  const out = new Map<string, AdoptionTally>();
+  const bump = (id: string, field: keyof AdoptionTally, n = 1): void => {
     let t = out.get(id);
     if (!t) {
       t = { delivered: 0, notApplicable: 0, adopted: 0 };
@@ -128,26 +130,43 @@ function tallyLedger(raw: string): Map<string, Tally> {
  * 文件缺失/损坏/无读权限 → 空集合与全零(GC 的排序退回原样,功能不受影响)。
  */
 export function loadLowValueFeedback(cwd?: string): LowValueFeedback {
+  return loadLedger(cwd).lowValue;
+}
+
+/**
+ * 全量账本明细(memoryId → 投递/不适用/采纳次数)。
+ *
+ * R1.5.4 用它当「补 trigger」的驱动信号:一个条件式条目如果被反复投递却始终没有
+ * trigger,说明它确实在某个场景反复出现、只是当初没把场景写下来——这正是事后补
+ * trigger 的最佳证据。只读、与 GC 共用同一份缓存,不再多扫一遍 1.7 MB 账本。
+ */
+export function loadAdoptionTally(cwd?: string): Map<string, AdoptionTally> {
+  return loadLedger(cwd).tally;
+}
+
+function loadLedger(cwd?: string): LedgerSnapshot {
   const file = ledgerPath(cwd);
   const key = cacheKeyOf(file);
   if (key === null) {
     // 文件不存在时也要缓存判定:GC 每次启动都会问一遍,反复 stat 不存在路径没必要。
-    cache = { key: `missing|${file}`, value: EMPTY };
-    return EMPTY;
+    const value: LedgerSnapshot = { key: `missing|${file}`, tally: new Map(), lowValue: EMPTY };
+    cache = value;
+    return value;
   }
-  if (cache?.key === key) return cache.value;
+  if (cache?.key === key) return cache;
 
   let raw: string;
   try {
-    if (!existsSync(file)) return EMPTY;
+    if (!existsSync(file)) return cache ?? { key, tally: new Map(), lowValue: EMPTY };
     raw = readFileSync(file, 'utf8');
   } catch {
-    return EMPTY;
+    return cache ?? { key, tally: new Map(), lowValue: EMPTY };
   }
 
+  const tally = tallyLedger(raw);
   const ids = new Set<string>();
   const stats: AdoptionFeedbackStats = { entries: 0, delivered: 0, notApplicable: 0, adopted: 0 };
-  for (const [id, t] of tallyLedger(raw)) {
+  for (const [id, t] of tally) {
     if (t.notApplicable < NOT_APPLICABLE_MIN) continue;
     if (t.adopted > ADOPTED_MAX) continue;
     if (t.delivered < DELIVERED_MIN) continue;
@@ -158,7 +177,6 @@ export function loadLowValueFeedback(cwd?: string): LowValueFeedback {
   }
   stats.entries = ids.size;
 
-  const value: LowValueFeedback = { ids, stats };
-  cache = { key, value };
-  return value;
+  cache = { key, tally, lowValue: { ids, stats } };
+  return cache;
 }
