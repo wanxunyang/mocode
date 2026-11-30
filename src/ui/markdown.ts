@@ -14,6 +14,7 @@
 import { getCliHighlight } from './cli-highlight-lazy.js';
 import { ui, getThemeVersion } from './theme.js';
 import { graphemeAt, displayWidth, ansiDisplayWidth, stripAnsi } from './render.js';
+import { scanPathTokens } from './path-tokens.js';
 
 /** 渲染后单个代码块的定位信息(行号为本次输出 lines[] 的 0-based 相对行)。 */
 export interface RenderedCodeBlock {
@@ -33,9 +34,11 @@ export interface RenderedCodeBlock {
 }
 
 const RESET = '\x1b[0m';
-// theme 无 italic/strike,自备(TTY 感知:!isTTY 退化为空串,同 ui.* 契约)。
+// theme 无 italic/strike/underline,自备(TTY 感知:!isTTY 退化为空串,同 ui.* 契约)。
 const ITALIC = ui.isTTY ? '\x1b[3m' : '';
 const STRIKE = ui.isTTY ? '\x1b[9m' : '';
+/** 可点对象的视觉约定:链接与正文里的文件路径统一 cyan + 下划线(见 path-tokens.ts)。 */
+const UNDERLINE = ui.isTTY ? '\x1b[4m' : '';
 
 /** 内联 token:可见文本 + 开头要套的 SGR(可叠加嵌套前缀;'' = 默认色)。 */
 interface Seg {
@@ -92,8 +95,8 @@ function findRun(text: string, ch: string, from: number, run: number): number {
   return -1;
 }
 
-/** 尝试在 from(`[`)处匹配 [text](url);成功返 {text, end=')' 后下标},否则 null。 */
-function matchLink(text: string, from: number): { text: string; end: number } | null {
+/** 尝试在 from(`[`)处匹配 [text](url);成功返 {text, url, end=')' 后下标},否则 null。 */
+function matchLink(text: string, from: number): { text: string; url: string; end: number } | null {
   let i = from + 1;
   while (i < text.length && text[i] !== ']') i++;
   if (i >= text.length) return null;
@@ -101,9 +104,10 @@ function matchLink(text: string, from: number): { text: string; end: number } | 
   i++; // 跳过 ]
   if (text[i] !== '(') return null;
   i++;
+  const urlStart = i;
   while (i < text.length && text[i] !== ')') i++;
   if (i >= text.length) return null;
-  return { text: linkText, end: i + 1 };
+  return { text: linkText, url: text.slice(urlStart, i).trim(), end: i + 1 };
 }
 
 /**
@@ -115,10 +119,23 @@ function renderInline(text: string): Seg[] {
   const segs: Seg[] = [];
   let buf = '';
   const flush = () => {
-    if (buf) {
+    if (!buf) return;
+    // 正文里的文件路径 / URL 染 cyan+下划线:与点击命中(content.pathAt)共用 path-tokens
+    // 的同一套判据,保证「看起来能点」与「真能点」一致。只切 seg 不改文本,宽度不变。
+    const tokens = scanPathTokens(buf);
+    if (tokens.length === 0) {
       segs.push({ sgr: '', text: buf });
       buf = '';
+      return;
     }
+    let last = 0;
+    for (const t of tokens) {
+      if (t.start > last) segs.push({ sgr: '', text: buf.slice(last, t.start) });
+      segs.push({ sgr: ui.cyan + UNDERLINE, text: buf.slice(t.start, t.end) });
+      last = t.end;
+    }
+    if (last < buf.length) segs.push({ sgr: '', text: buf.slice(last) });
+    buf = '';
   };
   let i = 0;
   const n = text.length;
@@ -145,7 +162,11 @@ function renderInline(text: string): Seg[] {
       i++;
       continue;
     }
-    // 链接 [text](url)
+    // 链接 [text](url):只染 cyan,**不加下划线**。
+    // 下划线是本项目「能点开」的视觉约定(见下方 flush 里的路径染色),而链接在终端里点不开:
+    // 渲染后 URL 已丢弃,点击反查的是行内可见文本,label 通常是描述词而非路径。
+    // 给链接加下划线等于承诺一个做不到的交互,所以这里刻意保持无色差以外的朴素样式;
+    // 产物要可点,请写裸路径(系统提示词 ## Deliverables 规定的正是这一点)。
     if (ch === '[') {
       const m = matchLink(text, i);
       if (m) {

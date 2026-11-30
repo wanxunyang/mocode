@@ -20,6 +20,8 @@
  */
 import type { RenderedCodeBlock } from './markdown.js';
 import type { UserMessageView } from './user-message.js';
+import { displayWidth, stripAnsi } from './render.js';
+import { scanPathTokens } from './path-tokens.js';
 
 const MAX_ROWS = 20000;
 
@@ -411,6 +413,36 @@ export function codeBlockCopyAt(
         };
       }
     }
+  }
+  return null;
+}
+
+// ── 正文路径命中(点击打开产出物)────────────────────────────────────────────
+// 为什么点击时反查物理行、而不是渲染时登记坐标:登记只在 markdown 段(reflowSegments)成立,
+// 而工具结果行是 contentWrite 直写的物理行、无逻辑段,resize 后登记必然失效。反查永远基于
+// 当前行的真实文本,天然免疫 reflow / 滚动。
+// 判据与扫描逻辑在 path-tokens.ts 单点维护:markdown 染色与这里命中必须用同一套规则,
+// 否则会出现"看着能点却点不开"或"能点但没提示"。
+
+/** 纯文本下标 → 显示列(0-based,CJK 占 2)。 */
+function plainIndexToDisplayCol(plain: string, index: number): number {
+  return displayWidth(plain.slice(0, Math.max(0, Math.min(index, plain.length))));
+}
+
+/**
+ * 命中某绝对行、某显示列上的路径/URL。
+ *
+ * 返回原始 token 与它在当前行上的显示列区间(半开),供点击后交给 openExternal;
+ * 未命中返 null。col 为 0-based 显示列(与 codeBlockCopyAt 同口径)。
+ */
+export function pathAt(absLine: number, col: number): { raw: string; colStart: number; colEnd: number } | null {
+  const line = lineAt(absLine);
+  if (!line) return null;
+  const plain = stripAnsi(line);
+  for (const token of scanPathTokens(plain)) {
+    const colStart = plainIndexToDisplayCol(plain, token.start);
+    const colEnd = colStart + displayWidth(token.raw);
+    if (col >= colStart && col < colEnd) return { raw: token.raw, colStart, colEnd };
   }
   return null;
 }

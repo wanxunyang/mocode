@@ -21,6 +21,7 @@ import * as content from '../content.js';
 import * as mouse from '../mouse.js';
 import { setMaxCols } from '../batch.js';
 import { copyToClipboard } from '../clipboard.js';
+import { openExternal } from '../open-external.js';
 import { t } from '../../i18n/index.js';
 import type { StatusBarData } from '../layout-types.js';
 import { state } from './state.js';
@@ -450,6 +451,45 @@ function handleMouseEvent(e: mouse.MouseEvent): void {
     const absClick = state.selection.anchorLine; // 起止同行同列,取任一;未拖动时 line = anchor = end
     const colClick = state.selection.anchorCol;
     const inStickyBanner = e.row === 1 && state.scrollOffset > 0 && content.lastUserMessageBefore(absClick);
+    // 产出物路径点击:命中一行里的文件/目录/URL → 系统默认程序打开。
+    // 必须排在 activateUserMessage 之前——用户消息气泡里也常带路径,先开文件比"重发该消息"更符合点击意图。
+    // 也排在 batch 摘要命中之前:批量摘要行是"展开/折叠",点具体路径更具体。
+    if (!inStickyBanner) {
+      const pathHit = content.pathAt(absClick, colClick);
+      if (pathHit) {
+        const result = openExternal(pathHit.raw);
+        state.selection = null;
+        // 复用复制按钮的瞬时针闪:打开成功给一次视觉确认,失败也要有反馈(否则点了没反应像卡死)。
+        const flash = {
+          absLine: absClick,
+          colStart: pathHit.colStart,
+          colEnd: pathHit.colEnd,
+          until: Date.now() + (result.ok ? 900 : 2500),
+        };
+        state.copyFlash = flash;
+        repaintViewport();
+        setTimeout(
+          () => {
+            if (state.copyFlash !== flash) return;
+            state.copyFlash = null;
+            repaintViewport();
+          },
+          result.ok ? 900 : 2500,
+        ).unref?.();
+        if (!result.ok) {
+          // 失败原因写明:not-found / blocked(可执行文件)/ spawn-failed。走内容区一行提示,不弹窗。
+          const reason =
+            result.reason === 'not-found'
+              ? `文件不存在: ${result.target}`
+              : result.reason === 'blocked'
+                ? `拒绝直接执行可执行文件: ${result.target}`
+                : `无法拉起系统打开器: ${result.target}`;
+          contentWrite(`\n${ui.dim}${reason}${ui.reset}\n`);
+        }
+        repaint();
+        return;
+      }
+    }
     if (!inStickyBanner && activateUserMessage(absClick)) {
       repaint();
       return;

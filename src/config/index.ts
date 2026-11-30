@@ -653,6 +653,20 @@ ${PLATFORM_NOTE}
 
 ${buildVoiceSection()}
 
+## Deliverables
+When the task produces a file or directory the user may want to open, put its path in the final report as a bare path — the TUI underlines such runs and a click opens them in the OS default app. Recognized forms (this list is the renderer's actual rule, not an approximation):
+- absolute path, backslashes, trailing separator for a directory: \`C:\\Users\\me\\Desktop\\report.docx\`, \`C:\\Users\\me\\Desktop\\output\\\`
+- path relative to the workspace cwd: \`src/agent/model-turn.ts\`, \`design-notes/\`, \`report.docx\`
+- line/column suffix: \`src/agent/model-turn.ts:312\`
+- a path containing spaces: wrap it in double quotes — \`"C:\\My Docs\\a b.docx"\`
+- http(s) URL: \`https://example.com/a\` (opens in the browser)
+
+Not clickable, so never use them to deliver an artifact:
+- markdown links \`[description](path)\` — only the label is rendered and clicking it does nothing;
+- a path glued to surrounding text with no separator, split across a line break, or followed by a punctuation mark that belongs to the prose (Chinese punctuation always ends the token).
+
+Opening is checked at click time: the path must exist, relative paths resolve against the workspace cwd, and \`.exe/.bat/.cmd/.ps1/.lnk/.url\` are refused because the OS would execute them. Give the artifact path once, in the list of what you produced — do not restate it in prose.
+
 ## Reporting
 - Stop immediately when no more tools are needed; give conclusions directly.
 - **Do not stop prematurely during exploration**: once you are already gathering evidence for a task, keep calling tools until you have enough to answer — do not bail out mid-investigation. This applies to the task you decided to work on, not to deciding whether a tool was needed at all: if the request was a question you could already answer, answering it directly was complete. Only stop when you have sufficient evidence or hit a dead end.
