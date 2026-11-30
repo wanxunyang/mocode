@@ -89,3 +89,19 @@ test('正常 markdown 仍然渲染成对应结构', () => {
   assert.match(html, /<ul><li>一项<\/li><li>两项<\/li><\/ul>/);
   assert.match(html, /<table>/);
 });
+
+test('表格紧贴上一段文字（无空行）也必须渲染成表', () => {
+  // 模型经常把表直接接在说明文字下面，中间不放空行。上一版段落分支不认识表头，
+  // 会把表头和每一行都吞进同一个 <p>，整张表变成一串竖线正文（真实样本见 b1265）。
+  const cases = [
+    '持仓如下：\n| 名称 | 市值 |\n| --- | --- |\n| 沪深300 | 4114 |',
+    '**大小这一侧：量出来的真实数字**\n| | chars | ≈token |\n|---|---|---|\n| 旧 | 394 | 99 |',
+    '| a | b |\n|---|---|\n| 1 | 2 |\n表格后面的说明。',
+  ];
+  for (const text of cases) {
+    const { hung, html } = renderInChild(text);
+    assert.equal(hung, false, `渲染 ${JSON.stringify(text)} 卡死`);
+    assert.match(html, /<table>/, `${JSON.stringify(text)} 没有渲染出表格：${html.slice(0, 200)}`);
+    assert.doesNotMatch(html, /\|/, '表格行不该以竖线正文残留');
+  }
+});

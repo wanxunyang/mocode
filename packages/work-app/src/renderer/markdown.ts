@@ -172,15 +172,10 @@ function parseBlocks(input: string, options: Required<RenderOptions>): string {
     }
 
     // 表格
-    if (/^\s*\|.+\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(lines[i + 1]!)) {
-      const headerCells = splitTableRow(line);
-      i += 2; // 跳过 header + 分隔行
-      const bodyRows: string[][] = [];
-      while (i < lines.length && /^\s*\|.+\|\s*$/.test(lines[i]!)) {
-        bodyRows.push(splitTableRow(lines[i]!));
-        i += 1;
-      }
-      out.push(renderTable(headerCells, bodyRows));
+    const table = matchTable(lines, i);
+    if (table) {
+      out.push(renderTable(table.header, table.rows));
+      i = table.next;
       continue;
     }
 
@@ -194,7 +189,7 @@ function parseBlocks(input: string, options: Required<RenderOptions>): string {
 
     // 段落
     const para: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !/^(#{1,6}\s|>\s?|\s*[-*+]\s|\s*\d+\.\s|\u0000CODE)/.test(lines[i]!)) {
+    while (i < lines.length && lines[i]!.trim() && !/^(#{1,6}\s|>\s?|\s*[-*+]\s|\s*\d+\.\s|\u0000CODE)/.test(lines[i]!) && !startsTable(lines, i)) {
       para.push(lines[i]!);
       i += 1;
     }
@@ -216,6 +211,40 @@ function parseBlocks(input: string, options: Required<RenderOptions>): string {
   }
 
   return out.join('\n');
+}
+
+/** 表格行：首尾都有竖线（`| a | b |`）。分隔行可以省外侧竖线，所以判定分开写。 */
+function isTableRow(line: string): boolean {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+/** 表格分隔行：`|---|---|`、`| :--- | ---: |`，也允许省掉收尾竖线。 */
+function isTableSeparator(line: string): boolean {
+  return /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/.test(line);
+}
+
+/**
+ * 这一行是否是一张表的表头（下一行是分隔行）。
+ *
+ * 段落分支必须靠它刹车：模型经常把表格**紧贴**在说明文字下面，中间不放空行 ——
+ * 上一版只按 `\|` 判表格、段落却不认识表格，于是表头和每一行都被当成正文吞进
+ * 同一个 `<p>`，整张表消失（历史真实样本 `b1265`：`**大小这一侧…**` 下一行直接是表头）。
+ */
+function startsTable(lines: string[], at: number): boolean {
+  return at + 1 < lines.length && isTableRow(lines[at]!) && isTableSeparator(lines[at + 1]!);
+}
+
+/** 命中一张完整的表：表头 + 分隔行 + 连续数据行。返回 null 表示这里不是表。 */
+function matchTable(lines: string[], at: number): { header: string[]; rows: string[][]; next: number } | null {
+  if (!startsTable(lines, at)) return null;
+  const header = splitTableRow(lines[at]!);
+  let i = at + 2;
+  const rows: string[][] = [];
+  while (i < lines.length && isTableRow(lines[i]!)) {
+    rows.push(splitTableRow(lines[i]!));
+    i += 1;
+  }
+  return { header, rows, next: i };
 }
 
 function splitTableRow(line: string): string[] {
