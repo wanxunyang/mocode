@@ -1341,7 +1341,7 @@ textarea::placeholder { color: var(--text-subtle); }
  * 结构 / 交互在 renderer.ts 的 syncConvRail。
  *
  * 位置:挂在 .thread 上(不是 #conversation 里),所以**固定不随内容滚**;
- *   横向靠**侧栏那侧**:命中区铺满整条左侧留白(--gutter-x),
+ *   横向靠**侧栏那侧**:命中区占左侧留白的左 2/3,
  *   但线条本身贴留白左沿(--rail-inset),而不是居中在留白正中 ——
  *   居中时离正文太近、看着像会话的一部分,贴着侧栏才读得出它是个导航条。
  * 交互:悬停只放大线条 + 弹气泡(**不滚动会话**),点击某条线才跳到那条提问,
@@ -1367,12 +1367,13 @@ textarea::placeholder { color: var(--text-subtle); }
   top: var(--space-2xl);
   /* 轨道锚在 .thread 上，而 .thread 的下边界就是输入卡上沿 —— 不再需要知道输入卡多高。 */
   bottom: var(--space-2xl);
-  /* 命中区铺满整条左侧留白(--gutter-x 宽),而不是只包住那几像素的点:
-   * 鼠标落在留白里任何位置都算「在轨道上」,气泡才谈得上好触发。
+  /* 命中区只占留白左 2/3,不铺满整条留白:
+   * 铺满时鼠标刚离开正文就落在轨道上,气泡/放大无缘无故被触发 ——
+   * 留白靠正文的那 1/3 必须让出来,算「已经进了正文区」。
    * 线条本身靠左(align-items:flex-start + --rail-inset)贴近侧栏,
-   * 贴在留白边上但不贴死窗口。 */
+   * 所以缩小命中区**不影响线条位置**,只是右侧不再触发。 */
   left: 0;
-  width: var(--gutter-x);
+  width: calc(var(--gutter-x) * 2 / 3);
   padding: 12px 0 12px var(--rail-inset);
   display: flex;
   flex-direction: column;
