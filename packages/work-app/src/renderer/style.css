@@ -676,16 +676,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
   animation: fade-in var(--dur-micro) var(--ease-out) both;
 }
 .composer-queue-preview.hidden { display: none; }
-/* 「下一步」候选条：任务结束后贴在输入卡上方的一行胶囊按钮，点一下填进输入框（不发送）。
-   与排队行同一位置与高度基准，但允许换行（候选是"选项"而非"状态"，截断比换行更难读）。
-   背景沿用排队行的极淡 sunken 色带 + transparent 混合：壁纸态跟着透，不透的只有文字面，
-   因此不需要登记进 :root[data-wallpaper="on"] 的半透明卡片名单。 */
-.composer-suggestions-row { flex-wrap: wrap; align-items: center; gap: var(--space-2xs); padding: 2px var(--space-sm); border-radius: var(--radius-md); background: color-mix(in oklab, var(--surface-sunken) 55%, transparent); pointer-events: auto; }
-.composer-suggestions-row.hidden { display: none; }
-.composer-suggestions-tag { flex: none; padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; line-height: 18px; }
-.composer-suggestion { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 0 8px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
-.composer-suggestion:hover { background: var(--surface-sunken); border-color: var(--border-default); }
-.composer-suggestion:focus-visible { outline-offset: 1px; }
+
 
 /* ── 空状态下的 chip 行（工作空间） ─────────────────────── */
 .empty-chips { width: var(--empty-col-w); margin-top: var(--space-xs); display: flex; gap: var(--space-2xs); justify-content: flex-start; pointer-events: auto; }
@@ -1291,6 +1282,17 @@ textarea::placeholder { color: var(--text-subtle); }
    宽度随正文列（= .conversation 内容盒 = 与 .composer 同宽），不需要自己再算 gutter。
    不放进 grid 第 2 行 —— 那一行在没改文件的轮次里是空的，但空行仍会吃两次 row-gap。 */
 .message-changes { margin-top: var(--space-sm); }
+/* ── 本轮「下一步」候选 ─────────────────────────────────────
+ * 跟着那一轮助手消息走：正文与「本轮改动」卡之后，属于这一轮回答的收尾。
+ * 只给选项、不给标题 —— 一排胶囊本身就表达「可以接着问这些」，
+ * 再加一行「下一步」只会多占一行文字而没有多给信息。
+ * 点一下把原文填进输入框（不发送），按不按回车仍归用户。 */
+.message-suggestions { margin-top: var(--space-xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+/* 入场动画只播一次：A 档先出、LLM 档随后原地替换时不该再闪一遍。 */
+.message-suggestions.is-entering { animation: plan-in var(--dur-short) var(--ease-out) both; }
+.suggestion-chip { max-width: 100%; padding: 3px 10px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
+.suggestion-chip:hover { background: var(--surface-sunken); border-color: var(--border-default); }
+.suggestion-chip:focus-visible { outline-offset: 1px; }
 .changes-bar-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
 /* 入场动画只在卡片第一次出现时播：容器带 is-entering，折叠 / 展开的重画不该再闪一次。 */
 .message-changes.is-entering .changes-bar-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
@@ -1362,18 +1364,24 @@ textarea::placeholder { color: var(--text-subtle); }
   --rail-gap: 6px;
   /* 线条左沿到留白左沿的距离:贴近侧栏,但不贴死。 */
   --rail-inset: 10px;
+  /* 线条基础长度 + 最大放大倍数,与 renderer.ts 的 RAIL_LINE_W / RAIL_MAGNIFY_BOOST 一致。
+   * 命中区宽度由这两个值派生 —— 以后调长度或放大强度,触发范围自动跟着走。 */
+  --rail-line-w: 9px;
+  --rail-magnify-scale: 3.4;
+  /* 命中区 = 线条最宽时的右沿 + 2px 余量:鼠标还看得见线条就还算在轨道上,
+   * 出了这个范围就是正文区,不再触发放大与气泡。 */
+  --rail-hover-w: calc(var(--rail-inset) + var(--rail-line-w) * var(--rail-magnify-scale) + 2px);
   position: absolute;
   z-index: var(--z-raised);
   top: var(--space-2xl);
   /* 轨道锚在 .thread 上，而 .thread 的下边界就是输入卡上沿 —— 不再需要知道输入卡多高。 */
   bottom: var(--space-2xl);
-  /* 命中区只占留白左 2/3,不铺满整条留白:
-   * 铺满时鼠标刚离开正文就落在轨道上,气泡/放大无缘无故被触发 ——
-   * 留白靠正文的那 1/3 必须让出来,算「已经进了正文区」。
+  /* 命中区只覆盖线条自己那一窄条,不铺满整条留白:
+   * 铺满时鼠标刚离开正文就落在轨道上,气泡/放大无缘无故被触发。
    * 线条本身靠左(align-items:flex-start + --rail-inset)贴近侧栏,
    * 所以缩小命中区**不影响线条位置**,只是右侧不再触发。 */
   left: 0;
-  width: calc(var(--gutter-x) * 2 / 3);
+  width: var(--rail-hover-w);
   padding: 12px 0 12px var(--rail-inset);
   display: flex;
   flex-direction: column;
@@ -1392,9 +1400,9 @@ textarea::placeholder { color: var(--text-subtle); }
    * 只往**右**伸长 —— transform-origin 钉在左端(left center),左边缘永远不动,
    * 放大只把右端推出去。用居中缩放(left 50% + 对称 margin)会让线向两侧同时长,
    * 看上去像在"左右乱窜"。 */
-  width: 9px;
+  width: var(--rail-line-w);
   height: 2px;
-  margin: -1px 0 0 -4.5px;
+  margin: -1px 0 0 calc(var(--rail-line-w) / -2);
   border-radius: var(--radius-full);
   background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%));
   transform: scaleX(var(--rail-scale, 1));
