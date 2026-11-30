@@ -1307,6 +1307,8 @@ textarea::placeholder { color: var(--text-subtle); }
  * 位置:挂在 .thread 上(不是 #conversation 里),所以**固定不随内容滚**;
  *   left 由 --gutter-x 派生 —— 会话列左边界就是 --gutter-x,轨道居中在这条留白里
  *   (80px 留白 → 圆点落在 40px 处),不会压到消息内容,也不会贴死窗口边。
+ * 交互:悬停只放大线条 + 弹气泡(**不滚动会话**),点击某条线才跳到那条提问,
+ *   按住拖动等同于拖滚动条(交互逻辑在 renderer.ts 的 hoverRail / jumpToRailMessage)。
  * 纵向与 .conversation 的可见区对齐:上留 --space-2xl(会话 padding-top),
  *   下留 --space-2xl(会话底边 + 它的 padding-bottom)。**轨道不需要知道输入卡多高** ——
  *   .thread 的下边界就是输入卡上沿(见 .thread 注释),圆点天然不会钻进输入卡后面。
