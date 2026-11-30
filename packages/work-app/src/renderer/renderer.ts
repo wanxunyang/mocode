@@ -2005,7 +2005,14 @@ function updateState(next: WorkState): void {
   // 放在 state 赋值之后：stashComposer 要按新列表判断旧任务是否还活着。
   const previousTask = state?.selectedTaskId;
   state = next; renderProjects(); renderTasks(); renderEmptyChips(); syncAttention();
-  if (next.selectedTaskId !== previousTask) syncComposerTo(next.selectedTaskId);
+  if (next.selectedTaskId !== previousTask) {
+    syncComposerTo(next.selectedTaskId);
+    // 排队行属于「正在看的那个任务」：换了任务就必须重画，否则上一条会话排的那句
+    // 会原样留在新建会话的输入卡上方（它只是 DOM 里的残留，并没有真的排到新任务上）。
+    // 提交 / 切任务 / 一轮收尾各有自己的 renderComposerQueue，唯独「被选中任务变了」
+    // 这条路径以前没人管 —— 新建任务因此漏过一次。
+    renderComposerQueue();
+  }
   // 空间集合或会话数变了才重取内联区要用的会话快照（内部自己判断，不额外加 IPC）。
   syncSpaceSessionCache();
   // 切空间 = 切浏览器分区 + 换一份 PTY（shell 的 cwd 绑在空间根上）。
@@ -6207,21 +6214,32 @@ function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
 /**
  * 运行中的排队行：Tab 发的那条会在本轮收尾后再跑。
  *
- * 整行卡片回答两件事——「排在后面的是哪句话」（原文最多两行）和「我不想发了」（撤回，
- * 原文回到输入框）。多条时右侧补 +N；没有排队时整行隐藏，空闲态不占位。
+ * 整行卡片回答两件事——「排在后面的是哪句话」（**只占一行**，超出省略号；完整原文走悬停
+ * 气泡）和「我不想发了」（撤回，原文回到输入框）。多条时右侧补 +N；没有排队时整行隐藏。
+ *
+ * 为什么不让正文自己长成两行：这条卡在输入卡正上方，排一条长消息就把输入框整体顶下去一次，
+ * 每排一次跳一下。行高恒定为一行（18px），信息密度交给 hover（showQueuePreview）。
  */
 function renderComposerQueue(): void {
+  // 重画即换内容：旧的全文气泡不能留着挂在上一条排队的原文上。
+  hideQueuePreview();
   const viewing = viewingTaskId();
   const queued = (viewing ? streams.get(viewing)?.queuedMessages : undefined) ?? [];
   composerQueue.classList.toggle('hidden', queued.length === 0);
-  if (!queued.length) { composerQueue.replaceChildren(); composerQueue.removeAttribute('title'); return; }
+  if (!queued.length) { composerQueue.replaceChildren(); return; }
   const [first, ...rest] = queued;
   const tag = document.createElement('span');
   tag.className = 'composer-queue-tag';
   tag.textContent = t('composer.queuedBadge');
+  const full = first.text || t('composer.queueUnknown');
   const text = document.createElement('span');
   text.className = 'composer-queue-text';
-  text.textContent = first.text || t('composer.queueUnknown');
+  text.textContent = full;
+  // 只有真被截断时才值得弹全文：一行放得下就没什么可看的，浮层反而挡视线。
+  text.addEventListener('pointerenter', () => {
+    if (text.scrollWidth > text.clientWidth + 1) showQueuePreview(composerQueue, full);
+  });
+  text.addEventListener('pointerleave', hideQueuePreview);
   const nodes: HTMLElement[] = [tag, text];
   // 撤回只针对行里显示的这条（队首）。排在后面的点了 +N 里的那条之前不动它。
   const retract = document.createElement('button');
@@ -6239,8 +6257,41 @@ function renderComposerQueue(): void {
     nodes.push(more);
   }
   composerQueue.replaceChildren(...nodes);
-  // 悬停看全部排队内容（截断后正文看不全时靠它）。
-  composerQueue.title = queued.map((item) => item.text || t('composer.queueUnknown')).join('\n');
+}
+
+/**
+ * 排队行的悬停全文。
+ *
+ * 行内只有一行省略号，完整原文在这里展开。用自建浮层而不是原生 title：title 要等约 1 秒、
+ * 不换行、也不能控制位置（行本身在窗口底部，title 常常压到输入卡上）。
+ *
+ * pointer-events: none 让浮层永不吃鼠标 —— 否则鼠标一移进浮层就 pointerleave，来回闪。
+ * 位置固定贴在排队行**上方**：它下面是用户正要打字的输入框，往下弹等于挡路。
+ */
+let queuePreviewEl: HTMLElement | null = null;
+
+function hideQueuePreview(): void {
+  queuePreviewEl?.classList.add('hidden');
+}
+
+function showQueuePreview(anchor: HTMLElement, text: string): void {
+  if (!queuePreviewEl) {
+    const bubble = document.createElement('div');
+    bubble.className = 'composer-queue-preview hidden';
+    bubble.setAttribute('role', 'tooltip');
+    document.body.append(bubble);
+    queuePreviewEl = bubble;
+  }
+  queuePreviewEl.textContent = text;
+  queuePreviewEl.classList.remove('hidden');
+  // 必须先显示再量尺寸：隐藏状态下 getBoundingClientRect 全为 0，算不出该贴到哪。
+  const rect = anchor.getBoundingClientRect();
+  const box = queuePreviewEl.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - box.width - margin));
+  const top = Math.max(margin, rect.top - box.height - 6);
+  queuePreviewEl.style.left = `${Math.round(left)}px`;
+  queuePreviewEl.style.top = `${Math.round(top)}px`;
 }
 
 /**

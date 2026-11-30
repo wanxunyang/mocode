@@ -640,16 +640,42 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .composer-mode-row.hidden { display: none; }
 .composer-mode-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 500; }
 .composer-mode-badge .icon { width: 13px; height: 13px; }
-/* 运行中的排队行：一行文字 —— 「下一轮」标签 + 待跑消息原文（最多两行）+ 撤回按钮。
+/* 运行中的排队行：一行文字 —— 「下一轮」标签 + 待跑消息原文（**只占一行，超出省略号**）+ 撤回按钮。
+   单行是刻意的：这条卡在输入卡上方，多行会把输入框整体顶下去；原文看不全时 hover 弹全文
+   （见 renderer.ts 的 showQueuePreview），而不是靠行本身长高。
    pointer-events 必须显式打开：.composer-area 整块是 none（只有输入卡自己接鼠标）。
    不带描边、不读成消息气泡，但也不再完全无底：给一条极淡的 sunken 色横带，
    让「还有一条排着」在输入卡上方看得见（壁纸态跟着透，不透的只有文字面）。 */
 .composer-queue-row { display: flex; align-items: flex-start; gap: var(--space-2xs); padding: 2px var(--space-sm); border: 0; border-radius: var(--radius-md); background: color-mix(in oklab, var(--surface-sunken) 55%, transparent); color: var(--text-muted); font-size: var(--text-2xs); line-height: 18px; pointer-events: auto; }
 .composer-queue-row.hidden { display: none; }
 .composer-queue-tag { flex: none; display: inline-block; padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-raised); font-weight: 500; line-height: 18px; }
-.composer-queue-text { flex: 1 1 auto; min-width: 0; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* 只占一行：超出用省略号，完整原文交给 hover 气泡（.composer-queue-preview）。 */
+.composer-queue-text { flex: 1 1 auto; min-width: 0; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-queue-retract { flex: none; display: inline-block; padding: 0 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; line-height: 18px; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .composer-queue-retract:hover { background: var(--surface-sunken); color: var(--text-default); }
+/* 排队行的悬停全文：行内只有一行省略号，完整原文贴在这条横带**上方**（下面是要打字的输入框）。
+ * pointer-events: none 让浮层永不吃鼠标，否则一移进去就 pointerleave、来回闪；
+ * position: fixed 由 JS 定 left/top，理由见 renderer.ts 的 showQueuePreview 注释。 */
+.composer-queue-preview {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  width: min(520px, calc(100vw - 24px));
+  max-height: 40vh;
+  overflow: hidden;
+  padding: var(--space-2xs) var(--space-xs);
+  border: var(--rule-hair);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--text-default);
+  box-shadow: var(--shadow-raised);
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  animation: fade-in var(--dur-micro) var(--ease-out) both;
+}
+.composer-queue-preview.hidden { display: none; }
 
 /* ── 空状态下的 chip 行（工作空间） ─────────────────────── */
 .empty-chips { width: var(--empty-col-w); margin-top: var(--space-xs); display: flex; gap: var(--space-2xs); justify-content: flex-start; pointer-events: auto; }
