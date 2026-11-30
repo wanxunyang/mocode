@@ -519,6 +519,21 @@ function usageHeatmap(days: Array<Record<string, unknown>>, selectedDay: string)
 }
 
 /**
+ * 横向滚动区默认停在最右端 = 最新的一天。
+ *
+ * 热力图与按天图的画布宽度是内联样式算出来的，写 innerHTML 之后同步量得到；
+ * 但面板若还没布局（刚切 tab、容器仍是 hidden），scrollWidth 会读成 0，此时盲设
+ * scrollLeft 等于没设 —— 用户一进来看到的是一年前那片空网格（一年 53 列，视口只露出
+ * 最早的 ~6 列）。所以量到 0 再等一帧补一次。往左拖永远是看更早的日子。
+ */
+function scrollToLatest(scroll: HTMLElement | null): void {
+  if (!scroll) return;
+  const toEnd = (): void => { scroll.scrollLeft = scroll.scrollWidth; };
+  toEnd();
+  if (scroll.scrollWidth === 0) requestAnimationFrame(toEnd);
+}
+
+/**
  * 给环形图与日柱状图挂交互；重绘时整块 innerHTML 换掉，监听随旧节点一起回收。
  *
  * 两种图都只改自己那块明细文案，不重新请求：数据已在 DOM 的 data-* 里。
@@ -564,10 +579,10 @@ function attachUsageCharts(container: HTMLElement): void {
     // 必须在写入 innerHTML 之后同步做 —— 画布宽度是内联样式算出来的，此时才量得准。
     const scroll = columns.querySelector<HTMLElement>('[data-usage-line-scroll]');
     const pickedHit = columns.querySelector<HTMLElement>('.usage-line-hit.is-selected');
-    if (scroll) {
-      scroll.scrollLeft = pickedHit
-        ? pickedHit.offsetLeft + pickedHit.offsetWidth / 2 - scroll.clientWidth / 2
-        : scroll.scrollWidth;
+    if (pickedHit && scroll) {
+      scroll.scrollLeft = pickedHit.offsetLeft + pickedHit.offsetWidth / 2 - scroll.clientWidth / 2;
+    } else {
+      scrollToLatest(scroll);
     }
     const plot = columns.querySelector<HTMLElement>('.usage-line-plot');
     const bars = Array.from(columns.querySelectorAll<HTMLButtonElement>('[data-usage-line-hit]'));
@@ -602,6 +617,8 @@ function attachHeatmap(
 ): void {
   const box = container.querySelector<HTMLElement>('[data-usage-day-detail]');
   if (!box) return;
+  // 一进面板就停在最右（最近的一周 / 一个月），往左拖才是更早的日子。
+  scrollToLatest(container.querySelector<HTMLElement>('.usage-heat-scroll'));
   const byDay = new Map(days.map((row) => [str(row.day), row]));
   const cells = Array.from(container.querySelectorAll<HTMLButtonElement>('.usage-heat-cell[data-day]'));
   cells.forEach((cell) =>
