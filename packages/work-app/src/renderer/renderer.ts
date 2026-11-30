@@ -2052,6 +2052,9 @@ function clearWorkspace(): void {
   setRunning(false);
   renderStatus(IDLE_STATUS);
   syncComposerTo(state?.selectedTaskId);
+  // 会话区清空 = 换了一条会话看：排队行必须跟着重画。它的内容属于「正在看的任务」，
+  // 不是全局状态，留着旧 DOM 就会让上一条会话排的那句挂在新会话的输入卡上方。
+  renderComposerQueue();
   updateContextUsage(null);
   refreshTokenUsage();
 }
@@ -6211,6 +6214,9 @@ function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
   renderComposerPreferences();
 }
 
+/** 排队行悬停全文的浮层；惰性创建，见 showQueuePreview。 */
+let queuePreviewEl: HTMLElement | null = null;
+
 /**
  * 运行中的排队行：Tab 发的那条会在本轮收尾后再跑。
  *
@@ -6235,11 +6241,6 @@ function renderComposerQueue(): void {
   const text = document.createElement('span');
   text.className = 'composer-queue-text';
   text.textContent = full;
-  // 只有真被截断时才值得弹全文：一行放得下就没什么可看的，浮层反而挡视线。
-  text.addEventListener('pointerenter', () => {
-    if (text.scrollWidth > text.clientWidth + 1) showQueuePreview(composerQueue, full);
-  });
-  text.addEventListener('pointerleave', hideQueuePreview);
   const nodes: HTMLElement[] = [tag, text];
   // 撤回只针对行里显示的这条（队首）。排在后面的点了 +N 里的那条之前不动它。
   const retract = document.createElement('button');
@@ -6257,6 +6258,13 @@ function renderComposerQueue(): void {
     nodes.push(more);
   }
   composerQueue.replaceChildren(...nodes);
+  // 悬停看全文：只在正文真被压成省略号时才弹 —— 一行放得下就没什么可看的，浮层反而挡视线。
+  // 监听挂在整行上而不是 .composer-queue-text 上：文字可点区域只有那几个字高，鼠标稍微偏到
+  // 行内留白就 pointerleave，浮层会抖。
+  composerQueue.onpointerenter = () => {
+    if (text.scrollWidth > text.clientWidth + 1) showQueuePreview(composerQueue, full);
+  };
+  composerQueue.onpointerleave = () => hideQueuePreview();
 }
 
 /**
@@ -6268,8 +6276,6 @@ function renderComposerQueue(): void {
  * pointer-events: none 让浮层永不吃鼠标 —— 否则鼠标一移进浮层就 pointerleave，来回闪。
  * 位置固定贴在排队行**上方**：它下面是用户正要打字的输入框，往下弹等于挡路。
  */
-let queuePreviewEl: HTMLElement | null = null;
-
 function hideQueuePreview(): void {
   queuePreviewEl?.classList.add('hidden');
 }
