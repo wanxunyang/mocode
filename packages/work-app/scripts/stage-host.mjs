@@ -93,18 +93,35 @@ function collectClosure(entries) {
   return { resolved, missing };
 }
 
+/**
+ * 包内只给 node 调试用的死重，运行时一律读不到：
+ *  - `*.map`（sourcemap）：attachments 与 host 都是编译产物直跑，没有 source map 解析者。
+ *    全仓库这一项就 100MB+，删掉不影响任何堆栈可读性。
+ *  - pdfjs-dist 的 `build/`：attachments.ts 只 require `legacy/build/pdf.js`（同一份逻辑的
+ *    legacy 版本，为老 Node 保留了语法降级），`build/` 那份永远不会被加载。
+ */
+function shouldSkipFile(sourceDir, source) {
+  const name = path.basename(source);
+  if (name.endsWith('.map')) return true;
+  const relative = path.relative(sourceDir, source);
+  return relative === path.join('build') || relative.startsWith(`build${path.sep}`);
+}
+
 function copyPackage(name, sourceDir) {
   const destination = path.join(stageRoot, 'node_modules', ...name.split('/'));
   mkdirSync(path.dirname(destination), { recursive: true });
   // 嵌套 node_modules 的依赖会各自独立入 stage，这里不拷进去 —— 避免同一份包出现两遍，
   // 也避免把 excluded 的包从嵌套位置漏回来。
+  const isPdfjs = name === 'pdfjs-dist';
   cpSync(sourceDir, destination, {
     recursive: true,
     filter: (source) => {
-      if (!statSync(source).isDirectory()) return true;
+      if (!statSync(source).isDirectory()) return !shouldSkipFile(sourceDir, source);
       const relative = path.relative(sourceDir, source);
       if (!relative) return true;
-      return !relative.split(path.sep).includes('node_modules');
+      if (relative.split(path.sep).includes('node_modules')) return false;
+      // pdfjs 只走 legacy/build，另一份 build/ 是纯死重（12MB）。
+      return !(isPdfjs && relative === 'build');
     },
   });
 }
