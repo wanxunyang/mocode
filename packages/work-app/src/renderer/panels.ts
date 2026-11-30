@@ -921,7 +921,7 @@ function ensureGraphModal(): GraphModal {
         <div class="memory-graph-canvas" data-graph-canvas></div>
         <aside class="memory-graph-side" data-graph-side></aside>
       </div>
-      <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}<span class="memory-graph-legend-hint">${api.escapeHtml(api.t('memory.graphHint'))}</span></div>
+      <div class="memory-graph-legend"><span class="memory-graph-dot memory-scope-project"></span>${api.escapeHtml(api.t('memory.graphLegendProject'))}<span class="memory-graph-dot memory-scope-global"></span>${api.escapeHtml(api.t('memory.graphLegendGlobal'))}</div>
     </div>`;
   const onKey = (event: KeyboardEvent): void => {
     if (event.key === 'Escape') {

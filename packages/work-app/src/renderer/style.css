@@ -1342,13 +1342,17 @@ textarea::placeholder { color: var(--text-subtle); }
   position: absolute;
   left: 50%;
   top: 50%;
-  /* 横向短线:固定高度避免相邻项目重叠,长度由鼠标距离渐进变化。 */
+  /* 横向短线:固定高度避免相邻项目重叠,长度由鼠标距离渐进变化。
+   * 只往**右**伸长 —— transform-origin 钉在左端(left center),左边缘永远不动,
+   * 放大只把右端推出去。用居中缩放(left 50% + 对称 margin)会让线向两侧同时长,
+   * 看上去像在"左右乱窜"。 */
   width: 9px;
   height: 2px;
   margin: -1px 0 0 -4.5px;
   border-radius: var(--radius-full);
   background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%));
   transform: scaleX(var(--rail-scale, 1));
+  transform-origin: left center;
   transition: background var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
 }
 .conv-rail-dot:hover::before { background: color-mix(in oklab, var(--border-strong) calc(100% - var(--rail-tone-strength, 0%)), var(--text-strong) var(--rail-tone-strength, 0%)); }
@@ -2855,7 +2859,7 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .mg-edge-label { font-size: 9px; fill: var(--color-subtle); font-family: var(--font-outlier); pointer-events: none; opacity: 0; transition: opacity var(--dur-micro) var(--ease-out); }
 .mg-edge-group.is-active .mg-edge-label { opacity: 1; }
 .mg-empty { fill: var(--color-subtle); font-size: 14px; }
-.memory-graph-legend { display: flex; align-items: center; gap: 6px; margin-top: var(--space-2xs); font-size: var(--text-2xs); color: var(--color-subtle); }
+.memory-graph-legend { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: var(--space-2xs); font-size: var(--text-2xs); color: var(--color-subtle); }
 .memory-graph-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); }
 .memory-graph-dot.memory-scope-global { background: var(--color-warn); margin-left: var(--space-xs); }
 .memory-graph-side { min-height: 120px; max-height: 560px; overflow: auto; padding: var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-sunken); font-size: var(--text-xs); }
