@@ -5435,6 +5435,9 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
     stream.pendingApproval = stream.running ? recovery.pendingApproval : null;
     stream.startedAt = recovery.startedAt;
     stream.interrupted = recovery.interrupted === true && !stream.running;
+    // 「下一步」候选随会话持久化（每个会话只留最后一份）：关掉应用再打开，
+    // 最后那一轮回答的推荐仍挂在它自己的尾部，不必重新问一遍模型。
+    stream.suggestions = recovery.suggestions?.items.length ? recovery.suggestions : null;
     // 恢复日志里的 user 记录数 = 这个任务已落盘的轮数：后续提交的序号从这里接着数。
     stream.userRecords = recovery.items.filter((item) => item.kind === 'user').length;
     if (stream.interrupted) stream.items.push({ kind: 'error', message: t('main.task.staleRun') });

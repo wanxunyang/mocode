@@ -520,6 +520,62 @@ test('compactRecoveryLog 只删 live_usage 行、保留最后一条，且不改�
     assert.equal(snapshot.contextUsage?.percent, 59);
   }));
 
+test('「下一步」候选随会话持久化：同一轮只留最后一份，重启后仍能恢复', () =>
+  withRoot((root) => {
+    const log = recoveryLog(root, 'task-suggest');
+    log.user('加一个导出功能');
+    log.event(event('run_started'));
+    log.event(event('text_delta', { text: '已加好。' }));
+    log.event(event('run_completed'));
+    // A 档规则候选先到、LLM 档后到覆盖：落盘也是「后者替换前者」，不按轮累积。
+    log.event(
+      event('suggestions', {
+        items: [{ text: '给导出补测试', label: '补测试', source: 'rules' }],
+        tier: 'rules',
+      }),
+    );
+    log.event(
+      event('suggestions', {
+        items: [
+          { text: '给导出补测试', label: '补测试', source: 'llm' },
+          { text: '提交改动', label: '提交改动', source: 'llm' },
+        ],
+        tier: 'tail',
+      }),
+    );
+
+    const snapshot = readRecovery(root, 'task-suggest');
+    assert.ok(snapshot);
+    // 候选不进 items：它是挂在助手消息尾部的附属块，不是转录内容。
+    assert.deepEqual(
+      snapshot.items.map((item) => item.kind),
+      ['user', 'text'],
+    );
+    assert.deepEqual(snapshot.suggestions, {
+      items: [
+        { text: '给导出补测试', label: '补测试' },
+        { text: '提交改动', label: '提交改动' },
+      ],
+      tier: 'tail',
+    });
+  }));
+
+test('新一轮开跑即作废上一轮的候选：恢复时不会把它挂到新回答下面', () =>
+  withRoot((root) => {
+    const log = recoveryLog(root, 'task-suggest-stale');
+    log.user('第一轮');
+    log.event(event('run_started'));
+    log.event(event('text_delta', { text: '第一轮回答' }));
+    log.event(event('run_completed'));
+    log.event(event('suggestions', { items: [{ text: '接着做 A' }], tier: 'rules' }));
+    log.user('第二轮');
+    log.event(event('run_started'));
+    log.event(event('text_delta', { text: '第二轮回答' }));
+
+    // 第二轮还没产出候选：旧那一份必须已经作废，否则会被误读成这一轮的建议。
+    assert.equal(readRecovery(root, 'task-suggest-stale')?.suggestions, null);
+  }));
+
 test('compactRecoveryLogs 扫描 root/task-recovery 并对超阈值日志瘦身', () =>
   withRoot(async (root) => {
     const file = path.join(root, 'task-recovery', 'task-scan.jsonl');

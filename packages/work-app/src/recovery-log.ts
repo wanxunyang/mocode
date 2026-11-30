@@ -39,6 +39,13 @@ export interface RecoverySnapshot {
   contextUsage: Record<string, unknown> | null;
   startedAt: number | null;
   pendingApproval: Record<string, unknown> | null;
+  /**
+   * 本会话最后一次「下一步」候选。
+   *
+   * 只留最后一条：投的是一条推荐，不是历史（每轮都会被新的覆盖，新一轮开跑即作废）。
+   * 不进 `items`，因为它不是转录内容，而是挂在那一轮助手消息尾部的附属块。
+   */
+  suggestions?: { items: { text: string; label: string }[]; tier: string } | null;
   /** 由主进程按任务记录补充：仅进程仍活着时才为 true。 */
   running?: boolean;
   /** 上次进程退出时仍在运行；恢复现场但不自动重跑。 */
@@ -436,6 +443,7 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
   let runOpen = false;
   let interrupted = false;
   let legacyChangesPending = false;
+  let suggestions: RecoverySnapshot['suggestions'] = null;
   const settleOpenTools = (): void => {
     for (const item of items) {
       if (item.kind !== 'tool' || item.done) continue;
@@ -463,6 +471,9 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
         pendingApproval = null;
         interrupted = false;
         runOpen = true;
+        // 新一轮开跑 = 上一轮的推荐已作废（与渲染层 run_started 同一口径），
+        // 本轮若没有再产出候选，恢复后也不该把上一轮的挂回去。
+        suggestions = null;
         break;
       }
       case 'text_delta': {
@@ -540,6 +551,18 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
         legacyChangesPending = !snapshot && typeof payload.changeSnapshotId !== 'string';
         break;
       }
+      case 'suggestions': {
+        // A 档先到、LLM 档后到覆盖同一条：只留最后一份，不按轮累积 ——
+        // 它是「这一轮刚答完可以接着问什么」，历史轮次的那份早被新一轮开跑作废了。
+        const list = Array.isArray(payload.items) ? payload.items : [];
+        const parsed = list.flatMap((item) => {
+          if (!isRecord(item) || typeof item.text !== 'string' || !item.text.trim()) return [];
+          const label = typeof item.label === 'string' && item.label.trim() ? item.label : item.text;
+          return [{ text: item.text, label }];
+        });
+        suggestions = parsed.length ? { items: parsed, tier: typeof payload.tier === 'string' ? payload.tier : 'rules' } : null;
+        break;
+      }
       case 'run_changed_files': {
         const files = changeFilesFrom(payload.files);
         if (typeof payload.changeSnapshotId === 'string') {
@@ -596,7 +619,7 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
   for (const item of items) {
     if (item.kind === 'tool') item.payload = stripRedundantToolPayload(item.payload);
   }
-  return { items, usagePercent, contextUsage, startedAt, pendingApproval, interrupted: interrupted || runOpen };
+  return { items, usagePercent, contextUsage, startedAt, pendingApproval, suggestions, interrupted: interrupted || runOpen };
 }
 
 /**
