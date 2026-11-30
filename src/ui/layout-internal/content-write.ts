@@ -2,7 +2,7 @@
 // 从 layout-internal/core.ts 按依赖分层拆出;可变运行态集中在 ./state.ts。
 
 import { stdout } from 'node:process';
-import { charWidth, truncateAnsi, ansiDisplayWidth, remapWrappedPoint } from '../render.js';
+import { charWidth, truncateAnsi, ansiDisplayWidth, remapWrappedPoint, stripAnsi } from '../render.js';
 import { ui } from '../theme.js';
 import { UserMessageView } from '../user-message.js';
 import * as content from '../content.js';
@@ -818,6 +818,14 @@ export function contentReplaceLine(absIdx: number, line: string): void {
   // 在写回缓冲前按 ANSI 可见宽度截断，确保“一条逻辑行 = 一条物理行”。
   content.replaceLine(absIdx, truncateAnsi(line, getGeo().cols));
   repaintViewport();
+}
+
+/** 取一条已提交行的**纯文本**（剥 ANSI、去尾部空白）；越界返 null。
+ *  供「回读当前行做匹配」的场景用（下一步候选块的点击命中与原地重写定位）：
+ *  绝对行号会随追加内容与 resize 漂移，行文本才是稳定锚点。 */
+export function lineTextAt(absIdx: number): string | null {
+  const line = content.lineAt(absIdx);
+  return line === null ? null : stripAnsi(line).trimEnd();
 }
 
 /** 清空内容区时通知 batch 渲染器重置(摘要行映射与展开态)。 */

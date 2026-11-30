@@ -289,7 +289,8 @@ export function buildGeminiRequest(
   // =2000 → 92 thoughts + "OK"）。auto 档动态思考上限按 flash 系 24576 保守留量。
   const thinkingAllowance = budget ?? (effort === 'auto' ? 24576 : 0);
   const generationConfig: JsonObject = {
-    maxOutputTokens: (runtimeConfig.maxTokens ?? 8192) + thinkingAllowance,
+    // overrides.maxTokens 与 OpenAI / Anthropic 两路同义:后台小请求要硬截断输出。
+    maxOutputTokens: (overrides?.maxTokens ?? runtimeConfig.maxTokens ?? 8192) + thinkingAllowance,
     temperature: 0.2,
     ...(budget === null ? {} : { thinkingConfig: { thinkingBudget: budget } }),
   };

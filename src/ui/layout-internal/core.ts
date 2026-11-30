@@ -63,7 +63,9 @@ import {
   contentReplaceLine,
   reflowContentForResize,
   flushMdSegment,
+  lineTextAt,
 } from './content-write.js';
+import { currentSuggestionBlock, suggestionIndexAtLine } from '../suggestions-block.js';
 
 export { isTuiActive, getGeo, getEffectiveContentBottom, setRegion, contentMode, isStreamingPaused } from './screen.js';
 export {
@@ -112,6 +114,7 @@ export {
   normalizeInputBoundary,
   contentReplaceLine,
   notifyContentReset,
+  lineTextAt,
 } from './content-write.js';
 
 // ── 裸 console 防御 ──
@@ -218,6 +221,11 @@ export function setPasteHandler(fn: ((text: string) => void) | null): void {
  *  传 null 注销(在 cleanup / 退出输入态时调,防下个 prompt 实例被旧回调污染)。 */
 export function setCursorChangeHandler(fn: ((line: number, col: number) => void) | null): void {
   state.cursorChangeHandler = fn;
+}
+
+/** 注册「点击内容区候选行 → 填进输入框」回调。传 null 注销(输入框关闭时)。 */
+export function setInputFillHandler(fn: ((text: string) => void) | null): void {
+  state.inputFillHandler = fn;
 }
 
 export function setOverlayMouseHandler(fn: ((e: mouse.MouseEvent) => boolean) | null): void {
@@ -451,6 +459,22 @@ function handleMouseEvent(e: mouse.MouseEvent): void {
     const absClick = state.selection.anchorLine; // 起止同行同列,取任一;未拖动时 line = anchor = end
     const colClick = state.selection.anchorCol;
     const inStickyBanner = e.row === 1 && state.scrollOffset > 0 && content.lastUserMessageBefore(absClick);
+    // 「下一步候选」行优先:整行就是一颗按钮,而且候选文本里常带文件名/命令
+    // (「给 config.ts 补测试」),若让 pathHit 先命中,点候选会变成打开文件,
+    // 与这一行的语义完全相反。故排在所有其它内容区命中之前。
+    if (!inStickyBanner) {
+      const suggestionIndex = suggestionIndexAtLine(lineTextAt, absClick);
+      if (suggestionIndex !== null) {
+        const block = currentSuggestionBlock();
+        const item = block?.items[suggestionIndex];
+        state.selection = null;
+        if (item && state.inputFillHandler) {
+          state.inputFillHandler(item.text);
+        }
+        repaint();
+        return;
+      }
+    }
     // 产出物路径点击:命中一行里的文件/目录/URL → 系统默认程序打开。
     // 必须排在 activateUserMessage 之前——用户消息气泡里也常带路径,先开文件比"重发该消息"更符合点击意图。
     // 也排在 batch 摘要命中之前:批量摘要行是"展开/折叠",点具体路径更具体。

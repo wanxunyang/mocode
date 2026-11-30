@@ -92,6 +92,14 @@ import {
 import { parseReasoningEffort } from '../llm/reasoning.js';
 import { writeConfigKeys } from '../config/file.js';
 import { generateCommitMessage } from './commit-message.js';
+import {
+  cancelSuggestions,
+  kickoffSuggestions,
+  setSuggestionListener,
+  type SuggestionOutcome,
+} from '../agent/suggestions/index.js';
+import { drainFailedCommands, recordToolOutcome, resetFailedCommands } from '../agent/suggestions/failures.js';
+import { readOpenPlanSteps } from '../agent/suggestions/plan.js';
 
 interface ApprovalWaiter {
   resolve: (result: InterventionResult) => void;
@@ -426,7 +434,9 @@ function hooksFor(runId: string): AgentHooks {
     onToolHeader: (tool) => emit('tool_started', { id: tool.id, name: tool.name, arguments: tool.arguments }, runId),
     onToolStart: (name) => emit('status', { value: 'running_tool', tool: name }, runId),
     onToolOutput: (tool, chunk) => emit('tool_output', { id: tool.id, name: tool.name, chunk }, runId),
-    onToolResult: (tool, output, _parsed, preWriteOld, editStartLine, multiHunks, outcome) =>
+    onToolResult: (tool, output, parsed, preWriteOld, editStartLine, multiHunks, outcome) => {
+      // 失败命令留给轮末的「下一步」候选:结构化 outcome 在落地那一刻最准。
+      recordToolOutcome(tool.name, parsed, outcome);
       emit(
         'tool_completed',
         {
@@ -457,7 +467,8 @@ function hooksFor(runId: string): AgentHooks {
           ...(preWriteOld != null && preWriteOld.length <= MAX_FORWARDED_OLD_BYTES ? { preWriteOld } : {}),
         },
         runId,
-      ),
+      );
+    },
     onModelRetry: (info) =>
       emit(
         'model_retry',
@@ -566,6 +577,10 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     // 每个被接受的 stdio run 都是真实用户 turn；在路由与 Agent 执行前清除上一轮 skill deny。
     clearSkillActivation();
     resetProactiveTurn();
+    // 上一轮的失败命令/候选请求都过期了：中止的轮次不会走到轮末的 drain，
+    // 不在这里清掉，新一轮的候选会把别人那轮的错误当成「刚才的报错」推荐出去。
+    resetFailedCommands();
+    cancelSuggestions();
     const controller = new AbortController();
     activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
     queryHistory.push(command.prompt);
@@ -694,6 +709,14 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       },
       command.id,
     );
+    // 「下一步」候选:规则档(A 档,零 token)立刻推给 GUI,LLM 档到达后再推一条覆盖。
+    offerHostSuggestions(
+      command.id,
+      command.prompt,
+      result.finalText,
+      result.terminationReason,
+      result.editedFiles ?? [],
+    );
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
@@ -763,6 +786,47 @@ function dropNextTurn(command: Extract<HostCommand, { type: 'drop_next_turn' }>)
 /** 与终端底栏同源：system + 对话 + 实际工具 schema + ephemeral。 */
 function contextUsageSnapshot() {
   return measureContextUsage(history, runtime().context.config.contextWindowTokens, contextState);
+}
+
+/**
+ * 「下一步」候选:规则档同步推,LLM 档异步到达后再推一条覆盖。
+ *
+ * 为什么走事件而不是让客户端自己算:三档的取舍(A 规则 / B 尾段 / C 前缀复用)与
+ * 「本轮到底改了什么、哪条命令失败了」都只有 host 知道;客户端拿到的候选只能是文本。
+ * payload 里带 tier,客户端据此决定要不要把「已结合本轮结果」这层标注画出来。
+ */
+function emitSuggestions(runId: string, items: SuggestionOutcome['items'], tier: SuggestionOutcome['tier']): void {
+  emit(
+    'suggestions',
+    { items: items.map((item) => ({ text: item.text, label: item.label ?? item.text, source: item.source })), tier },
+    runId,
+  );
+}
+
+function offerHostSuggestions(
+  runId: string,
+  userText: string,
+  finalText: string | null,
+  terminationReason: 'completed' | 'aborted' | 'max_steps',
+  editedFiles: string[],
+): void {
+  setSuggestionListener((outcome) => {
+    // 异步档到达时本轮可能已经结束、甚至用户已经在跑下一轮:这时它只是「当前上下文」的补充,
+    // 仍然推给 GUI —— 它的 requestId 绑在产生它的那一轮上,客户端按任务记账不会串。
+    emitSuggestions(runId, outcome.items, outcome.tier);
+  });
+  const outcome = kickoffSuggestions({
+    history,
+    activeTools: contextState.activeTools,
+    finalText,
+    userText,
+    terminationReason,
+    editedFiles,
+    failedCommands: drainFailedCommands(),
+    openPlanSteps: readOpenPlanSteps(),
+  });
+  if (!outcome || outcome.items.length === 0) return;
+  emitSuggestions(runId, outcome.items, outcome.tier);
 }
 
 async function compact(command: Extract<HostCommand, { type: 'compact' }>): Promise<void> {

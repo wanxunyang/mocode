@@ -174,6 +174,17 @@ export interface Config {
   memoryEnabled: boolean;
   /** 每 N 个轮次触发一次后台反思 pass(与 agent 并发,不阻塞)。默认 5。 */
   reflectEveryN: number;
+  /**
+   * 轮末「下一步」候选总开关(默认开)。关掉后内容区/输入卡上方不再出现候选条,
+   * 也不会发起那次后台 LLM 请求。候选请求本身是短请求(B 档 ~600 input),
+   * 但常驻会话里仍然是一笔要能一键关掉的开支。MOCODE_SUGGEST_NEXT=false 关闭。
+   */
+  suggestNext: boolean;
+  /**
+   * 每进程最多自动生成多少次候选(默认 200)。规则档(A 档)零 token 不受此限,
+   * 上限只约束会真发请求的 LLM 档;MOCODE_SUGGEST_MAX_PER_SESSION 覆盖。
+   */
+  suggestMaxPerSession: number;
   /** 每轮 agent 循环最大步数(防无限循环)。默认 25。 */
   maxSteps: number;
   /** orchestration 的兼容配置镜像；官方主路径以 MOCODE_SUBAGENT_ENABLED capability gate + ToolPolicy 为准。 */
@@ -796,6 +807,8 @@ export const config: Config = {
   autoReflect: process.env.AUTO_REFLECT !== 'false',
   memoryEnabled: process.env.MEMORY_ENABLED === 'true',
   reflectEveryN: Number(process.env.REFLECT_EVERY_N) || 2,
+  suggestNext: process.env.MOCODE_SUGGEST_NEXT !== 'false',
+  suggestMaxPerSession: Math.max(1, Number(process.env.MOCODE_SUGGEST_MAX_PER_SESSION) || 200),
   maxSteps: Number(process.env.MAX_STEPS) || 1000,
   subAgentEnabled: process.env.MOCODE_SUBAGENT_ENABLED === 'true',
   subAgentMaxSteps: Number(process.env.SUB_AGENT_MAX_STEPS) || Number(process.env.MAX_STEPS) || 1000,

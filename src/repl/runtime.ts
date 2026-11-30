@@ -77,6 +77,7 @@ import {
   drainSteeringMessages,
   takeQueuedTurn,
 } from './running-input.js';
+import { beginTurnSuggestions, offerNextSteps } from './suggestions.js';
 
 // ── 斜杠命令树已移到 ./commands.ts ──
 // ── 状态栏已移到 ./status-bar.ts ──
@@ -713,12 +714,16 @@ export async function startRepl(
     let initialToolRoute: Record<string, unknown> | undefined;
     /** 本轮最后一条 assistant 正文（外部观察者要在轮末拿它当交接摘要）。 */
     let finalText: string | null = null;
+    /** 本轮结束方式与显式编辑文件:轮末「下一步」候选(A 档规则)要用。 */
+    let finalTermination: 'completed' | 'aborted' | 'max_steps' = 'completed';
+    let finalEditedFiles: string[] = [];
     let terminalTurn: TerminalTurnTranscript | undefined;
     const priorTurnId = runtimeContext.getCurrentTurnId();
     // 继承 toolPolicy 的合成执行轮没有独立路由;真实用户轮在 await routeToolGroups 完成后置 true。
     // 路由完成前 Ctrl+C = 撤回本轮消息(routedCancel),之后才是"中断 agent 执行"(原 abort 语义)。
     let routingDone = toolPolicy != null;
     try {
+      beginTurnSuggestions();
       signal = startRunningListener(placeholder);
       // MCP 后台连接兜底:启动后在连接完成前就发消息的极端窗口,先等就绪再路由,
       // 保证路由看到的工具表含 MCP 工具(否则本 turn 工具簇不含 mcp__,模型路由失真)。
@@ -839,6 +844,8 @@ export async function startRepl(
         terminalTurn.addText(result.finalText);
       }
       finalText = result.finalText;
+      finalTermination = result.terminationReason;
+      finalEditedFiles = result.editedFiles ?? [];
       if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
       // 本轮 token 累计(底栏模式 chip 右边显示)。undefined = 后端不开 include_usage。
       // 状态栏统一在 finally 刷新，确保正常、中断、异常都经过同一 plan 收尾路径。
@@ -946,6 +953,16 @@ export async function startRepl(
       layout.drawStatusBar();
     }
     if (!routedCancel) layout.contentWrite('\n'); // 轮次之间空行(路由撤回由主循环 rewindContent 擦除,不补空行)
+    // 「下一步」候选:轮末在内容区尾部写一段可点击候选(A 档规则零 token 先出,
+    // LLM 档结果异步到达后原地重写)。失败/中止的轮次同样有价值(「修一下刚才的报错」),
+    // 故不按 ok 过滤;路由撤回的轮次什么都没发生,跳过。
+    if (!routedCancel) {
+      offerNextSteps(input, history, {
+        finalText,
+        terminationReason: finalTermination,
+        editedFiles: finalEditedFiles,
+      });
+    }
     // 外部观察者（supervise 派活的 lane）：这一轮跑完了，交出结论。
     // 撤回的轮次不算一轮——它什么都没执行，报上去会让控制面误判任务已完成。
     if (!routedCancel) hooks.onTurnFinished?.({ ok, finalText });

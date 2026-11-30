@@ -239,7 +239,8 @@ export function buildAnthropicRequest(
         });
   return {
     model: runtime?.getModel() ?? getActiveModel(),
-    max_tokens: runtimeConfig.maxTokens ?? 8192,
+    // overrides.maxTokens 供后台小请求(下一步问题推荐)硬截断输出,缺省仍走全局配置。
+    max_tokens: overrides?.maxTokens ?? runtimeConfig.maxTokens ?? 8192,
     stream: true,
     system: encoded.system,
     messages: encoded.messages,

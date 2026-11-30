@@ -412,9 +412,33 @@ export async function promptWithSlashMenu(opts: PromptOpts): Promise<string[] | 
     submit();
   }
 
+  /**
+   * 内容区「下一步候选」被点击 → 把候选文本填进输入框(**不发送**)。
+   *
+   * 空输入框直接替换;已有草稿时接在后面另起一行,绝不丢用户已打的字。
+   * 与 pollExternalTurn 的区别只在最后一步:那个是 submit(),这里是留在原地等人回车。
+   */
+  function fillFromSuggestion(text: string): void {
+    if (resolved) return;
+    const flat = text.replace(/\r\n?/g, '\n').trim();
+    if (!flat) return;
+    const current = segs.length === 1 && !segs[0]?.frozen ? (segs[0]?.text ?? '') : segs.map((s) => s.text).join('');
+    const next = current.trim() ? `${current.replace(/\s+$/, '')}\n${flat}` : flat;
+    segs = [{ frozen: false, text: next }];
+    curSeg = 0;
+    curOff = next.length;
+    menuOpen = false;
+    filtered = [];
+    selected = 0;
+    menuTop = 0;
+    computeFiltered();
+    redraw();
+  }
+
   function cleanup(): void {
     layout.setPasteHandler(null);
     layout.setCursorChangeHandler(null);
+    layout.setInputFillHandler(null);
     if (externalTimer) {
       clearInterval(externalTimer);
       externalTimer = null;
@@ -1008,6 +1032,7 @@ export async function promptWithSlashMenu(opts: PromptOpts): Promise<string[] | 
     }
     layout.setPasteHandler(onMousePaste); // 鼠标右键单击输入框(未拖动)→ 读剪贴板贴入;cleanup 时注销
     layout.setCursorChangeHandler(applyExternalCursor); // 鼠标左键单击输入框(未拖动)→ 改 cl/cc 到点击位;cleanup 时注销
+    layout.setInputFillHandler(fillFromSuggestion); // 点击内容区「下一步候选」→ 填入输入框(不发送)
     stdin.resume();
     emitter.on('keypress', onKey);
     // 第二输入源（supervise 派活 / 关窗请求）：只有传了任一回调才起定时器，其它调用点零开销。

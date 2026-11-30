@@ -676,6 +676,16 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
   animation: fade-in var(--dur-micro) var(--ease-out) both;
 }
 .composer-queue-preview.hidden { display: none; }
+/* 「下一步」候选条：任务结束后贴在输入卡上方的一行胶囊按钮，点一下填进输入框（不发送）。
+   与排队行同一位置与高度基准，但允许换行（候选是"选项"而非"状态"，截断比换行更难读）。
+   背景沿用排队行的极淡 sunken 色带 + transparent 混合：壁纸态跟着透，不透的只有文字面，
+   因此不需要登记进 :root[data-wallpaper="on"] 的半透明卡片名单。 */
+.composer-suggestions-row { flex-wrap: wrap; align-items: center; gap: var(--space-2xs); padding: 2px var(--space-sm); border-radius: var(--radius-md); background: color-mix(in oklab, var(--surface-sunken) 55%, transparent); pointer-events: auto; }
+.composer-suggestions-row.hidden { display: none; }
+.composer-suggestions-tag { flex: none; padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-muted); font-size: var(--text-2xs); font-weight: 500; line-height: 18px; }
+.composer-suggestion { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 0 8px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
+.composer-suggestion:hover { background: var(--surface-sunken); border-color: var(--border-default); }
+.composer-suggestion:focus-visible { outline-offset: 1px; }
 
 /* ── 空状态下的 chip 行（工作空间） ─────────────────────── */
 .empty-chips { width: var(--empty-col-w); margin-top: var(--space-xs); display: flex; gap: var(--space-2xs); justify-content: flex-start; pointer-events: auto; }

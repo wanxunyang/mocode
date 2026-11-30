@@ -36,6 +36,11 @@ export interface LlmRequestOverrides {
    * sleep 里时只会报一个含义不明的 'AbortError: This operation was aborted'。
    */
   maxAttempts?: number;
+  /**
+   * 本次调用的输出上限(覆盖 config.maxTokens)。后台小请求(下一步问题推荐)必须硬截断,
+   * 否则模型顺手写解释,几百 token 的输出白花在没人看的段落上。
+   */
+  maxTokens?: number;
 }
 
 export type {
@@ -978,7 +983,11 @@ async function chatOnce(
             parallel_tool_calls: true,
           }
         : {}),
-      ...(runtimeConfig.maxTokens ? { max_tokens: runtimeConfig.maxTokens } : {}),
+      ...(overrides?.maxTokens
+        ? { max_tokens: overrides.maxTokens }
+        : runtimeConfig.maxTokens
+          ? { max_tokens: runtimeConfig.maxTokens }
+          : {}),
       ...(runtimeConfig.includeUsage ? { stream_options: { include_usage: true } } : {}),
       ...reasoningParams,
     },

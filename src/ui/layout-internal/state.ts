@@ -173,6 +173,10 @@ export const state = {
    *  layout 只做"点击 → 算新位置"的映射,实际改 cl/cc 归 prompt(同 pasteHandler 套路)。
    *  若未注册(非输入态/未进 prompt):仅做视觉反馈,cl/cc 不变。 */
   cursorChangeHandler: null as ((line: number, col: number) => void) | null,
+  /** 内容区「下一步候选」行被点击 → 把候选文本填进输入框(不发送)。
+   *  由输入所有者(promptWithSlashMenu / 运行态 typeahead)注册;与 pasteHandler 同一套路,
+   *  layout 只负责命中与转发,文本怎么落地由输入方决定。 */
+  inputFillHandler: null as ((text: string) => void) | null,
 
   // ── 鼠标选区(内容区框选 / 输入框反白 / picker 期禁鼠标) ──
   selection: null as Selection | null,

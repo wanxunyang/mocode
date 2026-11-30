@@ -23,6 +23,7 @@ import type { ToolPolicyController } from '../tools/policy.js';
 import { buildTurnRecallSection, isTurnRecallEnabled } from '../memory/turn-recall.js';
 import type { MemoryTailSnapshot } from '../memory/tail.js';
 import { createHandoffStripper, handoffDisplaySuppressed } from '../ui/handoff-block.js';
+import { recordToolOutcome } from './suggestions/failures.js';
 
 /** 当前 turn 的 batch id(runAgent 内闭包变量;一条 turn 一轮 tool batch 结束即清空)。 */
 let currentBatchId: string | null = null;
@@ -520,8 +521,11 @@ export async function runAgent(
     onToolStart: (name) => spinner.start(t('agent.executing', { tool: name })),
     onToolOutput: (tc, chunk) => batch.recordOutput(tc.id, chunk, layout),
     onToolDone: () => spinner.stop(),
-    onToolResult: (tc, output, parsed, preWriteOld, editStartLine, multiHunks) => {
+    onToolResult: (tc, output, parsed, preWriteOld, editStartLine, multiHunks, outcome) => {
       if (transcript) transcript.addTool(tc, capToolResultForHistory(tc.name, output));
+      // 记录失败命令供轮末「下一步」候选使用:结构化 outcome 在落地那一刻最准,
+      // 轮末回头嗅探 history 既漏判又误判。
+      recordToolOutcome(tc.name, parsed, outcome);
       writeToolResult(tc, output, parsed, preWriteOld, editStartLine, runtime.context.toolRuntime, multiHunks);
     },
     onCompactProgress: (event) => {

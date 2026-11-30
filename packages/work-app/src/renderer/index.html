@@ -135,6 +135,10 @@
           <!-- 运行中的排队消息：Tab 发的那条要等本轮收尾才跑。整行卡片显示「下一轮」+ 消息原文，
                右侧给撤回（撤回即从 host 队列摘掉、原文回到输入框）；没有排队时整行隐藏。 -->
           <div id="composer-queue" class="composer-mode-row composer-queue-row hidden" role="status" aria-live="polite"></div>
+          <!-- 下一步候选：任务结束后由 host 推来的 2-3 条短指令，点一下填进输入框（不发送）。
+               放这一行而不是会话流里，是因为它属于「下一秒要做的动作」，与输入框同一视线高度；
+               切任务 / 新的一轮开跑时整条清空，避免上一轮的推荐留在别人的会话上。 -->
+          <div id="composer-suggestions" class="composer-mode-row composer-suggestions-row hidden" role="group" data-i18n-aria="composer.suggestAria"></div>
           <div class="composer">
             <div id="attachment-list" class="attachment-list"></div>
             <div id="composer-text-list" class="attachment-list composer-text-list"></div>

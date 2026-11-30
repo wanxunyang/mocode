@@ -385,6 +385,7 @@ const composerArea = $('.composer-area');
 const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
 const composerQueue = $('#composer-queue');
+const composerSuggestions = $('#composer-suggestions');
 const permissionButton = $('#permission-button') as HTMLButtonElement;
 const permissionLabel = $('.permission-label');
 const permissionMenu = $('#permission-menu');
@@ -492,6 +493,11 @@ interface TaskStream {
   planTimer?: ReturnType<typeof setTimeout> | null;
   /** 运行中按 Tab 排到下一轮的消息（host 的 nextTurn 队列在本任务的镜像，逐条对齐）。 */
   queuedMessages: QueuedMessage[];
+  /**
+   * 任务结束后 host 推来的「下一步」候选（A 档规则即时出 / LLM 档后到覆盖）。
+   * 绑任务而不是全局：切走再回来看到的仍是这条会话自己的推荐。
+   */
+  suggestions?: { items: { text: string; label: string }[]; tier: string } | null;
   /**
    * 已写入恢复日志的 user 记录条数（含排队中尚未执行的）。
    * 主进程收到一条 run 就追一条 user 记录，所以它就是「下一条提交的消息在日志里的序号」。
@@ -2012,6 +2018,8 @@ function updateState(next: WorkState): void {
     // 提交 / 切任务 / 一轮收尾各有自己的 renderComposerQueue，唯独「被选中任务变了」
     // 这条路径以前没人管 —— 新建任务因此漏过一次。
     renderComposerQueue();
+    // 候选条同样绑任务：切到别的会话就不该再看到上一条会话的「下一步」。
+    renderComposerSuggestions();
   }
   // 空间集合或会话数变了才重取内联区要用的会话快照（内部自己判断，不额外加 IPC）。
   syncSpaceSessionCache();
@@ -4984,6 +4992,10 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       stream.interrupted = false;
       stream.startedAt = Date.now();
       stream.turnUsage = null;
+      // 新一轮开跑 = 上一轮的「下一步」已作废（用户已经照着做了，或者根本没采纳）。
+      // 不清的话它会一直挂在输入卡上方，直到本轮结束再被新候选覆盖。
+      stream.suggestions = null;
+      if (viewing) renderComposerSuggestions();
       // 现在才把队首那条落成会话里的用户气泡：气泡出现的时机与「这一轮真的开始了」严格对齐
       // （排队期间它只在排队行里）。
       const queuedTurn = stream.queuedMessages.shift();
@@ -5235,6 +5247,20 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
         if (snapshot) renderChangeSnapshot(taskId, snapshot);
       }
       else notifyBackground(taskId, t('status.completed'));
+      break;
+    }
+    case 'suggestions': {
+      // A 档规则候选先到、LLM 档增强候选后到(同一条事件、tier 不同),后者直接覆盖前者。
+      const raw = Array.isArray(payload.items) ? payload.items : [];
+      const items = raw
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          text: typeof item.text === 'string' ? item.text : '',
+          label: typeof item.label === 'string' ? item.label : typeof item.text === 'string' ? item.text : '',
+        }))
+        .filter((item) => item.text.trim().length > 0);
+      stream.suggestions = items.length > 0 ? { items, tier: typeof payload.tier === 'string' ? payload.tier : 'rules' } : null;
+      if (viewing) renderComposerSuggestions();
       break;
     }
     case 'context_compacting': {
@@ -6278,6 +6304,57 @@ function renderComposerQueue(): void {
  */
 function hideQueuePreview(): void {
   queuePreviewEl?.classList.add('hidden');
+}
+
+/**
+ * 输入卡上方的「下一步」候选条。
+ *
+ * 一条候选 = 一颗胶囊按钮，点一下把原文填进输入框（**不发送**）：
+ * 推荐的是「你大概想说什么」，最终按不按回车仍归用户。切任务 / 新一轮开跑时清空
+ * （见 syncComposerTo 与 run_started），否则上一轮的推荐会挂在别人的会话上。
+ *
+ * 与排队行共用 composer-mode-row 的宽度与间距；不同点是它允许多行（最多 3 条），
+ * 因为候选是"选项"而不是"状态"，排不下就换行比截断更好读。
+ */
+function renderComposerSuggestions(): void {
+  const viewing = viewingTaskId();
+  const data = viewing ? streams.get(viewing)?.suggestions : null;
+  const items = data?.items ?? [];
+  composerSuggestions.classList.toggle('hidden', items.length === 0);
+  if (!items.length) {
+    composerSuggestions.replaceChildren();
+    return;
+  }
+  const tag = document.createElement('span');
+  tag.className = 'composer-suggestions-tag';
+  tag.textContent = t(data?.tier === 'rules' ? 'composer.suggestLabel' : 'composer.suggestEnhanced');
+  const nodes: HTMLElement[] = [tag];
+  items.forEach((item) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'composer-suggestion';
+    button.textContent = item.label || item.text;
+    button.title = item.text;
+    button.addEventListener('click', () => fillComposerFromSuggestion(item.text));
+    nodes.push(button);
+  });
+  composerSuggestions.replaceChildren(...nodes);
+}
+
+/**
+ * 把候选填进输入框：空草稿直接替换，已有草稿另起一行接在后面 —— 绝不覆盖用户已打的字。
+ * 光标落到末尾、写完立刻 stash 成该任务的草稿（切走再回来还在）。
+ */
+function fillComposerFromSuggestion(text: string): void {
+  const value = text.trim();
+  if (!value) return;
+  const draft = promptInput.value.replace(/\s+$/, '');
+  promptInput.value = draft ? `${draft}\n${value}` : value;
+  resizePrompt();
+  promptInput.focus({ preventScroll: true });
+  promptInput.setSelectionRange(promptInput.value.length, promptInput.value.length);
+  promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+  stashComposer();
 }
 
 function showQueuePreview(anchor: HTMLElement, text: string): void {
