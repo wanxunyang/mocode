@@ -3862,6 +3862,10 @@ convRail.addEventListener('click', (event) => {
  */
 /** 气泡里最多显示多少字 —— 小点只是定位用,要看全文点下去就是了。 */
 const RAIL_BUBBLE_CHARS = 240;
+/** 线条基础长度,与 style.css 里 .conv-rail-dot::before 的 width 保持一致。 */
+const RAIL_LINE_W = 9;
+/** 气泡左沿与线条最宽处的间距。 */
+const RAIL_BUBBLE_GAP = 12;
 let railBubbleEl: HTMLElement | null = null;
 let railBubbleTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -3902,7 +3906,11 @@ function showRailBubble(dot: HTMLElement): void {
   const anchor = dot.getBoundingClientRect();
   const box = railBubbleEl.getBoundingClientRect();
   const margin = 8;
-  const left = Math.max(margin, Math.min(anchor.right + 10, window.innerWidth - box.width - margin));
+  // ⚠ 不能用 anchor.right:线条是 ::before,画在**按钮盒之外**(盒只有 2–6px 宽),
+  //   且被放大后最长约基础宽度的 3.4 倍 —— 按盒右沿定位会让气泡压在长条上(实测踩过)。
+  //   按线条在最宽放大态下的右沿算,鼠标下那条才不会被盖住。
+  const lineRight = anchor.left + anchor.width / 2 - RAIL_LINE_W / 2 + RAIL_LINE_W * (1 + RAIL_MAGNIFY_BOOST);
+  const left = Math.max(margin, Math.min(lineRight + RAIL_BUBBLE_GAP, window.innerWidth - box.width - margin));
   const top = Math.max(margin, Math.min(anchor.top + anchor.height / 2 - box.height / 2, window.innerHeight - box.height - margin));
   railBubbleEl.style.left = `${Math.round(left)}px`;
   railBubbleEl.style.top = `${Math.round(top)}px`;
