@@ -1046,7 +1046,12 @@ function launchScheduleRun(schedule: DesktopSchedule): TaskRecord {
  * 只 saveState 不 broadcast：调用方紧接着就会改 selectedTaskId 并广播完整状态。
  */
 function discardEmptyDrafts(keepId?: string): boolean {
-  const ids = discardableDraftIds(state.tasks, keepId);
+  // 定时任务刚建出的那条记录**看起来**就是空草稿：status='queued'、没有 sessionId、
+  // updatedAt === createdAt（要等 run_started 才改成 running）。而 host 冷启动是 8 秒级的，
+  // 这期间用户从定时任务页跳到别的任务就会触发一次清理 —— 结果把正在启动的定时任务连同
+  // 它的 host 与恢复日志一起删掉，run_completed 再也到不了，定时任务页那次运行永远停在
+  // 「运行中」。它们由 scheduledTaskRuns 显式登记，不属于可丢弃的空壳。
+  const ids = discardableDraftIds(state.tasks.filter((task) => !scheduledTaskRuns.has(task.id)), keepId);
   if (!ids.length) return false;
   for (const id of ids) {
     const agent = agents.get(id);
@@ -1470,6 +1475,24 @@ function lastAssistantReply(snapshot: RecoverySnapshot | null): string {
     if (item.kind === 'text' && item.text.trim()) return item.text.trim();
   }
   return '';
+}
+
+/**
+ * 收敛「孤儿」运行记录。
+ *
+ * `scheduledTaskRuns` 只是本进程的内存表：应用重启后它必然为空，而磁盘上那次运行可能还写着
+ * 「运行中」—— 主进程被杀、任务记录被删、host 崩溃，都轮不到 finalizeDesktopScheduleRun。
+ * 不收敛的话，定时任务页会永远显示一行「运行中」，点「查看任务」还指向一条不存在的任务。
+ * 判据只看内存表：不在表里的 running 记录，不可能还有活着的 run 会来收尾。
+ */
+function reconcileScheduleRuns(store: ReturnType<typeof createScheduleStore>): void {
+  for (const run of store.runs()) {
+    if (run.status !== 'running' || scheduledTaskRuns.has(run.taskId)) continue;
+    // notification 存在 = 那次运行其实走到过 finalize（只是旧版本没写 status）：按结果补终态，
+    // 一律记成「已取消」会把一次成功跑完的任务说成没跑完。真正没走到 finalize 的才是取消。
+    const status = run.notification ? (run.error ? 'failed' : 'succeeded') : 'cancelled';
+    store.updateRun(run.id, { status, finishedAt: run.finishedAt ?? new Date().toISOString() });
+  }
 }
 
 function finalizeDesktopScheduleRun(taskId: string, status: 'succeeded' | 'failed', error?: string): void {
@@ -3848,6 +3871,8 @@ app.whenReady().then(async () => {
   // 存量清理：旧版「点 + 就落一条任务记录」会留下没人要的空草稿（侧栏显示成「新任务」）。
   // 除当前选中的那条外全部丢弃 —— 启动后用户看到的侧栏就是干净的。
   try { discardEmptyDrafts(state.selectedTaskId); } catch { /* 清理失败不该挡住启动 */ }
+  // 上一次进程留下的「运行中」运行记录不可能再有 run 来收尾（内存表随进程消失）。
+  try { reconcileScheduleRuns(scheduleStore()); } catch { /* 收敛失败不该挡住启动 */ }
   // 启动时先让 .active 预设覆盖 config 裸键 —— 必须在 agent 启动之前，
   // 否则 host 会带着 config 里那个可能已过时的 LLM_MODEL 启动。
   applyActivePreset();
