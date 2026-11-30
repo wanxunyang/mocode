@@ -133,6 +133,9 @@ function applyLanguage(): void {
   // 改动清单卡片的标题 / title / aria 也是生成时写死的 → 就地按新语言重画一遍
   // （卡片挂在各自那条助手消息尾部，没法靠「清签名 + 重建」统一重生成）。
   relabelTurnChanges();
+  // 候选块的 aria-label 同理（只有它一个可翻译字段，不必整块重建）。
+  conversation.querySelectorAll<HTMLElement>('.message-suggestions')
+    .forEach((el) => el.setAttribute('aria-label', t('composer.suggestAria')));
   // 轨道点的 title / aria-label 是生成时按当时语言写死的 → 强制重建一次。
   scheduleConvRail(true);
   refreshBrowserPanelLabels();
@@ -385,7 +388,6 @@ const composerArea = $('.composer-area');
 const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
 const composerQueue = $('#composer-queue');
-const composerSuggestions = $('#composer-suggestions');
 const permissionButton = $('#permission-button') as HTMLButtonElement;
 const permissionLabel = $('.permission-label');
 const permissionMenu = $('#permission-menu');
@@ -858,7 +860,10 @@ function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: Chan
   if (!container) {
     container = document.createElement('div');
     container.className = 'message-changes is-entering';
-    host.append(container);
+    // 位置固定为「正文之后、候选之前」：git 行数统计是异步的，改动卡可能比候选晚到。
+    const suggestions = host.querySelector<HTMLElement>('.message-suggestions');
+    if (suggestions) host.insertBefore(container, suggestions);
+    else host.append(container);
     // 入场动画只播一次：折叠 / 展开与本轮重画都走 paintTurnChanges，不该再闪一遍。
     container.addEventListener('animationend', () => container!.classList.remove('is-entering'), { once: true });
   }
@@ -2018,8 +2023,8 @@ function updateState(next: WorkState): void {
     // 提交 / 切任务 / 一轮收尾各有自己的 renderComposerQueue，唯独「被选中任务变了」
     // 这条路径以前没人管 —— 新建任务因此漏过一次。
     renderComposerQueue();
-    // 候选条同样绑任务：切到别的会话就不该再看到上一条会话的「下一步」。
-    renderComposerSuggestions();
+    // 候选同样绑任务：切到别的会话就不该再看到上一条会话的「下一步」。
+    syncTurnSuggestions();
   }
   // 空间集合或会话数变了才重取内联区要用的会话快照（内部自己判断，不额外加 IPC）。
   syncSpaceSessionCache();
@@ -2174,10 +2179,13 @@ function ensureTextBlock(): HTMLElement {
   const block = document.createElement('div');
   block.className = 'message-body text-block';
   (content ?? current).append(block);
-  // 这一轮已有「本轮改动」卡片时把它挪回末尾：卡片是回答的收尾，新文字必须接在它上面
+  // 收尾块（本轮改动 → 下一步候选）永远排在最新一段正文下面：新文字必须接在它们上面
   // （上下文压缩切断后继续写的那半轮会走到这里 —— 不挪就会在卡片下方再长出一段正文）。
-  const card = content?.querySelector('.message-changes');
-  if (card) content!.append(card);
+  const tail = content ?? current;
+  for (const selector of ['.message-changes', '.message-suggestions']) {
+    const node = tail.querySelector(selector);
+    if (node) tail.append(node);
+  }
   activeTextBlock = block;
   // 文字打断工具集合:之后到来的工具另起一个新集合。
   activeToolGroup = null;
@@ -4993,9 +5001,9 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       stream.startedAt = Date.now();
       stream.turnUsage = null;
       // 新一轮开跑 = 上一轮的「下一步」已作废（用户已经照着做了，或者根本没采纳）。
-      // 不清的话它会一直挂在输入卡上方，直到本轮结束再被新候选覆盖。
+      // 不清的话它会一直挂在上一条回答的尾部，被误读成这一轮的建议。
       stream.suggestions = null;
-      if (viewing) renderComposerSuggestions();
+      if (viewing) syncTurnSuggestions();
       // 现在才把队首那条落成会话里的用户气泡：气泡出现的时机与「这一轮真的开始了」严格对齐
       // （排队期间它只在排队行里）。
       const queuedTurn = stream.queuedMessages.shift();
@@ -5260,7 +5268,11 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
         }))
         .filter((item) => item.text.trim().length > 0);
       stream.suggestions = items.length > 0 ? { items, tier: typeof payload.tier === 'string' ? payload.tier : 'rules' } : null;
-      if (viewing) renderComposerSuggestions();
+      if (viewing) {
+        // 挂在刚刚收口的那一轮尾部；后到的 LLM 档原地替换，不再重新入场。
+        if (items.length > 0) attachTurnSuggestions(completedAssistantTurn(), items);
+        else syncTurnSuggestions();
+      }
       break;
     }
     case 'context_compacting': {
@@ -5486,6 +5498,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   syncComposerTo(taskId);
   // 排队行跟着任务走：切回来要还原这个任务自己排的那几句。
   renderComposerQueue();
+  // 候选块跟着任务走：回放之后要把它重新挂回这条会话最后那一轮回答的尾部。
+  syncTurnSuggestions();
   // 系统提示行（.thread-notice）也算会话内容：只有压缩记录时不该显示空态。
   setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
   setRunning(isRunning(taskId));
@@ -6307,38 +6321,54 @@ function hideQueuePreview(): void {
 }
 
 /**
- * 输入卡上方的「下一步」候选条。
+ * 本轮「下一步」候选：挂在那一轮助手消息的尾部（正文与「本轮改动」卡之后）。
  *
- * 一条候选 = 一颗胶囊按钮，点一下把原文填进输入框（**不发送**）：
- * 推荐的是「你大概想说什么」，最终按不按回车仍归用户。切任务 / 新一轮开跑时清空
- * （见 syncComposerTo 与 run_started），否则上一轮的推荐会挂在别人的会话上。
+ * 为什么跟着消息走而不是贴在输入卡上方：它是对**这一轮回答**的追问，属于这一轮转录的收尾；
+ * 挂在输入卡上既说不清是哪一轮的建议，又会跨轮残留。切任务 / 新一轮开跑时清空
+ * （见 syncTurnSuggestions 与 run_started），否则上一轮的推荐会留在别人的回答下面。
  *
- * 与排队行共用 composer-mode-row 的宽度与间距；不同点是它允许多行（最多 3 条），
- * 因为候选是"选项"而不是"状态"，排不下就换行比截断更好读。
+ * 只给选项、不给标题：一串胶囊本身就表达「可以接着问这些」，再加一行字只是多占高度。
+ * 一条候选 = 一颗胶囊，点一下把原文填进输入框（**不发送**），按不按回车仍归用户。
  */
-function renderComposerSuggestions(): void {
-  const viewing = viewingTaskId();
-  const data = viewing ? streams.get(viewing)?.suggestions : null;
-  const items = data?.items ?? [];
-  composerSuggestions.classList.toggle('hidden', items.length === 0);
-  if (!items.length) {
-    composerSuggestions.replaceChildren();
-    return;
+function attachTurnSuggestions(turn: HTMLElement | null, items: readonly { text: string; label: string }[]): void {
+  if (!turn || !items.length) return;
+  const host = turn.querySelector<HTMLElement>('.message-content') ?? turn;
+  let container = host.querySelector<HTMLElement>('.message-suggestions');
+  const fresh = !container;
+  if (!container) {
+    container = document.createElement('div');
+    container.className = 'message-suggestions is-entering';
+    // 入场动画只播一次：A 档先出、LLM 档随后原地替换时不该再闪一遍。
+    container.addEventListener('animationend', () => container!.classList.remove('is-entering'), { once: true });
   }
-  const tag = document.createElement('span');
-  tag.className = 'composer-suggestions-tag';
-  tag.textContent = t(data?.tier === 'rules' ? 'composer.suggestLabel' : 'composer.suggestEnhanced');
-  const nodes: HTMLElement[] = [tag];
-  items.forEach((item) => {
+  container.setAttribute('aria-label', t('composer.suggestAria'));
+  container.replaceChildren(...items.map((item) => {
     const button = document.createElement('button');
     button.type = 'button';
-    button.className = 'composer-suggestion';
+    button.className = 'suggestion-chip';
     button.textContent = item.label || item.text;
     button.title = item.text;
     button.addEventListener('click', () => fillComposerFromSuggestion(item.text));
-    nodes.push(button);
-  });
-  composerSuggestions.replaceChildren(...nodes);
+    return button;
+  }));
+  // 位置交给调用方保证（改动卡先到时它会插在候选块之前），这里只补上「还没有」的那一份。
+  if (fresh) host.append(container);
+}
+
+/** 撤掉会话里所有候选块：候选只属于产生它的那一轮，切任务 / 新一轮一律先清空。 */
+function clearTurnSuggestions(): void {
+  for (const node of Array.from(conversation.querySelectorAll('.message-suggestions'))) node.remove();
+}
+
+/**
+ * 按「正在看的任务」重建候选块：先全撤，再把这条会话最新一份候选挂回它那一轮。
+ * 切任务、切语言、run_started、候选作废都走这里。
+ */
+function syncTurnSuggestions(): void {
+  clearTurnSuggestions();
+  const viewing = viewingTaskId();
+  const items = viewing ? streams.get(viewing)?.suggestions?.items ?? [] : [];
+  if (items.length) attachTurnSuggestions(completedAssistantTurn(), items);
 }
 
 /**

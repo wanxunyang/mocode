@@ -46,7 +46,7 @@ export function beginTurnSuggestions(): void {
 
 /** 把候选块追加到内容区尾部(它属于这一轮的转录内容,不与上面任何行做插删)。 */
 function writeBlock(items: SuggestionView[], enhanced: boolean): void {
-  const { lines, plain } = renderSuggestionLines(items, layout.getGeo().cols, enhanced);
+  const { lines, plain } = renderSuggestionLines(items, layout.getGeo().cols);
   layout.contentWrite(`${lines.join('\n')}\n`);
   beginSuggestionBlock(items, plain, enhanced);
 }
@@ -62,7 +62,7 @@ function installListenerOnce(): void {
     const abs = locateSuggestionBlock(layout.lineTextAt, layout.totalRows(), previous);
     if (abs === null) return;
     layout.contentDeleteFrom(abs, previous.plain.length);
-    const { lines, plain } = renderSuggestionLines(outcome.items, layout.getGeo().cols, true);
+    const { lines, plain } = renderSuggestionLines(outcome.items, layout.getGeo().cols);
     if (abs > 0) layout.contentInsertAfter(abs - 1, lines, false);
     else lines.forEach((line) => layout.contentWrite(`${line}\n`));
     beginSuggestionBlock(outcome.items, plain, true);

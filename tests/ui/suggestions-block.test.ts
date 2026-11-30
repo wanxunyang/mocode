@@ -22,15 +22,16 @@ function bufferWith(prefix: string[], plain: string[]): { getLine: (abs: number)
   return { getLine: (abs) => rows[abs] ?? null, total: rows.length };
 }
 
-test('渲染:头行 + 每条一行,plain 与带色行一一对应', () => {
+test('渲染:每条一行,plain 与带色行一一对应,且不写标题行', () => {
   const { lines, plain } = renderSuggestionLines([{ text: '给 config.ts 补测试' }, { text: '提交代码' }], 100);
-  assert.equal(lines.length, 3);
-  assert.equal(plain.length, 3);
-  plain.slice(1).forEach((text, i) => {
+  // 只有选项、没有「下一步」说明行：一串带序号的候选本身就是全部信息。
+  assert.equal(lines.length, 2);
+  assert.equal(plain.length, 2);
+  plain.forEach((text, i) => {
     assert.ok(text.startsWith(`${i + 1}) `), `第 ${i + 1} 条应带序号前缀`);
   });
   // 带色行里除了 ANSI 之外必须含同一段文本,否则回读定位永远匹配不上。
-  assert.ok(lines[1]!.includes('给 config.ts 补测试'));
+  assert.ok(lines[0]!.includes('给 config.ts 补测试'));
 });
 
 test('定位:按行文本找回候选块,前缀无关;块被改写后放弃', () => {
@@ -39,7 +40,7 @@ test('定位:按行文本找回候选块,前缀无关;块被改写后放弃', ()
   const { plain } = renderSuggestionLines(items, 100);
   const block = beginSuggestionBlock(items, plain);
   const buffer = bufferWith(['上一轮输出', ''], plain);
-  // 块头在缓冲第 2 行(0-based),前后都有内容。
+  // 块首行在缓冲第 2 行(0-based),前后都有内容。
   assert.equal(locateSuggestionBlock(buffer.getLine, buffer.total, block), 2);
 
   // 行号漂了(上面又写了两行)也还能找回:定位靠文本而不是记下的行号。
@@ -47,7 +48,7 @@ test('定位:按行文本找回候选块,前缀无关;块被改写后放弃', ()
   assert.equal(locateSuggestionBlock(shifted.getLine, shifted.total, block), 4);
 
   // 块被改写过(行文本对不上)→ 宁可放弃,也不要在陌生位置插删。
-  const tampered = bufferWith(['上一轮输出', ''], [plain[0]!, '1) 换了一条', plain[2]!]);
+  const tampered = bufferWith(['上一轮输出', ''], [plain[0]!, '2) 换了一条']);
   assert.equal(locateSuggestionBlock(tampered.getLine, tampered.total, block), null);
 
   // 扫描窗口只有尾部 40 行:块后面又堆了很多新内容时匹配不到,别去改一段老内容。
@@ -55,18 +56,16 @@ test('定位:按行文本找回候选块,前缀无关;块被改写后放弃', ()
   assert.equal(locateSuggestionBlock(buried.getLine, buried.total, block), null);
 });
 
-test('点击命中:整行映射回候选下标;头行与无关行返回 null', () => {
+test('点击命中:整行映射回候选下标;块外行返回 null', () => {
   resetSuggestionBlock();
   const items = [{ text: '给 config.ts 补测试' }, { text: '提交代码' }];
   const { plain } = renderSuggestionLines(items, 100);
-  // 头行在 abs 0,两条候选在 1 / 2。
+  // 两条候选在 abs 0 / 1。
   const buffer = bufferWith([], plain);
   beginSuggestionBlock(items, plain);
 
-  assert.equal(suggestionIndexAtLine(buffer.getLine, 1), 0);
-  assert.equal(suggestionIndexAtLine(buffer.getLine, 2), 1);
-  // 头行不是候选：点它不该填任何东西。
-  assert.equal(suggestionIndexAtLine(buffer.getLine, 0), null);
+  assert.equal(suggestionIndexAtLine(buffer.getLine, 0), 0);
+  assert.equal(suggestionIndexAtLine(buffer.getLine, 1), 1);
   assert.equal(suggestionIndexAtLine(buffer.getLine, 99), null);
 });
 
@@ -75,8 +74,8 @@ test('reset 之后同文本的旧行不再命中(切轮后残留行不该还能�
   const { plain } = renderSuggestionLines(items, 100);
   const buffer = bufferWith([], plain);
   beginSuggestionBlock(items, plain);
-  assert.equal(suggestionIndexAtLine(buffer.getLine, 1), 0);
+  assert.equal(suggestionIndexAtLine(buffer.getLine, 0), 0);
   resetSuggestionBlock();
   assert.equal(currentSuggestionBlock(), null);
-  assert.equal(suggestionIndexAtLine(buffer.getLine, 1), null);
+  assert.equal(suggestionIndexAtLine(buffer.getLine, 0), null);
 });
