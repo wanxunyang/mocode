@@ -105,3 +105,41 @@ test('结果按出现顺序排列，且区间互不重叠', () => {
     assert.ok(hits[index]!.index >= previous.index + previous.path.length);
   }
 });
+
+/**
+ * Windows 反斜杠绝对路径。
+ *
+ * 回归背景：打包完 work-app 后 agent 写
+ * 「F:\mocode\packages\work-app\release\MoCode-1.1.0-setup.exe」，
+ * 而候选正则只认 `/`，连 `linkifyFilePaths` 的入口过滤（`includes('/')`）都会把整段跳过；
+ * 用户最想点的那一类路径恰恰全是反斜杠，于是「产物带不出来」。
+ */
+test('Windows 反斜杠绝对路径整条识别（产物与普通文件）', () => {
+  assert.deepEqual(paths('安装包 F:\\mocode\\packages\\work-app\\release\\MoCode-1.1.0-setup.exe 已生成'), [
+    'F:\\mocode\\packages\\work-app\\release\\MoCode-1.1.0-setup.exe',
+  ]);
+  assert.equal(kindOfPath('F:\\mocode\\packages\\work-app\\release\\MoCode-1.1.0-setup.exe'), 'artifact');
+  assert.equal(kindOfPath('F:\\mocode\\src\\agent\\model-turn.ts'), 'file');
+});
+
+test('反斜杠目录以 `\\` 收尾时归到 directory', () => {
+  assert.equal(kindOfPath('F:\\mocode\\packages\\work-app\\release\\win-unpacked\\'), 'directory');
+  assert.deepEqual(paths('免安装目录：F:\\mocode\\packages\\work-app\\release\\win-unpacked\\'), [
+    'F:\\mocode\\packages\\work-app\\release\\win-unpacked\\',
+  ]);
+});
+
+test('反斜杠路径不会被同前缀的目录候选截断，也不吃掉中文正文', () => {
+  const hits = findFilePaths('产物：F:\\a\\b\\setup.exe（200MB）');
+  assert.deepEqual(
+    hits.map((hit) => `${hit.kind}:${hit.path}`),
+    ['artifact:F:\\a\\b\\setup.exe'],
+  );
+  // 中文紧贴反斜杠路径的右边界时，句子结束不并入路径
+  assert.deepEqual(paths('见F:\\mocode\\docs\\plan.md。'), ['F:\\mocode\\docs\\plan.md']);
+});
+
+test('UNC 路径与正斜杠混写也能识别', () => {
+  assert.deepEqual(paths('共享盘 \\\\server\\share\\build\\app.zip'), ['\\\\server\\share\\build\\app.zip']);
+  assert.deepEqual(paths('混合 F:/mocode/docs/a.md'), ['F:/mocode/docs/a.md']);
+});

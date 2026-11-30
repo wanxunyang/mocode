@@ -5806,7 +5806,10 @@ function pathOfContextTarget(target: HTMLElement | null): ContextPathTarget | nu
   const path = hit.dataset.filePath || hit.dataset.changePath || hit.dataset.path || '';
   if (!path) return null;
   const declared = hit.dataset.pathKind;
-  const kind: 'file' | 'directory' = declared === 'directory' ? 'directory' : declared === 'file' ? 'file' : path.endsWith('/') ? 'directory' : 'file';
+  // 尾部斜杠两种都判：正文里 Windows 绝对目录路径以 `\` 收尾，只认 `/` 会把目录当成文件，
+  // 右键菜单随之给出「预览」而不是「打开目录」。
+  const trailingSep = path.endsWith('/') || path.endsWith('\\');
+  const kind: 'file' | 'directory' = declared === 'directory' ? 'directory' : declared === 'file' ? 'file' : trailingSep ? 'directory' : 'file';
   return { path, base: hit.dataset.pathBase ?? '', kind };
 }
 

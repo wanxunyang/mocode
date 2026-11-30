@@ -51,12 +51,16 @@ const FILE_EXTENSIONS = new Set([
 ]);
 
 /**
- * 候选路径：可选 `./` `../` `~/` 前缀 + 至少两段（必须含 `/`）+ 已知扩展名结尾。
+ * 候选路径：可选 盘符 / UNC / `./` `../` `~/` 前缀 + 至少两段 + 已知扩展名结尾。
+ *
+ * **分隔符两种都认**：`/` 是 agent 写相对路径的习惯，`\` 是 Windows 绝对路径的唯一形态
+ * （`F:\mocode\packages\work-app\release\MoCode-1.1.0-setup.exe`）。早期只写 `\/`，
+ * 于是用户最想点的那一类——打包产物的绝对路径——整条匹配不上，点不动也无从提示。
  *
  * 首段只允许 ASCII：中文常紧贴路径出现（「见docs/x.md」），首段放宽会把相邻的汉字吃进来；
  * 后续段允许汉字，因为真实路径里中文目录/文件名很常见（`docs/2026-11-16-资源中心方案.md`）。
  */
-const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){1,32}\.[A-Za-z0-9]{1,8}/g;
+const PATH_CANDIDATE = /(?:[A-Za-z]:[\\/]|[\\/]{2}|(?:\.{1,2}|~)[\\/])?[A-Za-z0-9_.-]{1,64}(?:[\\/][A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){1,32}\.[A-Za-z0-9]{1,8}/g;
 
 /**
  * 产物路径的候选形态：末段**允许含空格**（`Example App-1.1.0-setup.exe`、`Setup 1.1.0.exe`）。
@@ -65,7 +69,7 @@ const PATH_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\
  * 但安装包 / 产物名带版本号与空格是常态，所以放宽只发生在末段、且由扩展名白名单兜住
  * —— 匹配到 `src/a.ts` 这种普通文件也会被 kindOfPath 判成 file，走原来的预览通道。
  */
-const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}(?: [A-Za-z0-9_.-]{1,64})*\.[A-Za-z0-9]{1,8}/g;
+const ARTIFACT_CANDIDATE = /(?:[A-Za-z]:[\\/]|[\\/]{2}|(?:\.{1,2}|~)[\\/])?[A-Za-z0-9_.-]{1,64}(?:[\\/][A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}[\\/][A-Za-z0-9_.\u4e00-\u9fff-]{1,64}(?: [A-Za-z0-9_.-]{1,64})*\.[A-Za-z0-9]{1,8}/g;
 
 /**
  * 目录候选：以 `/` 收尾的路径（`packages/work-app/release/`、`release/win-unpacked/`）。
@@ -74,7 +78,7 @@ const ARTIFACT_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-
  * 用户只能从项目根逐层点进去。末段的边界检查（见 isFileLikePath）保证它不会抢走
  * 更深路径的前缀：`docs/2026/index.md` 里的 `docs/` 后面紧跟数字，会被判成截断而丢弃。
  */
-const DIRECTORY_CANDIDATE = /(?:\.{1,2}\/|~\/)?[A-Za-z0-9_.-]{1,64}(?:\/[A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}\//g;
+const DIRECTORY_CANDIDATE = /(?:[A-Za-z]:[\\/]|[\\/]{2}|(?:\.{1,2}|~)[\\/])?[A-Za-z0-9_.-]{1,64}(?:[\\/][A-Za-z0-9_.\u4e00-\u9fff-]{1,64}){0,32}[\\/]/g;
 
 /** 路径内部字符：用来判定匹配的左右边界没有被截断。 */
 const WORD_CHAR = /[A-Za-z0-9_\-/\\]/;
@@ -89,14 +93,15 @@ const WORD_CHAR = /[A-Za-z0-9_\-/\\]/;
 const SKIP_TAGS = new Set(['PRE', 'A', 'SCRIPT', 'STYLE']);
 
 function extensionOf(path: string): string {
-  const base = path.slice(path.lastIndexOf('/') + 1);
+  // 末段可能用 `/` 也可能是 `\`（Windows 绝对路径），两种都要切。
+  const base = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
   const dot = base.lastIndexOf('.');
   return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
 }
 
 /** 扩展名（或尾部斜杠）→ 链接语义；认不出的返回 null（不链接化）。 */
 export function kindOfPath(path: string): FileLinkKind | null {
-  if (path.endsWith('/')) return 'directory';
+  if (path.endsWith('/') || path.endsWith('\\')) return 'directory';
   const ext = extensionOf(path);
   if (ARTIFACT_EXTENSIONS.has(ext)) return 'artifact';
   if (FILE_EXTENSIONS.has(ext)) return 'file';
@@ -163,7 +168,9 @@ export function linkifyFilePaths(root: HTMLElement): void {
   const targets: Text[] = [];
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const text = node as Text;
-    if (!text.data.includes('/')) continue;
+    // 快速跳过：连分隔符都没有的文本不可能含路径。`\` 必须一起判，否则 Windows
+    // 绝对路径（`F:\mocode\...\setup.exe`）整段被跳过 —— 这正是打包产物点不动的原因。
+    if (!text.data.includes('/') && !text.data.includes('\\')) continue;
     if (shouldSkip(text)) continue;
     targets.push(text);
   }
