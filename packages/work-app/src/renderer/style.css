@@ -3179,6 +3179,9 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .schedule-run-body b { color: var(--color-ink-soft); font-size: var(--text-xs); font-weight: 500; }
 .schedule-run-meta { color: var(--color-subtle); font-size: var(--text-2xs); }
 .schedule-run-error { color: var(--color-fail); font-size: var(--text-2xs); overflow-wrap: anywhere; }
+/* 任务已删除：与可点击的「查看任务」同位置，但不可点 —— 不能长得像入口。 */
+.schedule-run-gone { flex: 0 0 auto; color: var(--color-subtle); font-size: var(--text-2xs); }
+.schedule-hint { color: var(--color-subtle); font-size: var(--text-2xs); }
 .schedule-link { flex: 0 0 auto; color: var(--color-accent-ink); font-size: var(--text-2xs); text-decoration: underline; text-underline-offset: 2px; }
 .schedule-runs-empty { padding: var(--space-sm) 0; color: var(--color-subtle); font-size: var(--text-2xs); text-align: center; }
 

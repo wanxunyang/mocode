@@ -106,6 +106,11 @@ function deps(overrides: Partial<Parameters<ViewModule['renderSchedulesView']>[1
           'schedule.error.prompt': '请填写执行内容',
           'schedule.error.weekly': '每周至少选一天',
           'schedule.error.cron': 'Cron 表达式无效',
+          'schedule.session': '绑定对话',
+          'schedule.sessionNew': '每次触发新建任务',
+          'schedule.sessionHint': '选中一条对话后，到点只在这条对话里追加一轮，不新建任务。',
+          'schedule.taskGone': '任务已删除',
+          'schedule.alreadyRunning': '这条对话正在运行，已为你打开',
         };
         let value = table[key] ?? key;
         for (const [name, raw] of Object.entries(vars ?? {})) value = value.replace(`{${name}}`, String(raw));
@@ -122,6 +127,13 @@ function deps(overrides: Partial<Parameters<ViewModule['renderSchedulesView']>[1
         { id: 'p2', name: 'work-app' },
       ],
       selectedProjectId: 'p2',
+      // 运行记录里的 taskId 必须真的存在，否则页面给的是「任务已删除」而不是入口。
+      taskIds: new Set<string>(['t1']),
+      sessions: async (projectId: string) => {
+        calls.push(`sessions:${projectId}`);
+        return [];
+      },
+      sessionLabels: {} as Record<string, string>,
       api: {
         list: async () => {
           calls.push('list');

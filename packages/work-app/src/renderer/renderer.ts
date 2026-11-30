@@ -10,7 +10,7 @@ import { buildToolView, type ToolViewLabels } from './tool-view.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
-import { renderSchedulesView as renderSchedulesPage } from './schedules-view.js';
+import { renderSchedulesView as renderSchedulesPage, type ScheduleSessionView } from './schedules-view.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
 import { isLongComposerText, mergeComposerText } from './composer-text.js';
 import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
@@ -10359,14 +10359,61 @@ document.addEventListener('click', (event) => {
 syncTitleBarOverlay();
 window.mocode.setTheme(currentSavedTheme());
 
+/**
+ * 定时任务表单要绑定的「对话」清单：按空间取该空间的历史会话。
+ *
+ * 按需取（表单选了哪个空间才读哪个）：真机有的空间有 284 条会话，进页就把所有空间读一遍
+ * 等于扫盘。结果缓存到进程结束；会话是追加式的，新增会话的场景是「刚聊完就设定时任务」，
+ * 那时这条会话已经落盘，缓存里没有也能通过刷新页面重新读到。
+ */
+const scheduleSessionsCache = new Map<string, ScheduleSessionView[]>();
+
+async function loadScheduleSessions(projectId: string): Promise<ScheduleSessionView[]> {
+  const cached = scheduleSessionsCache.get(projectId);
+  if (cached) return cached;
+  try {
+    const sessions = await window.mocode.projectSessions(projectId);
+    const views = sessions.map((session) => ({
+      id: session.id,
+      firstUser: session.firstUser,
+      createdAt: session.createdAt,
+      ...(session.lastActiveAt ? { lastActiveAt: session.lastActiveAt } : {}),
+    }));
+    scheduleSessionsCache.set(projectId, views);
+    return views;
+  } catch {
+    // 读不到就当成「没有可绑定的对话」，不该让整页打不开。
+    return [];
+  }
+}
+
 /** 定时任务管理页（实现在 schedules-view.ts）：列表 + 可视化时间配置 + 运行记录。 */
 async function renderSchedulesView(container: HTMLElement): Promise<void> {
+  const records = (await window.mocode.scheduleList()) as Array<Record<string, unknown>>;
+  // 运行记录里的 taskId 可能指向一个已经不存在的任务（被删 / 被当空草稿收走）：
+  // 那种行不给「查看任务」入口，否则点了会落到一条空白会话上。
+  const taskIds = new Set((state?.tasks ?? []).map((task) => task.id));
+  // 卡片上「绑在哪条对话上」的副标题：用会话的首条用户消息，查不到就不显示这一行。
+  const sessionLabels: Record<string, string> = {};
+  const boundProjectIds = [...new Set(records
+    .filter((record) => typeof record.sessionId === 'string' && record.sessionId)
+    .map((record) => String(record.projectId ?? ''))
+    .filter((id) => id && (state?.projects ?? []).some((project) => project.id === id)))];
+  for (const projectId of boundProjectIds) {
+    for (const session of await loadScheduleSessions(projectId)) {
+      const label = (session.firstUser ?? '').replace(/\s+/g, ' ').trim();
+      if (label) sessionLabels[session.id] = label.slice(0, 60);
+    }
+  }
   await renderSchedulesPage(container, {
     t,
     escapeHtml,
     icon,
     projects: (state?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
     selectedProjectId: state?.selectedProjectId,
+    taskIds,
+    sessions: loadScheduleSessions,
+    sessionLabels,
     api: {
       list: () => window.mocode.scheduleList(),
       save: (payload) => window.mocode.scheduleSave(payload),

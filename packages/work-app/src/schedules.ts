@@ -10,6 +10,13 @@ export type ScheduleRunStatus = 'running' | 'succeeded' | 'failed' | 'cancelled'
 export interface DesktopSchedule {
   id: string; name: string; prompt: string; cron: string; enabled: boolean;
   projectId: string; projectRoot: string; notifyEmail: boolean; createdAt: string; lastRunAt?: string;
+  /**
+   * 绑定到该工作空间里的一条具体对话。
+   *
+   * 空 = 每次触发新建一个任务（默认行为）；有值 = 触发时在那条对话里追加一轮，
+   * 不新建任务、不新开会话 —— 用户想看的是「同一个上下文里持续追加的结论」。
+   */
+  sessionId?: string;
 }
 export interface DesktopScheduleRun {
   id: string; scheduleId: string; taskId: string; status: ScheduleRunStatus;

@@ -1012,25 +1012,48 @@ function allDesktopSchedules(): DesktopSchedule[] {
  * 为一次触发建任务记录 + 运行记录，并登记终态收敛。tick 与「立即运行」共用。
  * 跑的目录由 task.projectId 决定（空串 → scratch），不需要另传 project。
  */
-function launchScheduleRun(schedule: DesktopSchedule): TaskRecord {
+function launchScheduleRun(schedule: DesktopSchedule): { task: TaskRecord; busy: boolean } {
   const now = new Date().toISOString();
   const store = scheduleStore();
-  const task: TaskRecord = {
+  const boundSession = schedule.sessionId?.trim() ?? '';
+  // 绑定对话：触发时在那条对话里追加一轮，不新建任务、不新开会话 —— 用户要的是同一份
+  // 上下文里持续追加的结论，而不是每天冒出一个新任务。
+  const bound = boundSession
+    ? state.tasks.find((item) => item.projectId === schedule.projectId && item.sessionId === boundSession)
+    : undefined;
+  const task: TaskRecord = bound ?? {
     id: randomUUID(), projectId: schedule.projectId, title: schedule.name, status: 'queued' as TaskStatus,
     createdAt: now, updatedAt: now, changedFiles: [],
+    ...(boundSession ? { sessionId: boundSession } : {}),
   };
-  const runId = randomUUID();
-  store.saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now });
-  scheduledTaskRuns.set(task.id, { store, runId, scheduleId: schedule.id });
+  // 同一条对话上一轮还没跑完：不开第二轮（host 会把两条 prompt 并进同一轮），也不重复
+  // 登记运行记录 —— 交给调用方提示「正在运行」。
+  if (scheduledTaskRuns.has(task.id) || task.status === 'running' || task.status === 'waiting') {
+    return { task, busy: true };
+  }
   // 这条 prompt 也要落进恢复日志：定时任务不经渲染层的 run 指令，user 记录没人写 ——
   // 于是重开这个任务时会话里没有用户气泡，而结果邮件的「本轮最后一段正文」也失去了
   // 「本轮从哪开始」的边界。与普通提交同源（见 work:agent-send 的 run 分支）。
   taskRecovery(task.id).user(schedule.prompt);
-  state.tasks.unshift(task);
+  if (bound) {
+    // 复用已有任务：它已经在侧栏里，不能 unshift 第二份；状态与排序键按新一轮推进
+    // （定时触发就是一次新的用户轮，侧栏把它顶到最近活动是符合直觉的）。
+    task.status = 'running';
+    task.updatedAt = now;
+  } else {
+    state.tasks.unshift(task);
+  }
+  const runId = randomUUID();
+  store.saveRun({ id: runId, scheduleId: schedule.id, taskId: task.id, status: 'running', startedAt: now });
+  scheduledTaskRuns.set(task.id, { store, runId, scheduleId: schedule.id });
   saveState();
   broadcastState();
-  void ensureAgent(task).send({ type: 'run', id: task.id, prompt: schedule.prompt } as HostCommand);
-  return task;
+  void ensureAgent(task).send({
+    type: 'run', id: task.id, prompt: schedule.prompt,
+    // 带上会话 id，host 的 prepareSession 才会读回那条对话继续，而不是另开一个新会话。
+    ...(boundSession ? { sessionId: boundSession } : {}),
+  } as HostCommand);
+  return { task, busy: false };
 }
 
 /**
@@ -2515,12 +2538,17 @@ function installIpc(): void {
     const project = projectId ? state.projects.find((item) => item.id === projectId) : undefined;
     if (projectId && !project) return { ok: false, message: 'workspace not found' };
     if (typeof payload.name !== 'string' || typeof payload.prompt !== 'string' || typeof payload.cron !== 'string') return { ok: false, message: 'invalid scheduled task' };
+    // 绑定的对话必须真属于这个空间：目录名就是会话 id，格式不对说明不是 mocode 会话。
+    // 绑定对话必须有空间（scratch 里没有会话可绑）。
+    const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+    if (sessionId && (!projectId || !SESSION_DIR_RE.test(sessionId))) return { ok: false, message: 'invalid session' };
     try {
       return { ok: true, schedule: scheduleStore().save({
         id: typeof payload.id === 'string' ? payload.id : undefined,
         name: payload.name, prompt: payload.prompt, cron: payload.cron,
         enabled: payload.enabled !== false,
         projectId, projectRoot: project?.root ?? '',
+        ...(sessionId ? { sessionId } : {}),
         notifyEmail: payload.notifyEmail !== false,
       }) };
     } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
@@ -2531,13 +2559,14 @@ function installIpc(): void {
   ipcMain.handle('work:schedule-run-now', (_event, id: string) => {
     const schedule = allDesktopSchedules().find((item) => item.id === id);
     if (!schedule) return { ok: false, message: 'schedule not found' };
-    const task = launchScheduleRun(schedule);
+    const { task, busy } = launchScheduleRun(schedule);
     // 绑定空间的任务跳到它自己的空间，不绑定的（scratch）保持当前选中空间不变。
     if (schedule.projectId) state.selectedProjectId = schedule.projectId;
     state.selectedTaskId = task.id;
     saveState();
     broadcastState();
-    return { ok: true, task };
+    // 已经在跑：不新开一轮，但照样把用户带到那条对话前（他点的就是「看它干活」）。
+    return { ok: true, task, busy };
   });
   ipcMain.handle('work:pick-project', async () => {
     const result = await dialog.showOpenDialog(windowRef!, { properties: ['openDirectory', 'createDirectory'] });
@@ -3939,6 +3968,8 @@ app.whenReady().then(async () => {
       if (last && last.getFullYear() === now.getFullYear() && last.getMonth() === now.getMonth() && last.getDate() === now.getDate() && last.getHours() === now.getHours() && last.getMinutes() === now.getMinutes()) continue;
       scheduleStore().update(schedule.id, { lastRunAt: now.toISOString() });
       try {
+        // 定时触发：目标任务还在跑时 launchScheduleRun 会返回 busy，这里直接跳过 ——
+        // 定时任务的价值在「定期看一眼」，积压两轮会让同一份上下文连着跑两遍。
         launchScheduleRun(schedule);
       } catch (error) {
         // 单个任务起不来不能拖垮整轮 tick，否则其余定时任务一起静默。

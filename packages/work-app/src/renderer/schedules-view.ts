@@ -19,6 +19,16 @@ export interface ScheduleRecordView {
   notifyEmail: boolean;
   createdAt: string;
   lastRunAt?: string;
+  /** 绑定的对话（会话 id）：触发时在这条对话里追加一轮，不新建任务。 */
+  sessionId?: string;
+}
+
+/** 可绑定的对话（来自该空间的历史会话列表）。 */
+export interface ScheduleSessionView {
+  id: string;
+  firstUser: string;
+  createdAt: string;
+  lastActiveAt?: string;
 }
 
 export interface ScheduleRunView {
@@ -47,6 +57,12 @@ export interface SchedulesViewDeps {
   icon(name: string): string;
   projects: Array<{ id: string; name: string }>;
   selectedProjectId?: string;
+  /** 当前仍然存在的任务 id：运行记录里指向一个已删任务时不能给「查看任务」入口。 */
+  taskIds: Set<string>;
+  /** 某个空间里可绑定的对话。按需取：表单里换空间时要能立刻拿到新空间的列表。 */
+  sessions(projectId: string): Promise<ScheduleSessionView[]>;
+  /** 已绑定对话的显示名（sessionId → 首条用户消息）。列表卡片用它说明「绑在哪条对话上」。 */
+  sessionLabels: Record<string, string>;
   api: SchedulesViewApi;
   notify(level: 'info' | 'success' | 'warn' | 'error', text: string): void;
   openTask(taskId: string): void;
@@ -58,6 +74,8 @@ interface Draft {
   name: string;
   prompt: string;
   projectId: string;
+  /** 绑定的对话（会话 id）；空串 = 每次触发新建任务。 */
+  sessionId: string;
   notifyEmail: boolean;
   /** 编辑时沿用原状态：改内容不该顺手把暂停的任务重新启用。 */
   enabled: boolean;
@@ -161,7 +179,11 @@ function runsHtml(runs: ScheduleRunView[], deps: SchedulesViewDeps): string {
         <span class="schedule-run-meta">${deps.escapeHtml(formatMoment(new Date(run.startedAt), deps.t))}${runDuration(run) ? ` · ${runDuration(run)}` : ''}${run.notification === 'sent' ? ` · ${deps.t('schedule.notify.sent')}` : run.notification === 'failed' ? ` · ${deps.t('schedule.notify.failed')}` : ''}</span>
         ${run.error ? `<span class="schedule-run-error">${deps.escapeHtml(run.error)}</span>` : ''}
       </span>
-      <button class="schedule-link" data-schedule-task="${deps.escapeHtml(run.taskId)}">${deps.t('schedule.runTask')}</button>
+      ${deps.taskIds.has(run.taskId)
+        // 任务已经不在了（被删 / 被当成空草稿收走）：按钮点了只会打开一个空白会话，
+        // 所以直接说明「任务已删除」，而不是给一个跳不过去的入口。
+        ? `<button class="schedule-link" data-schedule-task="${deps.escapeHtml(run.taskId)}">${deps.t('schedule.runTask')}</button>`
+        : `<span class="schedule-run-gone">${deps.t('schedule.taskGone')}</span>`}
     </div>`).join('')}</div>`;
 }
 
@@ -173,6 +195,7 @@ function cardHtml(record: ScheduleRecordView, runs: ScheduleRunView[] | null, de
       <div class="schedule-card-meta">${deps.escapeHtml(describeRecord(record, deps))}</div>
       <div class="schedule-card-meta">${record.projectId ? deps.icon('folder') : deps.icon('home')}<span>${deps.escapeHtml(workspaceName(record, deps))}</span></div>
       <div class="schedule-card-next">${deps.icon('clock')}<span>${deps.escapeHtml(nextRunLine(record, deps))}</span></div>
+      ${record.sessionId ? `<div class="schedule-card-next muted">${deps.icon('branch')}<span>${deps.escapeHtml(deps.sessionLabels[record.sessionId] ?? record.sessionId.slice(0, 8))}</span></div>` : ''}
       ${record.lastRunAt ? `<div class="schedule-card-next muted">${deps.t('schedule.lastRun', { when: formatMoment(new Date(record.lastRunAt), deps.t) })}</div>` : `<div class="schedule-card-next muted">${deps.t('schedule.neverRun')}</div>`}
     </div>
     <div class="schedule-card-actions">
@@ -228,15 +251,25 @@ function previewHtml(timing: ScheduleTiming, deps: SchedulesViewDeps): string {
   return `<div class="schedule-preview">${deps.icon('clock')}<span>${deps.escapeHtml(deps.t('schedule.nextRun', { when: formatMoment(next, deps.t) }))}</span><code>${deps.escapeHtml(cron)}</code></div>`;
 }
 
-function formHtml(deps: SchedulesViewDeps): string {
+function formHtml(deps: SchedulesViewDeps, sessions: ScheduleSessionView[]): string {
   if (!draft) return '';
   const editing = Boolean(draft.id);
   const workspaceOptions = [`<option value="">${deps.t('schedule.workspaceStandalone')}</option>`, ...deps.projects.map((project) =>
     `<option value="${deps.escapeHtml(project.id)}"${project.id === draft!.projectId ? ' selected' : ''}>${deps.escapeHtml(project.name)}</option>`)].join('');
+  // 只在选中了空间时才谈「绑定哪条对话」：不绑定空间的任务跑在 scratch 里，没有会话可绑。
+  const sessionOptions = [`<option value="">${deps.t('schedule.sessionNew')}</option>`, ...sessions.map((session) => {
+    const label = (session.firstUser || '').replace(/\s+/g, ' ').trim().slice(0, 60) || session.id;
+    const when = session.lastActiveAt ?? session.createdAt;
+    return `<option value="${deps.escapeHtml(session.id)}"${session.id === draft!.sessionId ? ' selected' : ''}>${deps.escapeHtml(when ? `${label} · ${formatMoment(new Date(when), deps.t)}` : label)}</option>`;
+  })].join('');
   return `<form class="schedule-form" id="schedule-form">
     <div class="schedule-form-head">${deps.icon('clock')}<b>${editing ? deps.t('schedule.edit') : deps.t('schedule.create')}</b></div>
     <label class="schedule-field"><span>${deps.t('schedule.name')}</span><input class="field-input" name="name" maxlength="80" placeholder="${deps.t('schedule.namePlaceholder')}" value="${deps.escapeHtml(draft.name)}" data-schedule-name="1" /></label>
     <label class="schedule-field"><span>${deps.t('schedule.workspace')}</span><select class="field-input" data-schedule-project="1">${workspaceOptions}</select></label>
+    ${draft.projectId
+      ? `<label class="schedule-field"><span>${deps.t('schedule.session')}</span><select class="field-input" data-schedule-session="1">${sessionOptions}</select>
+        <span class="schedule-hint">${deps.escapeHtml(deps.t('schedule.sessionHint'))}</span></label>`
+      : ''}
     <div class="schedule-field"><span>${deps.t('schedule.frequency')}</span>${segmented(draft.timing, deps)}</div>
     ${draft.timing.frequency === 'custom'
       ? `<label class="schedule-field"><span>${deps.t('schedule.cron')}</span><input class="field-input" value="${deps.escapeHtml(draft.timing.cron)}" placeholder="${deps.t('schedule.cronPlaceholder')}" data-schedule-cron="1" /></label>`
@@ -252,7 +285,6 @@ function formHtml(deps: SchedulesViewDeps): string {
     </div>
   </form>`;
 }
-
 function emptyStateHtml(deps: SchedulesViewDeps): string {
   return `<div class="schedule-empty">${deps.icon('clock')}<b>${deps.t('schedule.empty')}</b><span>${deps.t('schedule.subtitle')}</span><button class="btn-primary" type="button" data-schedule-new="1">${deps.t('schedule.createFirst')}</button></div>`;
 }
@@ -261,7 +293,12 @@ function syncDraftFromInput(target: HTMLInputElement | HTMLTextAreaElement | HTM
   if (!draft) return;
   const el = target;
   if (el.dataset.scheduleName) draft.name = el.value;
-  else if (el.dataset.scheduleProject !== undefined) draft.projectId = el.value;
+  else if (el.dataset.scheduleProject !== undefined) {
+    // 换了空间，绑定的对话必然跟着失效（会话属于空间）：清空，让用户重新选。
+    if (draft.projectId !== el.value) draft.sessionId = '';
+    draft.projectId = el.value;
+  }
+  else if (el.dataset.scheduleSession !== undefined) draft.sessionId = el.value;
   else if (el.dataset.schedulePrompt) draft.prompt = el.value;
   else if (el.dataset.scheduleCron) draft.timing.cron = el.value;
   else if (el.dataset.scheduleMinute) draft.timing.minute = Number(el.value);
@@ -279,6 +316,8 @@ export async function renderSchedulesView(host: HTMLElement, deps: SchedulesView
   // 「运行记录」展开时才拉，列表本身不为此多读磁盘。
   const expandedRecord = expandedRunsId ? records.find((item) => item.id === expandedRunsId) : undefined;
   const runs = expandedRecord ? await deps.api.runs(expandedRecord.id) as ScheduleRunView[] : null;
+  // 表单里那个「对话」下拉的候选：跟着当前选中的空间走，换空间就要重新取。
+  const formSessions = draft?.projectId ? await deps.sessions(draft.projectId) : [];
 
   host.innerHTML = `<div class="schedule-page">
     <div class="schedule-hero">
@@ -286,14 +325,14 @@ export async function renderSchedulesView(host: HTMLElement, deps: SchedulesView
       <div class="schedule-hero-text"><b>${deps.t('nav.schedules')}</b><span>${deps.t('schedule.subtitle')}</span></div>
       ${draft ? '' : `<button class="btn-primary" type="button" data-schedule-new="1">${deps.t('schedule.create')}</button>`}
     </div>
-    ${draft ? formHtml(deps) : ''}
+    ${draft ? formHtml(deps, formSessions) : ''}
     ${records.length ? `<div class="schedule-list">${records.map((record) => cardHtml(record, expandedRecord?.id === record.id ? runs : null, deps)).join('')}</div>` : draft ? '' : emptyStateHtml(deps)}
   </div>`;
 
   const rerender = (): Promise<void> => renderSchedulesView(host, deps);
 
   host.querySelectorAll<HTMLButtonElement>('[data-schedule-new]').forEach((button) => button.addEventListener('click', () => {
-    draft = { name: '', prompt: '', projectId: deps.selectedProjectId && deps.projects.some((p) => p.id === deps.selectedProjectId) ? deps.selectedProjectId : '', notifyEmail: true, enabled: true, timing: { ...DEFAULT_TIMING, weekdays: [...DEFAULT_TIMING.weekdays] } };
+    draft = { name: '', prompt: '', projectId: deps.selectedProjectId && deps.projects.some((p) => p.id === deps.selectedProjectId) ? deps.selectedProjectId : '', sessionId: '', notifyEmail: true, enabled: true, timing: { ...DEFAULT_TIMING, weekdays: [...DEFAULT_TIMING.weekdays] } };
     formError = null;
     void rerender();
   }));
@@ -301,7 +340,7 @@ export async function renderSchedulesView(host: HTMLElement, deps: SchedulesView
   host.querySelectorAll<HTMLButtonElement>('[data-schedule-edit]').forEach((button) => button.addEventListener('click', () => {
     const record = records.find((item) => item.id === button.dataset.scheduleEdit);
     if (!record) return;
-    draft = { id: record.id, name: record.name, prompt: record.prompt, projectId: record.projectId, notifyEmail: record.notifyEmail, enabled: record.enabled, timing: timingFromCron(record.cron) };
+    draft = { id: record.id, name: record.name, prompt: record.prompt, projectId: record.projectId, sessionId: record.sessionId ?? '', notifyEmail: record.notifyEmail, enabled: record.enabled, timing: timingFromCron(record.cron) };
     formError = null;
     void rerender();
   }));
@@ -315,9 +354,16 @@ export async function renderSchedulesView(host: HTMLElement, deps: SchedulesView
   }));
 
   host.querySelectorAll<HTMLButtonElement>('[data-schedule-run]').forEach((button) => button.addEventListener('click', async () => {
-    const result = await deps.api.runNow(button.dataset.scheduleRun!) as { ok?: boolean; message?: string };
-    if (result?.ok === false) deps.notify('error', result.message ?? 'failed');
-    else deps.notify('success', deps.t('schedule.triggered'));
+    const result = await deps.api.runNow(button.dataset.scheduleRun!) as { ok?: boolean; message?: string; task?: { id: string }; busy?: boolean };
+    if (result?.ok === false) { deps.notify('error', result.message ?? 'failed'); return; }
+    if (result?.task?.id) {
+      // 立刻把用户带到那条会话前：点了「立即运行」却什么也没发生，用户只会以为没跑起来
+      // （此前主进程其实已经建好任务并开跑，只是界面停在定时任务页）。
+      deps.openTask(result.task.id);
+      deps.notify('info', deps.t(result.busy ? 'schedule.alreadyRunning' : 'schedule.triggered'));
+      return;
+    }
+    deps.notify('success', deps.t('schedule.triggered'));
   }));
 
   host.querySelectorAll<HTMLButtonElement>('[data-schedule-runs]').forEach((button) => button.addEventListener('click', () => {
@@ -356,8 +402,14 @@ export async function renderSchedulesView(host: HTMLElement, deps: SchedulesView
     void rerender();
   }));
 
-  host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('[data-schedule-name], [data-schedule-project], [data-schedule-prompt], [data-schedule-cron], [data-schedule-minute], [data-schedule-dom], [data-schedule-time]')
+  host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('[data-schedule-name], [data-schedule-project], [data-schedule-session], [data-schedule-prompt], [data-schedule-cron], [data-schedule-minute], [data-schedule-dom], [data-schedule-time]')
     .forEach((input) => input.addEventListener('input', () => syncDraftFromInput(input)));
+
+  // 换空间 = 换「可绑定的对话」候选集：必须重绘表单拿新列表（会话 id 属于空间，不能沿用）。
+  host.querySelector<HTMLSelectElement>('[data-schedule-project]')?.addEventListener('change', (event) => {
+    syncDraftFromInput(event.currentTarget as HTMLSelectElement);
+    void rerender();
+  });
 
   host.querySelector<HTMLInputElement>('[data-schedule-notify]')?.addEventListener('change', (event) => {
     if (draft) draft.notifyEmail = (event.currentTarget as HTMLInputElement).checked;
