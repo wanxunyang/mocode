@@ -1305,8 +1305,9 @@ textarea::placeholder { color: var(--text-subtle); }
  * 结构 / 交互在 renderer.ts 的 syncConvRail。
  *
  * 位置:挂在 .thread 上(不是 #conversation 里),所以**固定不随内容滚**;
- *   left 由 --gutter-x 派生 —— 会话列左边界就是 --gutter-x,轨道居中在这条留白里
- *   (80px 留白 → 圆点落在 40px 处),不会压到消息内容,也不会贴死窗口边。
+ *   横向靠**侧栏那侧**:命中区铺满整条左侧留白(--gutter-x),
+ *   但线条本身贴留白左沿(--rail-inset),而不是居中在留白正中 ——
+ *   居中时离正文太近、看着像会话的一部分,贴着侧栏才读得出它是个导航条。
  * 交互:悬停只放大线条 + 弹气泡(**不滚动会话**),点击某条线才跳到那条提问,
  *   按住拖动等同于拖滚动条(交互逻辑在 renderer.ts 的 hoverRail / jumpToRailMessage)。
  * 纵向与 .conversation 的可见区对齐:上留 --space-2xl(会话 padding-top),
@@ -1323,6 +1324,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .conv-rail {
   --rail-dot: 6px;
   --rail-gap: 6px;
+  /* 线条左沿到留白左沿的距离:贴近侧栏,但不贴死。 */
+  --rail-inset: 10px;
   position: absolute;
   z-index: var(--z-raised);
   top: var(--space-2xl);
@@ -1330,13 +1333,14 @@ textarea::placeholder { color: var(--text-subtle); }
   bottom: var(--space-2xl);
   /* 命中区铺满整条左侧留白(--gutter-x 宽),而不是只包住那几像素的点:
    * 鼠标落在留白里任何位置都算「在轨道上」,气泡才谈得上好触发。
-   * 点仍然 align-items:center 居中在这条留白的中线上,视觉位置不变。 */
+   * 线条本身靠左(align-items:flex-start + --rail-inset)贴近侧栏,
+   * 贴在留白边上但不贴死窗口。 */
   left: 0;
   width: var(--gutter-x);
-  padding: 12px 0;
+  padding: 12px 0 12px var(--rail-inset);
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
   gap: var(--rail-gap);
 }
