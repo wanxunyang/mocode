@@ -1328,8 +1328,11 @@ textarea::placeholder { color: var(--text-subtle); }
   top: var(--space-2xl);
   /* 轨道锚在 .thread 上，而 .thread 的下边界就是输入卡上沿 —— 不再需要知道输入卡多高。 */
   bottom: var(--space-2xl);
-  left: calc(var(--gutter-x) / 2 - 14px);
-  width: 28px;
+  /* 命中区铺满整条左侧留白(--gutter-x 宽),而不是只包住那几像素的点:
+   * 鼠标落在留白里任何位置都算「在轨道上」,气泡才谈得上好触发。
+   * 点仍然 align-items:center 居中在这条留白的中线上,视觉位置不变。 */
+  left: 0;
+  width: var(--gutter-x);
   padding: 12px 0;
   display: flex;
   flex-direction: column;

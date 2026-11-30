@@ -3776,10 +3776,11 @@ function updateRailMagnification(pointerY: number): void {
   });
 }
 
-/** 悬停命中半径:线只有 2px 高,要求鼠标正好压在线上太苛刻 —— 离最近那条线这么近就算「指着它」。 */
-const RAIL_HOVER_RADIUS = 26;
-
-/** 离指针最近的那条线(不设上限);轨道里没有点时返回 -1。 */
+/**
+ * 离指针最近的那条线;轨道里没有点时返回 -1。
+ * **故意不设命中半径** —— 线只有 2px 高,要求鼠标压准才是折磨。
+ * 指针落在轨道内任何位置,都按「离谁最近」算指着谁。
+ */
 function railNearestIndex(pointerY: number): number {
   let best = -1;
   let bestDistance = Number.POSITIVE_INFINITY;
@@ -3790,21 +3791,15 @@ function railNearestIndex(pointerY: number): number {
   return best;
 }
 
-/** 命中判定:最近的那条线离指针不超过 radius 才算指着它,否则返回 -1。 */
-function railIndexAt(pointerY: number, radius = RAIL_HOVER_RADIUS): number {
-  const nearest = railNearestIndex(pointerY);
-  if (nearest < 0) return -1;
-  return Math.abs((railDotCenters[nearest] ?? 0) - pointerY) <= radius ? nearest : -1;
-}
-
 /**
  * 悬停:按距离渐进放大线条 + 弹出最近那条用户消息的气泡。
  * ⚠ **悬停绝不滚动会话** —— 鼠标扫过轨道时正文跟着跳就没法读了;
  *   跳转只在 pointerup(点击)时发生,见 jumpToRailMessage。
+ *   拖动滚动也只在**按住**时发生,见 pointermove 里的 railPressActive 门控。
  */
 function hoverRail(pointerY: number): void {
   updateRailMagnification(pointerY);
-  const index = railIndexAt(pointerY);
+  const index = railNearestIndex(pointerY);
   if (index === railHoverIndex) return;
   railHoverIndex = index;
   const dot = index >= 0 ? convRail.querySelectorAll<HTMLElement>('.conv-rail-dot')[index] : null;
@@ -3941,6 +3936,13 @@ function pressRailToY(clientY: number): void {
 let railPressIndex = -1;
 let railPressClientY = 0;
 let railPressDragged = false;
+/**
+ * 是否正处于「按住拖动」。
+ * ⚠ 没有这个门控,pointermove 里的拖动判定会拿 railPressClientY 的初值(0)去比,
+ *   于是**鼠标只要动一下就判定成拖动并滚动会话** —— 这正是"移到哪正文就跳到哪"的根因。
+ * 只有 pointerdown 之后才允许拖动,pointerup / cancel 立刻关掉。
+ */
+let railPressActive = false;
 convRail.addEventListener('pointermove', (event) => {
   // 只做放大与气泡,**不滚动会话**(见 hoverRail 注释)。
   // 必须自己比边界:pointerdown 里会 setPointerCapture,之后的 move 会继续投递到
@@ -3951,15 +3953,17 @@ convRail.addEventListener('pointermove', (event) => {
 });
 // 按下时接管指针:拖到轨道外面(甚至窗口边缘)也继续跟随,松手才交还。
 convRail.addEventListener('pointerdown', (event) => {
-  const index = railIndexAt(event.clientY - convRail.getBoundingClientRect().top);
+  const index = railNearestIndex(event.clientY - convRail.getBoundingClientRect().top);
   const dot = index >= 0 ? convRail.querySelectorAll<HTMLElement>('.conv-rail-dot')[index] : undefined;
   // data-rail 存的就是**消息下标**(不是点下标),直接可用。
   railPressIndex = dot ? Number(dot.dataset.rail ?? '') : -1;
   railPressClientY = event.clientY;
   railPressDragged = false;
+  railPressActive = true;
   convRail.setPointerCapture(event.pointerId);
 });
 convRail.addEventListener('pointermove', (event) => {
+  if (!railPressActive) return;
   // 位移超过阈值才算拖动:几像素的手抖不该把"点某一条"变成"拖到别处"。
   if (Math.abs(event.clientY - railPressClientY) > 4) railPressDragged = true;
   if (railPressDragged) pressRailToY(event.clientY);
@@ -3970,14 +3974,18 @@ convRail.addEventListener('pointerup', (event) => {
   if (!railPressDragged && railPressIndex >= 0) jumpToRailMessage(railPressIndex);
   railPressIndex = -1;
   railPressDragged = false;
+  // 松手必须关掉拖动门控,否则之后鼠标在外面滑过也会被当成「还在拖」而滚动会话。
+  railPressActive = false;
 });
 // 离开轨道(或 pointercancel)就把放大还原,否则点会停在被放大的状态。
+// ⚠ 这里**不清 railPressActive**:按住拖动时鼠标常会滑出轨道(指针已被 capture),
+//   清掉门控会让「拖到外面」那一段停跟。松手/取消由 pointerup、pointercancel 负责。
 convRail.addEventListener('pointerleave', () => {
   railHoverIndex = -1;
   resetRailMagnification();
   hideRailBubble();
 });
-convRail.addEventListener('pointercancel', () => { railHoverIndex = -1; resetRailMagnification(); });
+convRail.addEventListener('pointercancel', () => { railHoverIndex = -1; railPressActive = false; resetRailMagnification(); });
 // 小点本来就是 <button>,Tab 到它时也给同样的信息。
 convRail.addEventListener('focusin', (event) => {
   const dot = (event.target as HTMLElement).closest<HTMLElement>('.conv-rail-dot');
