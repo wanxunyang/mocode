@@ -826,8 +826,6 @@ const SETTING_TOGGLES = {
   autoReflect: { env: 'AUTO_REFLECT', on: notOff },
   // MCP 总开关（core 的 readMcpServers 认 MOCODE_MCP_ENABLED=false）。
   mcp: { env: 'MOCODE_MCP_ENABLED', on: notOff },
-  // 工具路由总开关（/router）：默认开，关闭后每轮暴露全部工具簇。
-  router: { env: 'MOCODE_ROUTER_ENABLED', on: notOff },
   // 记忆四条 push/后台通道（R3/R6/R11/R17）：默认开，各自可单独关。
   turnRecall: { env: 'MOCODE_MEMORY_TURN_RECALL', on: notOff },
   proactive: { env: 'MOCODE_MEMORY_PROACTIVE', on: notOff },

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { createRuntime } from '../../src/runtime/index.js';
 // 装配官方默认工具包:registry 不顶层 import builtins(破模块循环),eval runner 须显式装配。
 import '../../src/tools/builtins/index.js';
-import { config, getRouterMode, isToolRoutingEnabled } from '../../src/config/index.js';
+import { config } from '../../src/config/index.js';
 import type { AgentRuntimeContext } from '../../src/agent/runtime-context.js';
 import type { ChatMessage } from '../../src/llm/index.js';
 import type { AgentTraceEvent } from '../../src/session/trace.js';
@@ -304,15 +304,13 @@ async function runTurn(
   systemPrompt: string,
   traceSink: AgentTraceEvent[],
 ): Promise<string[]> {
-  const turn = await assembleCodingEvalTurn(input, signal, systemPrompt, { runtimeContext });
+  await assembleCodingEvalTurn(input, signal, systemPrompt, { runtimeContext });
   const result = await runtime.run({
     turn: 'new',
     turnLabel: input,
     history,
     userInput: input,
     signal,
-    toolPolicy: turn.toolPolicy,
-    initialToolRoute: turn.initialToolRoute,
     hooks: {},
     onTraceEvent: (event) => traceSink.push(event),
     traceContext: { sessionId: 'eval-shortpath' },
@@ -513,7 +511,6 @@ export async function shortPathMain(args = process.argv.slice(2)): Promise<void>
   const experiment: NonNullable<ShortPathReport['experiment']> = {
     fixtureHash: shortPathPromptHash(JSON.stringify([...selected].sort((a, b) => a.id.localeCompare(b.id)))),
     reasoningEffort: config.reasoningEffort,
-    routing: isToolRoutingEnabled() ? getRouterMode() : 'off',
     shortPathCompletion: config.shortPathCompletion,
     ...(options.withoutGrepEditContext || options.selection === 'locate'
       ? { grepEditContext: !options.withoutGrepEditContext }

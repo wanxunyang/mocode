@@ -45,7 +45,6 @@ export interface ShortPathEfficiency {
   };
   /** 旧报告没有分阶段数据。 */
   phases?: {
-    routeDurationMs: number | null;
     modelAttempts: number;
     modelDurationMs: number;
     uncachedPromptTokens: number | null;
@@ -82,7 +81,6 @@ export function reduceShortPathEfficiency(events: readonly AgentTraceEvent[]): S
   let hasCached = false;
   let durationMs = 0;
   const phases: NonNullable<ShortPathEfficiency['phases']> = {
-    routeDurationMs: null,
     modelAttempts: 0,
     modelDurationMs: 0,
     uncachedPromptTokens: null,
@@ -107,10 +105,6 @@ export function reduceShortPathEfficiency(events: readonly AgentTraceEvent[]): S
   let completeToolEstimates = true;
 
   for (const event of events) {
-    if (event.type === 'tool_route') {
-      phases.routeDurationMs = finiteNumber(event.data.latencyMs);
-      continue;
-    }
     if (event.type === 'short_path_completion') {
       phases.completion = event.data.status === 'completed' ? 'automatic' : 'fallback';
       phases.fallbackReason = typeof event.data.reason === 'string' ? event.data.reason : null;

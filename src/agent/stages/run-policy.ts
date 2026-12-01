@@ -11,7 +11,7 @@ class DefaultCapabilityResolver implements CapabilityResolver {
   constructor(readonly implementation: 'legacy' | 'staged') {}
 
   resolve(request: CapabilityRequest): RunPolicySnapshot {
-    const configured = request.toolsOverride ?? request.toolPolicy?.tools ?? request.defaultTools;
+    const configured = request.toolsOverride ?? request.defaultTools;
     const bounded = request.runtimeAllowedToolNames
       ? configured.filter((tool) => request.runtimeAllowedToolNames?.has(tool.function.name))
       : configured.slice();
@@ -23,8 +23,6 @@ class DefaultCapabilityResolver implements CapabilityResolver {
       mode: request.mode,
       tools: Object.freeze(tools),
       allowedToolNames: new Set(tools.map((tool) => tool.function.name)),
-      ...(request.toolPolicy ? { toolPolicy: request.toolPolicy } : {}),
-      reminder: request.reminder,
     });
   }
 }

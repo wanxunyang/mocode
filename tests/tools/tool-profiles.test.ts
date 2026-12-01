@@ -1,7 +1,6 @@
 /**
- * Legacy 静态 profile 兼容层测试：官方 TUI/stdio 已改为 per-turn ToolPolicy；这里仅锁定
- * 未迁移嵌入调用仍依赖的 profile/env fallback，并确保用户命令树不再暴露 /profile。
- * 自动路由主路径见 tool-policy.test.ts 与 tool-router.test.ts。
+ * Legacy 静态 profile 兼容层测试：官方 TUI/stdio 直接用 registry 全量 − env gate；
+ * 这里仅锁定未迁移嵌入调用仍依赖的 profile/env fallback，并确保用户命令树不再暴露 /profile。
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';

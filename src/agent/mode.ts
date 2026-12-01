@@ -4,8 +4,7 @@
  * 把 `agentMode` 从 repl 的模块变量提到这里,让三方都能用、且不破坏依赖单向:
  *  - `repl/index.ts` 读写它 + 注册 onModeChange 监听器(做 applyMode 重写 history[0] +
  *    refreshStatusBase 刷状态行 modeTag),并通过 /plan / /auto / Shift+Tab(c cycleMode) 触发切换。
- *  - `agent/index.ts` 每步读取模式：PLAN 只暴露只读能力；AUTO 允许执行，但实际工具面由
- *    每个真实用户 turn 的 ToolPolicy 路由并可在后续 step 单向扩容。
+ *  - `agent/index.ts` 每步读取模式：PLAN 只暴露只读能力，AUTO 允许执行（工具面 = registry 全量 − env gate）。
  *  - 模型不再持有 switch_mode 工具(已砍):模式切换只能由用户面触发。
  *
  * 依赖方向无环:本模块不 import 任何业务模块。
@@ -21,7 +20,7 @@ export type AgentMode = 'auto' | 'plan';
 let currentMode: AgentMode = 'auto';
 let listener: ((m: AgentMode) => void) | null = null;
 
-/** 当前 agent 模式。auto=按任务路由能力并执行；plan=只读探查 + 产出计划。 */
+/** 当前 agent 模式。auto=暴露全量可执行工具；plan=只读探查 + 产出计划。 */
 export function getAgentMode(): AgentMode {
   return currentMode;
 }

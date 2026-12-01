@@ -1,10 +1,11 @@
 /**
- * 自动工具路由的 capability gate 命令组：/subagent · /fe(/frontend) · /cu(/computer) ·
+ * 各工具簇的 capability gate 命令组：/subagent · /fe(/frontend) · /cu(/computer) ·
  * /mcp · /memory_switch · /memory_status。
  *
- * `/subagent`、`/fe`、`/cu` 不再把工具常驻加入 schema：on/unset 仅允许下一真实用户轮的
- * LLM router 按需选择对应簇，off 写入 env=false 并形成硬否决。refreshChatTools 只为没有
- * ToolPolicy 的 legacy 嵌入路径保留。MCP 仍负责真实连接生命周期；memory 开关还控制索引。
+ * 工具面是静态的：on 让该簇进 registry 可见集，off 写入 env=false 并被
+ * getRuntimeDisabledTools() 从每 step 的 schema 里剔除（硬否决）。不存在 per-turn 路由，
+ * refreshChatTools 只为未传 toolsOverride 的 legacy 嵌入路径维护 chatTools 快照。
+ * MCP 仍负责真实连接生命周期；memory 开关还控制索引。
  */
 import * as layout from '../../ui/layout.js';
 import { ui } from '../../ui/theme.js';
@@ -109,7 +110,7 @@ export const toolGroupCommands: CommandHandler[] = [
   },
 
   // /cu|/computer [status|on|off] — computer-control 的高危 capability gate。
-  // on 仅允许 router 在用户明确要求 GUI 操作时选择；每个动作仍经过权限门，plan 永远过滤。
+  // on 让 computer-control 进工具表；每个动作仍经过权限门，plan 永远过滤。
   async (ctx) => {
     const { line } = ctx;
     const isCu = line === '/cu' || line.startsWith('/cu ') || line === '/computer' || line.startsWith('/computer ');
@@ -325,7 +326,7 @@ export const toolGroupCommands: CommandHandler[] = [
 
       updateMemoryConfig(nextEnabled);
       updateConfigKey('MEMORY_ENABLED', nextEnabled ? 'true' : 'false');
-      // 自动路由读取 env gate；legacy chatTools 同步刷新。
+      // capability gate 读 env；legacy chatTools 快照同步刷新。
       refreshChatTools();
       // R17:开关是会话边界。开启时**必须**重拍尾注基线——否则关闭期间没人拍基线,
       // 此刻库里的全部存量条目都会被当成「本会话新学到的」一次性集中播报(最多 3 条),

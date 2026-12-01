@@ -3,9 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type OpenAI from 'openai';
 import { sanitizeToolSchemas } from '../../src/llm/tool-schema.js';
-// 触发内置工具自注册(installBuiltinTools),policy snapshot 才有真实工具面
+// 触发内置工具自注册(installBuiltinTools),工具面才有真实工具
 import '../../src/tools/builtins/index.js';
-import { ToolPolicyController } from '../../src/tools/policy.js';
 
 type ChatTool = OpenAI.Chat.Completions.ChatCompletionTool;
 
@@ -60,14 +59,4 @@ test('sanitizeToolSchemas: 无需改写时返回原数组引用(前缀缓存逐�
     },
   ];
   assert.equal(sanitizeToolSchemas(tools), tools, '干净 schema 必须原引用返回');
-});
-
-test('回归:add_tool_groups / select_tool_groups 构造点不再携带 uniqueItems', () => {
-  // 真实路由 schema(依赖已注册 builtins;tests 装配与 agent-core.test 相同路径)
-  const ctrl = new ToolPolicyController({ groups: ['workspace-write', 'shell-debug'], maxExpansions: 3 });
-  const snap = ctrl.snapshot(false);
-  const addTool = snap.tools.find((t) => t.function.name === 'add_tool_groups');
-  if (addTool) {
-    assert.equal(hasUniqueItems(addTool.function.parameters), false, 'add_tool_groups schema 不应含 uniqueItems');
-  }
 });

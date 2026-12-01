@@ -4,7 +4,6 @@ import type { PermissionCheckOptions } from '../permissions/index.js';
 import type { CompactProgressEvent, ContextState } from '../session/compact.js';
 import type { AgentTraceEvent, AgentTurnTrace } from '../session/trace.js';
 import type { ToolOutcome } from '../tools/registry.js';
-import type { ToolPolicyController } from '../tools/policy.js';
 import type { AgentRuntimeContext } from './runtime-context.js';
 import type { AgentPipeline, AgentStageImplementation, AgentStageName } from './stages/contracts.js';
 
@@ -114,8 +113,6 @@ export interface AgentRunOptions {
   hooks: AgentHooks;
   maxSteps?: number;
   toolsOverride?: OpenAI.Chat.Completions.ChatCompletionTool[];
-  toolPolicy?: ToolPolicyController;
-  initialToolRoute?: Record<string, unknown>;
   runtimeAllowedToolNames?: ReadonlySet<string>;
   contextState?: ContextState;
   /** D3: resume — do not append userInput as a new user turn; loop starts from existing history. */

@@ -58,12 +58,7 @@ export const workspaceCommands: CommandHandler[] = [
     //    无 user 消息时 save 内部会跳过空会话,不会产生垃圾 session 文件。
     if (ctx.state.currentSessionId) {
       try {
-        ctx.runtime.session.save(
-          ctx.history,
-          ctx.state.currentSessionId,
-          ctx.state.queryHistory,
-          ctx.state.lastToolGroups,
-        );
+        ctx.runtime.session.save(ctx.history, ctx.state.currentSessionId, ctx.state.queryHistory);
       } catch {
         // 落盘失败不阻断切换:会话是附加价值,工作区本身必须切过去。
       }
@@ -79,7 +74,6 @@ export const workspaceCommands: CommandHandler[] = [
     ctx.state.turnCount = 0;
     ctx.state.lastTurnUsage = undefined;
     ctx.state.queryHistory = [];
-    ctx.state.lastToolGroups = [];
     ctx.contextState.lastUsage = undefined;
     ctx.contextState.lifecycleStats = undefined;
     ctx.contextState.ephemeralText = undefined;

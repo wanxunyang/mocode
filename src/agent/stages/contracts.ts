@@ -4,7 +4,6 @@ import type { ChatMessage, ChatResult, ChatUsage, ToolCallRef } from '../../llm/
 import type { AgentTraceEvent } from '../../session/trace.js';
 import type { SafeArgumentSummary } from '../../session/index.js';
 import type { ToolOutcome } from '../../tools/types.js';
-import type { ToolPolicyExpansion, ToolPolicySnapshot } from '../../tools/policy.js';
 import type { PermissionCheckOptions } from '../../permissions/index.js';
 
 /** Runtime pipeline selection during the staged migration. */
@@ -126,20 +125,16 @@ export interface RunPolicySnapshot {
   readonly mode: AgentMode;
   readonly tools: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
   readonly allowedToolNames: ReadonlySet<string>;
-  readonly toolPolicy?: ToolPolicySnapshot;
-  readonly reminder: string;
 }
 
 export interface CapabilityRequest {
   readonly mode: AgentMode;
   readonly toolsOverride?: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
-  readonly toolPolicy?: ToolPolicySnapshot;
   readonly defaultTools: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
   readonly runtimeAllowedToolNames?: ReadonlySet<string>;
   readonly skillDisabledToolNames: ReadonlySet<string>;
   readonly legacyDisabledToolNames: ReadonlySet<string>;
   readonly useLegacyDisabledFallback: boolean;
-  readonly reminder: string;
 }
 
 export interface CapabilityResolver {
@@ -186,7 +181,6 @@ export interface ToolDispatchRequest {
    * 单靠参数重合度不足,通道会静默失效。
    */
   readonly proactiveContext?: string;
-  readonly expandToolGroups?: (groups: readonly unknown[], reason: string) => ToolPolicyExpansion;
   /** 子 agent 等编排工具的并发上限覆写；缺省回落到全局 config.subAgentConcurrency。 */
   readonly orchestrationConcurrency?: number;
   /** 实时工具输出;按 callId 归属,不参与 tool result/history 回灌。 */
@@ -207,14 +201,6 @@ export type ToolDispatchEvent =
       readonly call: ToolCallRef;
       readonly callIndex: number;
       readonly decision: 'allow' | 'deny';
-    }
-  | {
-      readonly type: 'route_expand';
-      readonly fromVersion?: number;
-      readonly expansion: ToolPolicyExpansion;
-      readonly requestedGroups: readonly unknown[];
-      readonly reason: string;
-      readonly status: ToolOutcome['status'];
     }
   | { readonly type: 'header'; readonly call: ToolCallRef }
   | { readonly type: 'start'; readonly tool: string }

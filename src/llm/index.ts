@@ -559,8 +559,8 @@ export const chatTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
 export const planChatTools: OpenAI.Chat.Completions.ChatCompletionTool[] = [];
 
 export function refreshChatTools(): void {
-  // Legacy fallback for callers that do not pass a per-turn ToolPolicy. Official TUI/stdio requests
-  // build schemas from ToolPolicy snapshots instead; keep this stable array for old embeddings and budgets.
+  // Legacy fallback for callers that do not pass toolsOverride. Official TUI/stdio build the
+  // schema straight from the registry every step; keep this stable array for old embeddings and budgets.
   // MCP extensions are not part of the static profile map and remain visible on this compatibility path.
   const profileDisabled = getProfileDisabledTools();
   const visibleTools = tools.filter((tool) => !profileDisabled.has(tool.name));

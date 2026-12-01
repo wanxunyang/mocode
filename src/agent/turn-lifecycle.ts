@@ -82,7 +82,6 @@ export function createTurnLifecycle(
   };
 
   emitTrace('turn_start', { mode: ctx.getAgentMode() });
-  if (opts.initialToolRoute) emitTrace('tool_route', opts.initialToolRoute);
 
   return {
     usageMeter,

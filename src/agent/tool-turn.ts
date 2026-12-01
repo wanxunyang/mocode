@@ -44,8 +44,6 @@ function describeFirstAction(call: ChatResult['toolCalls'][number]): string {
       return t('agent.openingWeb');
     case 'ask_human':
       return t('agent.openingClarify');
-    case 'add_tool_groups':
-      return t('agent.openingTools');
     default:
       return t('agent.openingGeneric');
   }

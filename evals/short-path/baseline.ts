@@ -157,18 +157,13 @@ function parseExperiment(value: unknown): ShortPathReport['experiment'] {
   if (value === undefined) return;
   if (!isRecord(value)) throw new Error('Invalid short-path baseline: report.experiment must be an object');
   const effort = parseReasoningEffort(value.reasoningEffort);
-  const { routing, shortPathCompletion } = value;
-  if (
-    !effort ||
-    (routing !== 'off' && routing !== 'llm' && routing !== 'jev') ||
-    typeof shortPathCompletion !== 'boolean'
-  ) {
+  const { shortPathCompletion } = value;
+  if (!effort || typeof shortPathCompletion !== 'boolean') {
     throw new Error('Invalid short-path baseline: report.experiment settings are invalid');
   }
   return {
     fixtureHash: requiredString(value.fixtureHash, 'report.experiment.fixtureHash'),
     reasoningEffort: effort,
-    routing,
     shortPathCompletion,
   };
 }
@@ -337,14 +332,11 @@ export function compareShortPathPreflight(
           message: 'fixture contents differ from the recorded baseline',
         });
       }
-      if (
-        actual?.reasoningEffort !== expected.experiment.reasoningEffort ||
-        actual?.routing !== expected.experiment.routing
-      ) {
+      if (actual?.reasoningEffort !== expected.experiment.reasoningEffort) {
         issues.push({
           metric: 'experiment',
           severity: 'block',
-          message: 'reasoning effort or routing differs from the recorded baseline',
+          message: 'reasoning effort differs from the recorded baseline',
         });
       }
     }

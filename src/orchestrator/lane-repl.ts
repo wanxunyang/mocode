@@ -137,52 +137,45 @@ export async function runLaneRepl(options: LaneReplOptions): Promise<number> {
     // 只在显示层摘掉，`finalText` 保持完整，控制面照旧解析入账。
     // 手敲 `mocode` 的窗口永远不开这个开关（默认 false）。
     setHandoffDisplaySuppressed(true);
-    await startRepl(
-      loaded?.history,
-      loaded?.id ?? target.sessionId,
-      target.execPath,
-      loaded?.queryHistory,
-      loaded?.lastToolGroups,
-      {
-        // 第二输入源：只有输入框为空时才取，人正在打字时绝不抢字。
-        takeExternalTurn: () => {
-          if (active) return null;
-          const command = queue.shift();
-          if (!command) return null;
-          active = command;
-          appendLaneEvent(paths, { t: Date.now(), kind: 'turn.started', id: command.id });
-          return command.text;
-        },
-        onTurnFinished: ({ ok, finalText }) => {
-          if (!active) return; // 人自己打的字：不是派活，不产生交接
-          const command = active;
-          active = undefined;
-          const summary = (finalText ?? '').trim();
-          appendLaneEvent(paths, {
-            t: Date.now(),
-            kind: 'turn.finished',
-            id: command.id,
-            outcome: ok ? 'completed' : 'failed',
-            summary,
-            ...(ok ? {} : { error: summary ? summary.split('\n')[0] : 'The turn ended without a final answer.' }),
-          });
-        },
-        // 关窗走这里，不走 process.kill：kill 在 Windows 上是 TerminateProcess，目标进程
-        // 拿不到执行清理代码的机会，终端会烂在 alt screen 里（画面还在、滚轮翻不动）。
-        // 这里返回 true 后输入框按 Ctrl+D 处理，REPL 顺着正常退出路径复原终端。
-        externalExitRequested: () => laneStopRequested(paths),
-        onReady: ({ sessionId }) => {
-          appendLaneEvent(paths, {
-            t: Date.now(),
-            kind: 'ready',
-            pid: process.pid,
-            ...(sessionId ? { sessionId } : {}),
-            workspacePath: target.execPath,
-            ...(options.launch ? { launch: options.launch } : {}),
-          });
-        },
+    await startRepl(loaded?.history, loaded?.id ?? target.sessionId, target.execPath, loaded?.queryHistory, {
+      // 第二输入源：只有输入框为空时才取，人正在打字时绝不抢字。
+      takeExternalTurn: () => {
+        if (active) return null;
+        const command = queue.shift();
+        if (!command) return null;
+        active = command;
+        appendLaneEvent(paths, { t: Date.now(), kind: 'turn.started', id: command.id });
+        return command.text;
       },
-    );
+      onTurnFinished: ({ ok, finalText }) => {
+        if (!active) return; // 人自己打的字：不是派活，不产生交接
+        const command = active;
+        active = undefined;
+        const summary = (finalText ?? '').trim();
+        appendLaneEvent(paths, {
+          t: Date.now(),
+          kind: 'turn.finished',
+          id: command.id,
+          outcome: ok ? 'completed' : 'failed',
+          summary,
+          ...(ok ? {} : { error: summary ? summary.split('\n')[0] : 'The turn ended without a final answer.' }),
+        });
+      },
+      // 关窗走这里，不走 process.kill：kill 在 Windows 上是 TerminateProcess，目标进程
+      // 拿不到执行清理代码的机会，终端会烂在 alt screen 里（画面还在、滚轮翻不动）。
+      // 这里返回 true 后输入框按 Ctrl+D 处理，REPL 顺着正常退出路径复原终端。
+      externalExitRequested: () => laneStopRequested(paths),
+      onReady: ({ sessionId }) => {
+        appendLaneEvent(paths, {
+          t: Date.now(),
+          kind: 'ready',
+          pid: process.pid,
+          ...(sessionId ? { sessionId } : {}),
+          workspacePath: target.execPath,
+          ...(options.launch ? { launch: options.launch } : {}),
+        });
+      },
+    });
     if (poller) clearInterval(poller);
     poller = undefined;
     clearInterval(stopWatchdog);

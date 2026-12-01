@@ -13,8 +13,6 @@ import { buildValidationCommandsSection } from '../verification/prompt.js';
 import { getActivePresetName, readPreset } from './presets.js';
 import { detectLanguage, setLanguage, t, type Language } from '../i18n/index.js';
 import { isProfileName, profileHasGroup, type ProfileName } from './profiles.js';
-// 端点常量归协议实现方(jev-client.ts,纯叶子无 import,不引入环);此处只引用不重定义。
-import { DEFAULT_JEV_BASE_URL } from '../tools/jev-client.js';
 // shell.ts 是纯叶子(只 import node 内置):PLATFORM_NOTE 的措辞必须跟 run_command/dev_server
 // 实际 spawn 的默认 shell 一致,单一事实源,防「文案说 cmd、实际跑 bash」漂移。
 import { defaultShellKind } from '../runtime/shell.js';
@@ -67,8 +65,8 @@ const llmKeysFromShell = LLM_ENV_KEYS.filter((k) => process.env[k] !== undefined
 loadEnvFiles();
 
 /**
- * 旧 profile 兼容状态：仅供未传 ToolPolicy 的嵌入调用与迁移测试。官方 TUI/stdio
- * 每个真实用户 turn 都使用 LLM route，且不再提供 /profile 用户命令。
+ * 旧 profile 兼容状态：仅供未传 toolsOverride 的嵌入调用与迁移测试。官方 TUI/stdio
+ * 直接用 registry 全量 − env gate，且不再提供 /profile 用户命令。
  */
 let activeProfile: ProfileName = isProfileName(process.env.MOCODE_MODE) ? process.env.MOCODE_MODE : 'coding';
 if (process.env.MOCODE_MODE !== undefined && !isProfileName(process.env.MOCODE_MODE)) {
@@ -168,8 +166,8 @@ export interface Config {
   autoReflect: boolean;
   /**
    * Memory Index / 后台反思开关。`true` 时把紧凑索引注入 prompt；`false` 时不注入。
-   * memory 工具是否可被自动路由由 MEMORY_ENABLED capability gate 单独判定：仅显式
-   * `false` 才禁止，unset 仍可按需路由。/memory_switch 同时设置两者。
+   * memory 工具是否进入工具面由 MEMORY_ENABLED capability gate 判定：仅显式 `false`
+   * 才剔除，unset 视为允许。/memory_switch 同时设置两者。
    */
   memoryEnabled: boolean;
   /** 每 N 个轮次触发一次后台反思 pass(与 agent 并发,不阻塞)。默认 5。 */
@@ -187,7 +185,7 @@ export interface Config {
   suggestMaxPerSession: number;
   /** 每轮 agent 循环最大步数(防无限循环)。默认 25。 */
   maxSteps: number;
-  /** orchestration 的兼容配置镜像；官方主路径以 MOCODE_SUBAGENT_ENABLED capability gate + ToolPolicy 为准。 */
+  /** orchestration 的兼容配置镜像；执行面以 MOCODE_SUBAGENT_ENABLED capability gate 为准。 */
   subAgentEnabled: boolean;
   /** browser-debug / desktop-observe 的兼容配置镜像；不会让工具常驻 schema。 */
   frontendToolsEnabled: boolean;
@@ -585,7 +583,7 @@ function buildTodaySection(): string {
  * plan 模式追加到系统提示末尾的指令(切到 plan 模式时由 repl 拼进 history[0])。
  * 与 SYSTEM_PROMPT 同语种(英文),指示:只读探查、产出步骤化计划、不执行、审批后回 auto。
  *
- * 工具名不在这里静态枚举；plan snapshot 会从当前自动路由结果中剔除所有写入/执行能力。
+ * 工具名不在这里静态枚举；plan snapshot 会从注册表全量中剔除所有写入/执行能力。
  *
  * .codegraph/ 存在性动态决定是否提示 codegraph skill。
  */
@@ -690,8 +688,7 @@ Opening is checked at click time: the path must exist, relative paths resolve ag
 - **Terminal-first formatting**: at most one level of \`##\` headings or a few bold lead-ins, lists no deeper than two levels, tables only when a column comparison is what makes them readable, no emoji. Reply in the user's language; keep code, paths, and commands verbatim.
 - Definition of done (multi-feature code/behavior changes only): never declare a multi-feature implementation finished just because the code exists. Where the change is actually observable to a check, verify it — one relevant check run, or the affected entry point exercised — not a chain of them. For a focused edit, follow the risk-based check in Engineering principles. Mark plan steps \`[x]\` once the step's work is complete, not only after a command ran. If the user supplied an acceptance list, every item on it must pass. Unverified items belong in the reply as pending, not folded into "done". This rule does not apply to questions, explanations, or read-only analysis.`;
 
-  // 动态段(置于末尾):AGENTS.md 项目记忆 + 会话指针。工具簇特定指导由
-  // ToolPolicyController.reminder() 按当前 turn 的 route 注入,避免旧全局 profile 与真实 schema 分裂。
+  // 动态段(置于末尾):AGENTS.md 项目记忆 + 会话指针。
   // 按需注入(#13):有内容的段才拼对应标题,避免空标题噪声。
   const dynamicParts: string[] = [];
 
@@ -751,8 +748,8 @@ export function buildMocodeCorePrompt(): string {
 }
 
 /**
- * plan 模式追加到系统提示末尾的指令。真实工具集合由当前 ToolPolicy snapshot 与
- * PLAN_DISABLED_TOOLS 求交；本 getter 只描述只读行为，不枚举可能不存在的工具名。
+ * plan 模式追加到系统提示末尾的指令。真实工具集合由 PLAN_DISABLED_TOOLS 从注册表剔除；
+ * 本 getter 只描述只读行为，不枚举可能不存在的工具名。
  */
 export function getPlanModeSuffix(): string {
   return buildPlanModeSuffix();
@@ -966,7 +963,7 @@ export function setActiveProfile(p: ProfileName): void {
   activeProfile = p;
 }
 
-/** 自动路由 capability gate：只有显式字符串 false 才是硬否决；unset/true 均允许按需选择。 */
+/** 工具面 capability gate：只有显式字符串 false 才是硬否决；unset/true 都把该能力留在 schema 里。 */
 function isRouteCapabilityAllowed(envName: string): boolean {
   return process.env[envName] !== 'false';
 }
@@ -983,51 +980,51 @@ export function isComputerUseRouteAllowed(): boolean {
   return isRouteCapabilityAllowed('MOCODE_COMPUTER_USE_ENABLED');
 }
 
-/** memory-read / memory-write 的自动路由 gate；与 Memory Index 是否注入分开显示。 */
+/** memory-read / memory-write 的工具面 gate；与 Memory Index 是否注入分开显示。 */
 export function isMemoryRouteAllowed(): boolean {
   return isRouteCapabilityAllowed('MEMORY_ENABLED');
 }
 
 /**
- * 子 Agent legacy 可见性：仅供没有 ToolPolicy 的兼容路径。官方 TUI/stdio 使用
- * isSubAgentRouteAllowed() + 每 turn ToolPolicy，不再由 activeProfile 决定。
+ * 子 Agent 的 legacy 可见性（profile 探测用）。执行面否决走 isSubAgentRouteAllowed()，
+ * registry 侧的剔除由 getRuntimeDisabledTools() 完成。
  */
 export function isSubAgentEnabled(): boolean {
   if (process.env.MOCODE_SUBAGENT_ENABLED !== undefined) return process.env.MOCODE_SUBAGENT_ENABLED === 'true';
   return profileHasGroup(activeProfile, 'subagent');
 }
 
-/** 自动工具路由执行面的硬否决；未设置或 true 时由当前 ToolPolicy 决定是否暴露 orchestration。 */
+/** orchestration 工具面的硬否决；未设置或 true 时由 getRuntimeDisabledTools() 决定是否露出 orchestration。 */
 export function isSubAgentHardDisabled(): boolean {
   return !isSubAgentRouteAllowed();
 }
 
-/** /subagent 的持久化写入口：更新兼容字段与 capability gate；不会把 orchestration 常驻 schema。 */
+/** /subagent 的持久化写入口：更新兼容字段与 capability gate。 */
 export function updateSubAgentConfig(enabled: boolean): void {
   config.subAgentEnabled = enabled;
   process.env.MOCODE_SUBAGENT_ENABLED = enabled ? 'true' : 'false';
 }
 
-/** 前端工具簇的 legacy 可见性；官方自动路由使用 isFrontendRouteAllowed()。 */
+/** 前端工具簇的 legacy 可见性（profile 探测用）；执行面否决用 isFrontendRouteAllowed()。 */
 export function isFrontendToolsEnabled(): boolean {
   if (process.env.MOCODE_FRONTEND_TOOLS_ENABLED !== undefined)
     return process.env.MOCODE_FRONTEND_TOOLS_ENABLED === 'true';
   return profileHasGroup(activeProfile, 'frontend');
 }
 
-/** /fe 的持久化写入口；官方路径把 false 当硬否决，true 仅允许按需路由。 */
+/** /fe 的持久化写入口；false 为硬否决（直接从工具表剔除）。 */
 export function updateFrontendToolsConfig(enabled: boolean): void {
   config.frontendToolsEnabled = enabled;
   process.env.MOCODE_FRONTEND_TOOLS_ENABLED = enabled ? 'true' : 'false';
 }
 
-/** Computer Use 的 legacy 可见性；官方自动路由使用 isComputerUseRouteAllowed()。 */
+/** Computer Use 的 legacy 可见性（profile 探测用）；执行面否决用 isComputerUseRouteAllowed()。 */
 export function isComputerUseEnabled(): boolean {
   if (process.env.MOCODE_COMPUTER_USE_ENABLED !== undefined) return process.env.MOCODE_COMPUTER_USE_ENABLED === 'true';
   return profileHasGroup(activeProfile, 'computer');
 }
 
-/** /cu 的持久化写入口；官方路径把 false 当硬否决，true 仅允许按需路由。 */
+/** /cu 的持久化写入口；false 为硬否决（直接从工具表剔除）。 */
 export function updateComputerUseConfig(enabled: boolean): void {
   config.computerUseEnabled = enabled;
   process.env.MOCODE_COMPUTER_USE_ENABLED = enabled ? 'true' : 'false';
@@ -1100,9 +1097,9 @@ export function updateMcpConfig(enabled: boolean): void {
 }
 
 /**
- * Memory Index / 反思开关。它不等于自动路由 gate：官方 ToolPolicy 通过
- * isMemoryRouteAllowed() 判定 memory-read / memory-write 是否可选；这里决定索引和反思是否启用。
- * legacy profile fallback 仍保留给未传 ToolPolicy 的嵌入调用。
+ * Memory Index / 反思开关。memory_* 工具是否留在当 step 的 schema 里由 isMemoryRouteAllowed()
+ * （即同一个 MEMORY_ENABLED）决定；这里决定索引注入与反思是否启用。
+ * 未设 env 时 legacy profile fallback 决定默认值。
  */
 export function isMemoryEnabled(): boolean {
   if (process.env.MEMORY_ENABLED !== undefined) return process.env.MEMORY_ENABLED === 'true';
@@ -1136,9 +1133,9 @@ export function buildCodegraphSection(): string {
 }
 
 /**
- * /memory_switch 的写入口：同步 Memory Index 状态与自动路由 capability gate。
- * 内置 memory_* 工具始终注册但默认不暴露；当前已发出的 immutable policy snapshot 不变，
- * 下一真实用户 turn 会按新 gate 重路由并重建系统提示。持久化由调用方写 MEMORY_ENABLED。
+ * /memory_switch 的写入口：同步 Memory Index 状态与 capability gate。
+ * 内置 memory_* 工具始终注册但默认不暴露；当前 step 已发出的 schema 不变，
+ * 下一真实用户 turn 会按新 gate 重建工具表与系统提示。持久化由调用方写 MEMORY_ENABLED。
  */
 export function updateMemoryConfig(enabled: boolean): void {
   config.memoryEnabled = enabled;
@@ -1149,88 +1146,4 @@ export function updateMemoryConfig(enabled: boolean): void {
 export function updateLanguageConfig(language: Language): void {
   setLanguage(language);
   process.env.MOCODE_LANGUAGE = language;
-}
-
-// ── 工具预路由:后端模式(llm | jev)───────────────────────────────────────────
-//
-// 为什么直接读 process.env 而不进 Config 接口:
-// 与 isRouteCapabilityAllowed(见上)同一理由——路由模式可在 REPL 内用 /router 即时切换,
-// 且 loadEnvFiles 已把配置文件回填进 process.env。读取发生在每 turn 的 routeToolGroups
-// 调用点(非模块初始化),故改后下一真实用户 turn 立即生效,无需重启。
-// 若进 Config 单例,const config 在模块初始化时求值,反而拿不到 /router 的运行时切换。
-
-/** 工具预路由后端模式。llm = 与主 Agent 同一后端(默认,零额外依赖)；jev = TypeSafe systemone API。 */
-export type RouterMode = 'llm' | 'jev';
-
-/** 当前路由模式;未知值一律回退 llm(保守:保证有可用的路由后端)。 */
-export function getRouterMode(): RouterMode {
-  return process.env.MOCODE_ROUTER_MODE === 'jev' ? 'jev' : 'llm';
-}
-
-/** /router 的写入口;持久化由调用方写 MOCODE_ROUTER_MODE(见 config/file.ts)。 */
-export function updateRouterMode(mode: RouterMode): void {
-  process.env.MOCODE_ROUTER_MODE = mode;
-}
-
-/**
- * 工具预路由总开关。关闭 = 每个 turn 跳过路由调用,只保留常驻簇
- * (controller 无条件激活的 DEFAULT_ROUTE_GROUPS)+ 通用工具,不选任何额外簇;默认开启。
- * 与 RouterMode 同一理由直接读写 process.env:支持 /router on|off 即时切换,
- * routeToolGroups 在每 turn 调用点实时读,改后下一真实用户 turn 生效。
- */
-export function isToolRoutingEnabled(): boolean {
-  return process.env.MOCODE_ROUTER_ENABLED !== 'false';
-}
-
-/** /router 的写入口;持久化由调用方写 MOCODE_ROUTER_ENABLED(见 config/file.ts)。 */
-export function updateToolRoutingEnabled(enabled: boolean): void {
-  process.env.MOCODE_ROUTER_ENABLED = enabled ? 'true' : 'false';
-}
-
-export interface JevRouterConfig {
-  /** systemone 端点基址(不含 /v1/systemone 路径段)。本地兼容层(如 arbiter)指向 localhost。 */
-  baseUrl: string;
-  /** TypeSafe API key(仅经环境变量/配置文件,不入日志)。 */
-  apiKey: string;
-  model: string;
-  /** 通用出簇阈值:概率 ≥ 此值才激活该簇。默认 0.65(100 用例实测 operating point)。 */
-  confidenceMin: number;
-  /** mcp 专用阈值:实测 mcp 是系统性假阳性磁铁,需更高门槛。默认 0.85。 */
-  confidenceMinMcp: number;
-}
-
-function readNumberEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const value = Number(raw);
-  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : fallback;
-}
-
-/** 读取 Jev 路由配置(每次调用实时读 env,支持 /router 即时改)。 */
-export function getJevRouterConfig(): JevRouterConfig {
-  return {
-    baseUrl: (process.env.MOCODE_ROUTER_JEV_BASE_URL || DEFAULT_JEV_BASE_URL).replace(/\/+$/, ''),
-    apiKey: process.env.MOCODE_ROUTER_JEV_API_KEY || '',
-    model: process.env.MOCODE_ROUTER_JEV_MODEL || 'jev-latest',
-    confidenceMin: readNumberEnv('MOCODE_ROUTER_CONFIDENCE_MIN', 0.65),
-    confidenceMinMcp: readNumberEnv('MOCODE_ROUTER_CONFIDENCE_MIN_MCP', 0.85),
-  };
-}
-
-/**
- * /router 的写入口:把 patch 中的字段写进对应环境变量。
- * 只改内存/进程环境;持久化由调用方写 ~/.mocode/config(见 config/file.ts)。
- */
-export function updateJevRouterConfig(patch: Partial<JevRouterConfig>): void {
-  if (patch.baseUrl !== undefined) process.env.MOCODE_ROUTER_JEV_BASE_URL = patch.baseUrl;
-  if (patch.apiKey !== undefined) process.env.MOCODE_ROUTER_JEV_API_KEY = patch.apiKey;
-  if (patch.model !== undefined) process.env.MOCODE_ROUTER_JEV_MODEL = patch.model;
-  if (patch.confidenceMin !== undefined) process.env.MOCODE_ROUTER_CONFIDENCE_MIN = String(patch.confidenceMin);
-  if (patch.confidenceMinMcp !== undefined)
-    process.env.MOCODE_ROUTER_CONFIDENCE_MIN_MCP = String(patch.confidenceMinMcp);
-}
-
-/** Jev 后端是否已具备最小可用配置(有 key 才可能成功)。 */
-export function isJevRouterConfigured(): boolean {
-  return getJevRouterConfig().apiKey.trim() !== '';
 }

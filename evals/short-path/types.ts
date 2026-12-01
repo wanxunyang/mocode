@@ -127,7 +127,6 @@ export interface ShortPathReport {
   experiment?: {
     fixtureHash: string;
     reasoningEffort: ReasoningEffort;
-    routing: 'off' | 'llm' | 'jev';
     shortPathCompletion: boolean;
     grepEditContext?: boolean;
   };

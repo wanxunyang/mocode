@@ -4,7 +4,6 @@
  *
  * 为什么只截断 history,别的字段也要跟着动:
  *   · queryHistory —— core 用它做标题/摘要,与 user 消息一一对应,不截会残留被回滚掉的提问;
- *   · lastToolGroups —— 属于被回滚掉的那一轮,留着会让下一次请求沿用错误的工具范围;
  *   · firstUser —— 列表展示用的元信息,得跟着剩余的第一条 user 重算(可能已经没有 user 了)。
  *
  * 失败文案由调用方注入(`messages`),纯函数本身不依赖 i18n —— 这样它能脱离主进程单测,
@@ -13,7 +12,6 @@
 export interface RawSessionRecord {
   history: Array<Record<string, unknown>>;
   queryHistory?: string[];
-  lastToolGroups?: unknown[];
   firstUser?: string;
 }
 
@@ -100,7 +98,6 @@ export function truncateSessionAtUser(record: RawSessionRecord, userIndex: numbe
   const remaining = record.history.slice(0, userAt[userIndex]!);
   record.history = remaining;
   if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, userIndex);
-  record.lastToolGroups = [];
   const nextFirstUser = remaining.find((message) => isRealUserMessage(message));
   record.firstUser = nextFirstUser ? contentTextOf(nextFirstUser).replace(/\n/g, ' ').trim().slice(0, 40) : '';
   return { ok: true };
@@ -130,7 +127,6 @@ export function truncateSessionAfterUser(
   record.history = record.history.slice(0, cutAt);
   // queryHistory 与 user 消息一一对应：留到第 userIndex 条（含）。
   if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, userIndex + 1);
-  // lastToolGroups 不清：被保留的最后一轮就是它，下一条消息沿用同一批工具是对的。
   // firstUser 也不动：第一条 user 消息仍在副本里。
   return { ok: true };
 }

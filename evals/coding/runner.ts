@@ -256,8 +256,6 @@ async function runTask(
       history: turn.history,
       userInput: fixture.goal,
       signal: controller.signal,
-      toolPolicy: turn.toolPolicy,
-      initialToolRoute: turn.initialToolRoute,
       hooks: {
         onToolBatchEnd: () =>
           firstPatchCapture.capture(runtimeContext.getCurrentTurnMutationState().changedFiles.length > 0),

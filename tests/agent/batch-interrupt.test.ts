@@ -204,11 +204,8 @@ for (const pipeline of ['legacy', 'staged'] as const) {
                     },
                     {
                       index: 1,
-                      id: 'obsolete-route',
-                      function: {
-                        name: 'add_tool_groups',
-                        arguments: '{"groups":["execution"],"reason":"old direction"}',
-                      },
+                      id: 'obsolete-2',
+                      function: { name: 'mcp__must_not_start_after_steer', arguments: '{}' },
                     },
                   ],
                 },
@@ -248,7 +245,7 @@ for (const pipeline of ['legacy', 'staged'] as const) {
       assert.equal(toolExecuted, false, '引导先于批次注册时，旧工具也绝不能启动');
       assert.deepEqual(outcomes, [
         { id: 'obsolete-1', status: 'aborted' },
-        { id: 'obsolete-route', status: 'aborted' },
+        { id: 'obsolete-2', status: 'aborted' },
       ]);
       assert.equal(result.completed, true);
       assert.equal(result.finalText, '收到，我会跳过旧工具并按新要求继续。');

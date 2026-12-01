@@ -35,7 +35,6 @@ export const sessionCommands: CommandHandler[] = [
     ctx.contextState.activeTools = undefined;
     ctx.contextState.promptAnchor = undefined; // 新会话不得用旧会话的实测锚点外推
     ctx.state.lastTurnUsage = undefined; // 清空旧轮的 token 累计
-    ctx.state.lastToolGroups = []; // 新会话不得继承旧会话的路由回退
     ctx.attachments.clear(); // 一并清空待发图片
     layout.clearContent();
     layout.writeBanner(bannerLines(ctx.banner()));
@@ -58,7 +57,7 @@ export const sessionCommands: CommandHandler[] = [
       return next();
     }
     // 先落盘内存里的最新对话,分叉副本才能包含尚未自动保存的尾部;persistSnapshots 一并刷新。
-    ctx.runtime.session.save(ctx.history, sourceId, ctx.state.queryHistory, ctx.state.lastToolGroups);
+    ctx.runtime.session.save(ctx.history, sourceId, ctx.state.queryHistory);
     let newId: string | null;
     try {
       newId = ctx.runtime.session.fork(sourceId);

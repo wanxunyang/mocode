@@ -8,7 +8,6 @@ import {
   type AgentRuntimeContextInit,
 } from '../agent/runtime-context.js';
 import type { AgentRunOptions, AgentRunResult, ContentPart } from '../agent/run-contracts.js';
-import type { ToolRouteGroupName } from '../config/profiles.js';
 import type { ChatMessage, ChatTool } from '../llm/index.js';
 import type { RollbackPlan, Turn } from '../rollback/index.js';
 import {
@@ -91,12 +90,7 @@ export interface RuntimeInit extends AgentRuntimeContextInit {
 export interface RuntimeSessionFacade {
   create(): string;
   resume(id: string): SessionRecord | null;
-  save(
-    history: ChatMessage[],
-    id?: string,
-    queryHistory?: readonly string[],
-    lastToolGroups?: readonly ToolRouteGroupName[],
-  ): SessionMeta;
+  save(history: ChatMessage[], id?: string, queryHistory?: readonly string[]): SessionMeta;
   list(limit?: number): SessionMeta[];
   clear(): string;
   /**
@@ -182,7 +176,7 @@ export class Runtime {
     this.session = {
       create: () => this.createSession(false),
       resume: (id) => this.resumeSession(id),
-      save: (history, id, queryHistory, lastToolGroups) => this.saveSession(history, id, queryHistory, lastToolGroups),
+      save: (history, id, queryHistory) => this.saveSession(history, id, queryHistory),
       list: (limit) => {
         this.assertOpen();
         return this.context.sessionStore.list(limit);
@@ -433,12 +427,11 @@ export class Runtime {
     history: ChatMessage[],
     id = this.context.sessionStore.getCurrentSessionId(),
     queryHistory: readonly string[] = [],
-    lastToolGroups: readonly ToolRouteGroupName[] = [],
   ): SessionMeta {
     this.assertIdle('save session');
     if (!id) throw new Error('Cannot save without an active session.');
     this.context.sessionStore.setCurrentSessionId(id);
-    const meta = this.context.sessionStore.save(history, id, queryHistory, lastToolGroups);
+    const meta = this.context.sessionStore.save(history, id, queryHistory);
     this.context.rollbackStore.persistSnapshots(id);
     this.emit('session.saved', { sessionId: id });
     return meta;

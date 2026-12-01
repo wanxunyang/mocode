@@ -15,7 +15,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type OpenAI from 'openai';
 import { type ChatMessage, type ChatUsage } from '../llm/index.js';
 import { buildMocodeCorePrompt, isSubAgentHardDisabled } from '../config/index.js';
-import { getToolChatSchema } from '../tools/policy.js';
+import { getToolChatSchema } from '../tools/registry.js';
 import { effectiveSystemPrompt } from '../skills/index.js';
 import { ui } from '../ui/theme.js';
 import * as layout from '../ui/layout.js';

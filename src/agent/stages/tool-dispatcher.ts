@@ -1,4 +1,3 @@
-import { ADD_TOOL_GROUPS_TOOL_NAME } from '../../config/profiles.js';
 import { config, isMemoryEnabled } from '../../config/index.js';
 import { t } from '../../i18n/index.js';
 import { isProactiveEnabled, proactiveHint } from '../../memory/proactive.js';
@@ -150,8 +149,8 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
     }
 
     // 引导若在模型流式期间到达，本批 signal 会在 dispatch 前就被置为 aborted。
-    // 这里必须整批短路，尤其不能让 add_tool_groups 这类调度器内建控制调用绕过 ToolRuntime
-    // 继续生效。先建齐工具行，再按 provider 原序回灌 ABORTED，history 配对与 UI 顺序都稳定。
+    // 这里必须整批短路，任何调度器内建控制调用都不能绕过 ToolRuntime 继续生效。
+    // 先建齐工具行，再按 provider 原序回灌 ABORTED，history 配对与 UI 顺序都稳定。
     if (request.signal?.aborted) {
       for (const call of calls) request.onEvent({ type: 'header', call });
       for (let index = 0; index < calls.length; index++) {
@@ -173,165 +172,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       };
     }
 
-    const controlIndexes: number[] = [];
-    const otherIndexes: number[] = [];
-    calls.forEach((call, index) =>
-      (call.name === ADD_TOOL_GROUPS_TOOL_NAME ? controlIndexes : otherIndexes).push(index),
-    );
-    const hasRouteBarrier = controlIndexes.length > 0;
-    if (hasRouteBarrier) {
-      // add_tool_groups 混批语义 = 部分执行:同批所有「未被禁用的并行安全(只读)」调用
-      // 本 step 照常并发执行,控制调用照常应用扩容(只改下一 step 的 schema);仅写/执行
-      // 等非并行调用被配对拒绝并提示下一 step 重试——单个违规调用不再让整批陪葬。
-      // 所有 header 按调用原序先发(渲染侧据此建组容器),只读批的 header 必须先于 execute。
-      for (let index = 0; index < calls.length; index++) {
-        request.onEvent({ type: 'header', call: calls[index] });
-      }
-      // 只读调用先并发启动(执行序不变);但发布(history 回灌/事件)一律按 provider 声明序
-      // 交错进行:history 批校验按 assistant tool_calls 逐位配对 id,若按执行序发布(只读先、
-      // 扩容后),add_tool_groups 排在只读之前时必然 id 错位,整批 rollback 中断本轮。
-      // 非并行(写/执行/串行)调用不启动:它们与扩容同批时被拒绝,下一 step 重试。
-      const startedReadonly: Array<Promise<ToolOutcome> | undefined> = new Array(calls.length);
-      const eligibleReadonly = otherIndexes.filter(
-        (index) => isParallelTool(calls[index].name, toolRuntime) && !request.isDenied(calls[index].name),
-      );
-      if (eligibleReadonly.length > 0) {
-        request.onEvent({ type: 'start', tool: calls[eligibleReadonly[0]].name });
-        withReadFileBatch(() => {
-          for (const index of eligibleReadonly) startedReadonly[index] = execute(calls[index]);
-        });
-      }
-      const lastReadonlyIndex = eligibleReadonly.length > 0 ? eligibleReadonly[eligibleReadonly.length - 1] : -1;
-
-      for (let index = 0; index < calls.length; index++) {
-        const readonlyPromise = startedReadonly[index];
-        if (readonlyPromise) {
-          const outcome = await readonlyPromise;
-          record(index, outcome);
-          executionEvents(index, parseArgs(calls[index].arguments), outcome);
-          resultEvent(index, outcome, null);
-          // done 紧跟最后一个只读结果(控制调用在尾部时与旧事件序完全一致)。
-          if (index === lastReadonlyIndex) request.onEvent({ type: 'done' });
-          continue;
-        }
-
-        // 并行只读等待期间可能收到引导；尚未处理的控制/串行调用一律只做 ABORTED 配对，
-        // 不能在旧方向上继续扩容工具或发布「禁用」这类误导性结果。
-        if (request.signal?.aborted) {
-          const outcome = interruptedOutcome();
-          record(index, outcome);
-          request.onEvent({
-            type: 'host_outcome',
-            call: calls[index],
-            parsed: parseArgs(calls[index].arguments) ?? {},
-            outcome,
-          });
-          resultEvent(index, outcome, null);
-          traceEnd(index, outcome);
-          continue;
-        }
-
-        if (calls[index].name !== ADD_TOOL_GROUPS_TOOL_NAME) {
-          // 非并行(写/执行/串行)或被禁用的普通调用:与扩容同批时不执行,配对拒绝并提示
-          // 下一 step 重试;控制调用与只读不受其影响照常处理。
-          const call = calls[index];
-          const outcome: ToolOutcome = {
-            status: 'denied',
-            code: request.isDenied(call.name) && !toolRuntime.findTool(call.name) ? 'UNKNOWN_TOOL' : 'TOOL_DISABLED',
-            retryable: false,
-            output: request.isDenied(call.name)
-              ? !toolRuntime.findTool(call.name)
-                ? unregisteredToolOutcome(call.name, toolRuntime).output
-                : `错误:当前 tool policy snapshot 不允许调用 ${call.name}。`
-              : `错误:add_tool_groups 不能与写/执行工具 ${call.name} 同批执行，本 step 已跳过该调用（其余只读调用与扩容已正常处理）；请在下一 step 重试 ${call.name}。`,
-            changedFiles: [],
-            durationMs: 0,
-          };
-          record(index, outcome);
-          request.onEvent({ type: 'host_outcome', call, parsed: parseArgs(call.arguments) ?? {}, outcome });
-          resultEvent(index, outcome, null);
-          traceEnd(index, outcome);
-          continue;
-        }
-
-        // 控制调用(header 已发):逐个校验并应用扩容;solo 与同批语义一致。
-        // 扩容只改下一 step 的 schema;本批只读执行都走 step 快照,先后无行为差。
-        const call = calls[index];
-        const parsed = parseArgs(call.arguments);
-        let outcome: ToolOutcome;
-
-        if (request.isDenied(call.name)) {
-          outcome = {
-            status: 'denied',
-            code: 'TOOL_DISABLED',
-            retryable: false,
-            output: `错误:当前 tool policy snapshot 不允许调用 ${call.name}。`,
-            changedFiles: [],
-            durationMs: 0,
-          };
-        } else if (!request.expandToolGroups) {
-          outcome = {
-            status: 'denied',
-            code: 'TOOL_DISABLED',
-            retryable: false,
-            output: '错误:当前 Agent 未启用动态工具策略，无法调用 add_tool_groups。',
-            changedFiles: [],
-            durationMs: 0,
-          };
-        } else if (
-          !parsed ||
-          !Array.isArray(parsed.groups) ||
-          parsed.groups.length === 0 ||
-          typeof parsed.reason !== 'string' ||
-          !parsed.reason.trim()
-        ) {
-          outcome = {
-            status: 'error',
-            code: 'INVALID_ARGUMENTS',
-            retryable: false,
-            output: '错误:add_tool_groups 需要非空 groups 数组和非空 reason。',
-            changedFiles: [],
-            durationMs: 0,
-          };
-        } else {
-          const expansion = request.expandToolGroups(parsed.groups, parsed.reason);
-          const succeeded = expansion.added.length > 0;
-          const details = [
-            succeeded
-              ? `Tool policy expanded to v${expansion.snapshot.version}; added groups: ${expansion.added.join(', ')}.`
-              : `Tool policy was not expanded (still v${expansion.snapshot.version}).`,
-            expansion.implied.length > 0 ? `Implied groups also activated: ${expansion.implied.join(', ')}.` : '',
-            expansion.rejected.length > 0 ? `Rejected: ${expansion.rejected.join('; ')}.` : '',
-            succeeded ? 'The added tool schemas become available on the next model step.' : '',
-          ]
-            .filter(Boolean)
-            .join('\n');
-          outcome = {
-            status: succeeded ? 'success' : 'error',
-            code: succeeded ? 'OK' : 'INVALID_ARGUMENTS',
-            retryable: false,
-            output: details,
-            changedFiles: [],
-            durationMs: 0,
-          };
-          request.onEvent({
-            type: 'route_expand',
-            fromVersion: request.policy.toolPolicy?.version,
-            expansion,
-            requestedGroups: parsed.groups,
-            reason: parsed.reason,
-            status: outcome.status,
-          });
-        }
-
-        record(index, outcome);
-        request.onEvent({ type: 'host_outcome', call, parsed: parsed ?? {}, outcome });
-        resultEvent(index, outcome, null);
-        traceEnd(index, outcome);
-      }
-    }
-
-    let index = hasRouteBarrier ? calls.length : 0;
+    let index = 0;
     while (index < calls.length) {
       const current = calls[index];
       if (request.isDenied(current.name)) {

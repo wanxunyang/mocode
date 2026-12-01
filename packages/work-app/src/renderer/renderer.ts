@@ -548,7 +548,7 @@ function viewingTaskId(): string | undefined { return state?.selectedTaskId; }
  *                     任务完了就不该再有东西赖在输出下面;
  *   · 等待确认 / 空闲 —— 不显示(审批卡本身就是更强的「等你」信号)。
  *
- * 存在的理由:按下发送到首个 token 之间隔着「工具组路由 + 首次 LLM 调用」两跳,
+ * 存在的理由:按下发送到首个 token 之间隔着「host 启动/装配 + 首次 LLM 调用」两跳,
  * 好几秒里界面原本毫无反应,用户无从判断指令发出去没有、agent 在不在干活。 */
 type AgentPhase = 'idle' | 'starting' | 'thinking' | 'tool' | 'speaking' | 'waiting' | 'compacting' | 'stopping' | 'done' | 'failed' | 'stopped';
 type StatusTone = 'idle' | 'busy' | 'ok' | 'warn' | 'fail';
@@ -2094,7 +2094,7 @@ function clearWorkspace(): void {
  * Codex 那种「正文与工具按时间顺序交织」的展示,而不是把工具统一挂在正文前或正文后。
  *
  * 创建时机:**run 一开始就建**(submit / regenerate / 切回运行中的任务),不等首个 token。
- * 否则「工具组路由 + 首次 LLM 调用」那几秒里会话区只有用户气泡和状态行 —— 头像和
+ * 否则「host 启动/装配 + 首次 LLM 调用」那几秒里会话区只有用户气泡和状态行 —— 头像和
  * "MoCode" 标签要等第一个 text_delta 才凭空冒出来,还会把状态行顶到它上面跳一次位。
  * 代价:可能出现「一个字都没吐」的空轮次(失败 / 中止),由 finalizeTurn 负责收掉。
  */
@@ -4833,7 +4833,7 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
     // 思考阶段也有稳定的助手消息与状态行锚点。
     startAssistantTurn();
   }
-  // 立刻上状态:此刻到首个 token 之间可能好几秒(工具组路由 + 首次 LLM 调用),
+  // 立刻上状态:此刻到首个 token 之间可能好几秒(host 启动/装配 + 首次 LLM 调用),
   // 状态行是这段时间里界面唯一的"收到了、在干活"证据。
   applyStatus(stream, viewing, busyStatus('starting', 'status.starting'));
   // 同时挂看门狗:好几秒可以，一直没有动静不行（见 armRunWatchdog）。
@@ -5019,7 +5019,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       break;
     }
     case 'run_started': {
-      // 「工具组路由」本身就是一次 LLM 调用 —— 首个 thinking 到来前的空窗必须有人交代。
+      // 从 run_started 到首个 thinking 之间还隔着 host 装配与首次 LLM 调用 —— 这段空窗必须有人交代。
       applyStatus(stream, viewing, busyStatus('starting', 'status.analyzing'));
       // 新的一轮开跑 = 无论由谁发起（本窗口提交 / 定时任务 / 其它入口），渲染层都必须记成
       // 「运行中」。只在排队消息被取走时才置 true 的旧写法把定时任务那一轮一直留在空闲态：
@@ -5081,9 +5081,6 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       if (viewing) renderComposerQueue();
       break;
     }
-    case 'tool_route':
-      applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
-      break;
     case 'status': {
       // 新 step 开始 = 上一批的中断行已经全部落完，窗口到此关闭：之后到达的工具行属于新回合。
       if (String(payload.value ?? '') === 'thinking') clearSteerSink(stream);
@@ -6976,7 +6973,6 @@ const SETTING_GROUPS: Array<{ titleKey: LocaleKey; hintKey: LocaleKey; items: Ar
     titleKey: 'settings.groupTools',
     hintKey: 'settings.groupToolsHint',
     items: [
-      { key: 'router', labelKey: 'setting.router', hintKey: 'setting.routerHint' },
       { key: 'subAgent', labelKey: 'setting.subAgent', hintKey: 'setting.subAgentHint' },
       { key: 'frontendTools', labelKey: 'setting.frontendTools', hintKey: 'setting.frontendToolsHint' },
       { key: 'computerUse', labelKey: 'setting.computerUse', hintKey: 'setting.computerUseHint' },
@@ -8710,7 +8706,7 @@ async function submitProviderForm(): Promise<void> {
 }
 
 /**
- * 「行为」分类：mocode 终端的斜杠命令用户面（/effort、/router、/memory_switch、
+ * 「行为」分类：mocode 终端的斜杠命令用户面（/effort、/memory_switch、
  * /memory 子开关、/subagent、/fe、/cu、MCP 总开关）。
  *
  * 每一行长成这样：标题 + 一句说明 + 右侧开关（或五档单选）。改动一律写 ~/.mocode/config

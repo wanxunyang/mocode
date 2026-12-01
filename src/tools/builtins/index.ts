@@ -44,9 +44,9 @@ const memoryResource = (): string[] => ['memory-store'];
  * 顺序即注册顺序(Object.keys 保持插入顺序)。原先数组 + 能力表两份清单分开维护,
  * 漏一行会造成「工具存在但能力查不到 → 运行期静默降级成 unknown/serial」——这条路径现在编译期断开。
  *
- * memory_* 始终注册进 registry（JSONL store 仍为懒加载）；主 Agent 是否看见它们由每 turn
- * ToolPolicy 的 memory-read / memory-write 簇决定，MEMORY_ENABLED=false 可作 capability veto。
- * 未传 ToolPolicy 的旧嵌入调用仍走 legacy profile 过滤。
+ * memory_* 始终注册进 registry（JSONL store 仍为懒加载）；MEMORY_ENABLED=false 时
+ * getRuntimeDisabledTools() 把它们从每 step 的 schema 里剔除（capability veto）。
+ * 未设 env 的旧嵌入调用仍走 legacy profile 过滤。
  */
 export const BUILTIN_TOOLS = {
   read_file: readFileTool,

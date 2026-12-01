@@ -21,7 +21,7 @@ import { startPrewarm, defaultWorkerUrl } from '../startup/prewarm.js';
 // 装配官方默认工具包:registry 不再顶层 import builtins(破模块循环),REPL 入口须显式装配。
 import '../tools/builtins/index.js';
 import { initializeAllMcp, getMcpTools, getMcpToolSurfaceStats, closeAllMcp } from '../mcp/index.js';
-import { refreshChatTools, classifyChatError, type ChatMessage, type ChatUsage } from '../llm/index.js';
+import { refreshChatTools, chatTools, classifyChatError, type ChatMessage, type ChatUsage } from '../llm/index.js';
 import { renderChip, type ImageAttachment } from '../attachments/image.js';
 import { readClipboardAsAttachment } from '../attachments/clipboard.js';
 import { modelSupportsVision } from '../llm/capabilities.js';
@@ -59,9 +59,6 @@ import {
 } from '../memory/index.js';
 import { finalizeCurrentEpisode } from './episode-finalize.js';
 import { collectQueryHistory } from '../session/query-history.js';
-import { ToolPolicyController } from '../tools/policy.js';
-import { routeToolGroups } from '../tools/router.js';
-import type { ToolRouteGroupName } from '../config/profiles.js';
 
 // ── 已拆分的子模块 ──
 import { PROMPT, buildSlashCommands, LLM_ERROR_HINT_KEYS, isCommandShape, suggestCommand } from './commands.js';
@@ -307,7 +304,6 @@ export async function startRepl(
   sessionId?: string,
   sandboxRootOverride?: string,
   initialQueryHistory?: readonly string[],
-  initialLastToolGroups?: readonly ToolRouteGroupName[],
   hooks: ReplHooks = {},
 ): Promise<void> {
   // 模式重置:agentMode 不落盘,每个 REPL 会话从 auto 开始(/resume / --resume 亦重置)。
@@ -415,8 +411,6 @@ export async function startRepl(
   };
   // 新 session 使用独立输入历史；旧 session 没有该字段时从 user 消息兼容回填一次。
   let queryHistory: string[] = initialQueryHistory ? [...initialQueryHistory] : queryHistoryFromMessages(history);
-  /** 上一真实用户 turn 的最终工具簇；仅作为下一次 LLM 路由失败/续接时的回退。 */
-  let lastToolGroups: ToolRouteGroupName[] = [...(initialLastToolGroups ?? [])];
   if (initialHistory && initialHistory.length && history[0]?.role === 'system') {
     syncSystemMessage(history, buildSystemMessage(false));
   }
@@ -430,14 +424,7 @@ export async function startRepl(
     model: config.model,
     baseURL: config.baseURL,
     cwd: process.cwd(),
-    tools: new ToolPolicyController({
-      groups: lastToolGroups,
-      maxExpansions: 0,
-      tools: runtimeContext.toolRuntime.tools,
-    })
-      .snapshot(getAgentMode() === 'plan')
-      .tools.map((tool) => tool.function.name)
-      .join(' · '),
+    tools: chatTools.map((tool) => tool.function.name).join(' · '),
     memoryEnabled: isMemoryEnabled(),
   });
 
@@ -644,8 +631,7 @@ export async function startRepl(
       terminalTranscript = rollbackTerminalTranscript(terminalTranscript, firstDiscardedTurnId, history);
       saveTerminalTranscript();
     }
-    // 被撤销轮次的最终 route 无法再作为可靠 continuation 基线；下一真实 turn 重新由 LLM 选择。
-    lastToolGroups = [];
+    // 被撤销轮次的历史已经变了；不再保留任何工具面基线。
     if (!currentSessionId) currentSessionId = runtime.session.create();
     appendCurrentSessionRuntimeEvent(
       'rollback',
@@ -693,25 +679,22 @@ export async function startRepl(
    * plan 模式传 planMode=true(runAgent 用 planChatTools 只读子集)。返 ok=正常结束(未中断 / 未抛错),
    * 供调用方决定是否弹审批面板。execute 轮的合成输入也走这里。
    *
-   * routedCancel=true 表示 LLM 预路由阶段被 Ctrl+C 撤回(路由还没跑完、runAgent 未启动):
+   * routedCancel=true 表示进入 agent 前就被 Ctrl+C 撤回(MCP 就绪/模式切换阶段、runAgent 未启动):
    * 不报错不落盘,主循环擦气泡 + pendingPrefill 回填输入框(与 500ms 撤回窗口同语义)。
    *
-   * 多模态:路由完成后才把 pendingAttachments flush 进 userInput(延迟到路由之后——路由阶段
-   * 撤回保留附件且 side channel 不错位);有图时构造 ContentPart[] 数组,无图时保持 string
-   * (向后兼容,且 messageTokens 走 estimateTokens 不走 IMAGE_TOKEN_COST)。
+   * 多模态:pendingAttachments 在 runAgent 之前 flush 进 userInput;有图时构造 ContentPart[] 数组,
+   * 无图时保持 string(向后兼容,且 messageTokens 走 estimateTokens 不走 IMAGE_TOKEN_COST)。
    * side channel 记录本轮 msg 在 history 的 index → attachments,供 renderHistory 复显文件名。
    */
   const runTurn = async (
     input: string,
     planMode: boolean,
     placeholder: string,
-    inheritedToolPolicy?: ToolPolicyController,
-  ): Promise<{ ok: boolean; toolPolicy?: ToolPolicyController; routedCancel: boolean }> => {
+    syntheticPlanTurn = false,
+  ): Promise<{ ok: boolean; routedCancel: boolean }> => {
     let ok = false;
     let routedCancel = false;
     let signal: AbortSignal | undefined;
-    let toolPolicy = inheritedToolPolicy;
-    let initialToolRoute: Record<string, unknown> | undefined;
     /** 本轮最后一条 assistant 正文（外部观察者要在轮末拿它当交接摘要）。 */
     let finalText: string | null = null;
     /** 本轮结束方式与显式编辑文件:轮末「下一步」候选(A 档规则)要用。 */
@@ -719,72 +702,27 @@ export async function startRepl(
     let finalEditedFiles: string[] = [];
     let terminalTurn: TerminalTurnTranscript | undefined;
     const priorTurnId = runtimeContext.getCurrentTurnId();
-    // 继承 toolPolicy 的合成执行轮没有独立路由;真实用户轮在 await routeToolGroups 完成后置 true。
-    // 路由完成前 Ctrl+C = 撤回本轮消息(routedCancel),之后才是"中断 agent 执行"(原 abort 语义)。
-    let routingDone = toolPolicy != null;
     try {
       beginTurnSuggestions();
       signal = startRunningListener(placeholder);
-      // MCP 后台连接兜底:启动后在连接完成前就发消息的极端窗口,先等就绪再路由,
-      // 保证路由看到的工具表含 MCP 工具(否则本 turn 工具簇不含 mcp__,模型路由失真)。
+      // MCP 后台连接兜底:启动后在连接完成前就发消息的极端窗口,先等就绪,保证本轮工具表含 MCP 工具。
       await mcpReady.catch(() => undefined);
       // 入口设定本轮初始模式（合成执行轮传 false→auto；用户轮传当前 mode）。
       // setAgentMode 触发 listener 重写 history[0]；模式只由用户面切换，runAgent 每步读取当前值。
       setAgentMode(planMode ? 'plan' : 'auto');
       // 会话中途新增/修改 skill 后,普通对话轮也刷新系统提示,使新 skill 立即可见于模型,
       // 不必等切模式 / /cd / /clear / 重启。listSkills 内部按签名热重载,此处只触发重建。
-      if (!inheritedToolPolicy && skillsChangedSinceLastObserve()) {
+      if (!syntheticPlanTurn && skillsChangedSinceLastObserve()) {
         applyMode(getAgentMode() === 'plan');
       }
       // 仅真实用户轮清除上一轮 inline skill 激活态。plan 审批后的合成执行轮继承
-      // 同一 controller 与 skill deny，避免审批边界意外扩权。
-      if (!inheritedToolPolicy) clearSkillActivation();
-      // 每个真实用户 turn 强制由轻量 LLM 选择最小工具簇。plan 审批后的合成执行轮
-      // 传 inheritedToolPolicy，复用同一个 controller/version，不做第二次路由。
-      // 路由 await 期间 Ctrl+C（signal.aborted=true）→ 撤回本轮。两条路径都覆盖:
-      //   (a) routeToolGroups 抛 abort(流读取中途 abort)→ 下方 catch 分支;
-      //   (b) OpenAI 流式在响应接近读完时 abort 会正常 resolve 而非 reject
-      //       (trace 实测:Ctrl+C 后 8ms 路由仍返回)→ 返回后必须显式查 signal.aborted。
-      if (!toolPolicy) {
-        const previousGroups = [...lastToolGroups];
-        const decision = await routeToolGroups({
-          input,
-          previousGroups,
-          planMode,
-          attachmentNames: pendingAttachments.map((image) => image.name),
-          signal,
-          transport: runtimeContext.modelTransport,
-          tools: runtimeContext.toolRuntime.tools,
-        });
-        // 路由期间用户按了 Ctrl+C（signal 已 abort）→ 撤回,丢弃路由结果。
-        // 关键:即使 routeToolGroups 因流已读完而"成功"返回,也必须据此撤回,
-        // 否则 routingDone 被误置 true → 进 runAgent → 普通 abort(不回填)。
-        if (signal?.aborted) {
-          routedCancel = true;
-          return { ok: false, toolPolicy: undefined, routedCancel: true };
-        }
-        routingDone = true; // 路由完成且未被中断 → Ctrl+C 回归"中断执行"语义
-        toolPolicy = new ToolPolicyController({
-          groups: decision.groups,
-          reason: decision.reason,
-          confidence: decision.confidence,
-          tools: runtimeContext.toolRuntime.tools,
-        });
-        lastToolGroups = toolPolicy.groupNames;
-        initialToolRoute = {
-          policyId: toolPolicy.id,
-          groups: toolPolicy.groupNames,
-          previousGroups,
-          inheritPrevious: decision.inheritPrevious,
-          confidence: decision.confidence,
-          reason: decision.reason,
-          latencyMs: decision.latencyMs,
-          fallback: decision.fallback,
-          planMode,
-        };
+      // 同一 skill deny，避免审批边界意外扩权。
+      if (!syntheticPlanTurn) clearSkillActivation();
+      // MCP 就绪等待期间 Ctrl+C → 撤回本轮(MCP 流读不完 abort 也可能正常 resolve,必须显式查)。
+      if (signal?.aborted) {
+        routedCancel = true;
+        return { ok: false, routedCancel: true };
       }
-      // 路由完成后才 flush 附件:路由阶段撤回(routedCancel)保留 pendingAttachments,
-      // 回填后用户再发随消息一起带走;side channel 也不会在未 push user msg 时错写 index。
       const imgs = pendingAttachments;
       pendingAttachments = [];
       syncPendingAttachChips(); // 已随消息提交:清脚栏 pending chip(归属显示在 echoInput 的气泡下)
@@ -822,8 +760,6 @@ export async function startRepl(
           refreshStatusBase(history);
           layout.drawStatusBar();
         },
-        toolPolicy,
-        initialToolRoute,
         // R17:每用户轮现算一次「本会话内新增/更新的记忆」。走 ephemeral 尾注,不重建
         // history[0](否则整段对话的前缀缓存每轮失效)。基线无变化时返回空串 → 零注入。
         buildMemoryTailSnapshot(isMemoryEnabled()),
@@ -846,7 +782,6 @@ export async function startRepl(
       finalText = result.finalText;
       finalTermination = result.terminationReason;
       finalEditedFiles = result.editedFiles ?? [];
-      if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
       // 本轮 token 累计(底栏模式 chip 右边显示)。undefined = 后端不开 include_usage。
       // 状态栏统一在 finally 刷新，确保正常、中断、异常都经过同一 plan 收尾路径。
       lastTurnUsage = result.usage;
@@ -854,7 +789,7 @@ export async function startRepl(
       // 成功轮次自动落盘(崩溃也保住上一轮);新会话首轮分配 id
       if (!currentSessionId) currentSessionId = runtime.session.create();
       try {
-        runtime.session.save(history, currentSessionId, queryHistory, lastToolGroups);
+        runtime.session.save(history, currentSessionId, queryHistory);
       } catch {
         // 落盘失败不阻断 REPL
       }
@@ -883,18 +818,17 @@ export async function startRepl(
       }
     } catch (e) {
       ok = false;
-      if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
-      // 路由阶段 Ctrl+C = 撤回本轮消息(非"中断执行"):query 未进 queryHistory、无 user msg
+      // 进入 agent 前 Ctrl+C = 撤回本轮消息(非"中断执行"):query 未进 queryHistory、无 user msg
       // 进 history,故不报错不落盘;finally 结算状态栏后早退,主循环擦气泡 + pendingPrefill
-      // 回填输入框(与 500ms 撤回窗口同语义)。e 为 routeToolGroups rethrow 的 abort,不消费、不打印。
-      if (!routingDone && signal?.aborted) {
+      // 回填输入框(与 500ms 撤回窗口同语义)。不消费、不打印 abort。
+      if (signal?.aborted && history.at(-1)?.role !== 'user') {
         routedCancel = true;
-        return { ok: false, toolPolicy: undefined, routedCancel: true };
+        return { ok: false, routedCancel: true };
       }
       // 请求失败也保存已确认提交的 query，确保立即退出后仍可通过 ↑ 或 resume 找回。
       if (!currentSessionId) currentSessionId = runtime.session.create();
       try {
-        runtime.session.save(history, currentSessionId, queryHistory, lastToolGroups);
+        runtime.session.save(history, currentSessionId, queryHistory);
       } catch {
         // 落盘失败不覆盖原始请求错误
       }
@@ -952,7 +886,7 @@ export async function startRepl(
       refreshStatusBase(history, lastTurnUsage);
       layout.drawStatusBar();
     }
-    if (!routedCancel) layout.contentWrite('\n'); // 轮次之间空行(路由撤回由主循环 rewindContent 擦除,不补空行)
+    if (!routedCancel) layout.contentWrite('\n'); // 轮次之间空行(进入 agent 前撤回由主循环 rewindContent 擦除,不补空行)
     // 「下一步」候选:轮末在内容区尾部写一段可点击候选(A 档规则零 token 先出,
     // LLM 档结果异步到达后原地重写)。失败/中止的轮次同样有价值(「修一下刚才的报错」),
     // 故不按 ok 过滤;路由撤回的轮次什么都没发生,跳过。
@@ -966,7 +900,7 @@ export async function startRepl(
     // 外部观察者（supervise 派活的 lane）：这一轮跑完了，交出结论。
     // 撤回的轮次不算一轮——它什么都没执行，报上去会让控制面误判任务已完成。
     if (!routedCancel) hooks.onTurnFinished?.({ ok, finalText });
-    return { ok, toolPolicy, routedCancel };
+    return { ok, routedCancel };
   };
 
   /** 把 picker 选中的会话加载进 REPL(刷 history + 重建 snapshots + 重画)。/resume / /sessions 共用。 */
@@ -991,7 +925,6 @@ export async function startRepl(
     // R17:换会话是会话边界,尾注基线重拍——否则被切换掉的那段会话里写的条目,
     // 会在续接会话的第一轮被当成「新学到的」重复播报。
     captureMemoryBaseline();
-    lastToolGroups = [...(loaded.lastToolGroups ?? [])];
     setAgentMode('auto'); // 续接重置为 auto(mode 不落盘;listener 重写 history[0] 回 auto,与 loaded 幂等)
     contextState.lastUsage = undefined;
     contextState.lifecycleStats = undefined;
@@ -1128,12 +1061,6 @@ export async function startRepl(
           set queryHistory(v) {
             queryHistory = v;
           },
-          get lastToolGroups() {
-            return lastToolGroups;
-          },
-          set lastToolGroups(v) {
-            lastToolGroups = v;
-          },
         },
         attachments: {
           list: () => pendingAttachments,
@@ -1239,7 +1166,7 @@ export async function startRepl(
       if (res.action === 'selected' && res.value === executePlanOption) {
         // setAgentMode('auto') 由 runTurn 入口做(listener 重写 history[0] 回 auto);这里只切运行态 + 合成执行轮。
         layout.enterRunningMode(t('plan.running'), t('plan.executing'));
-        await runTurn(t('plan.executePrompt'), false, t('plan.executing'), turn.toolPolicy);
+        await runTurn(t('plan.executePrompt'), false, t('plan.executing'), true);
       }
     }
   }

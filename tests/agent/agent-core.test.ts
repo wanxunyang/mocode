@@ -23,7 +23,6 @@ import { runAgentCore, type AgentHooks } from '../../src/agent/core.js';
 import { defaultAgentRuntimeContext } from '../../src/agent/runtime-context.js';
 import { __setChatCreateImpl, type ChatClientOverrides, type ChatMessage } from '../../src/llm/index.js';
 import { setSandboxRoot } from '../../src/sandbox/root.js';
-import { ToolPolicyController } from '../../src/tools/policy.js';
 import { defaultToolRuntime } from '../../src/tools/registry.js';
 import { unregisteredToolOutcome } from '../../src/agent/tool-helpers.js';
 import { buildBasePrompt, config } from '../../src/config/index.js';
@@ -115,7 +114,6 @@ test('runAgentCore: 单 tool_call → 文本回复,history 与 hooks 字节级�
       history,
       userInput: 'hi',
       hooks,
-      toolPolicy: new ToolPolicyController({ id: 'core-read-fixture', maxExpansions: 0 }),
       // 禁用真实权限弹窗;read_file 是 safe 不会走到,但显式传一个更稳。
       permissionPrompt: () => Promise.resolve({ action: 'cancelled' }),
     });
@@ -217,7 +215,6 @@ test('runAgentCore: 工具名先到时完整开场仍显示在工具状态之前
       history,
       userInput: 'hi',
       hooks,
-      toolPolicy: new ToolPolicyController({ id: 'interleave-fixture', maxExpansions: 0 }),
       permissionPrompt: () => Promise.resolve({ action: 'cancelled' }),
     });
 
@@ -353,401 +350,9 @@ function capturedToolNames(request: CapturedAgentRequest): string[] {
   return request.tools?.map((tool) => tool.function.name) ?? [];
 }
 
-function restoreEnv(name: string, value: string | undefined): void {
-  if (value === undefined) delete process.env[name];
-  else process.env[name] = value;
-}
-
-test('runAgentCore: add_tool_groups 单独形成 step 屏障，新增 schema 只在下一 step 出现', async () => {
-  const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-  delete process.env.MOCODE_TOOL_POLICY;
-  // browser-debug 带 gateEnv，宿主环境可能把它关掉；显式开启，让扩容目标确定可路由。
-  const previousFrontend = process.env.MOCODE_FRONTEND_TOOLS_ENABLED;
-  process.env.MOCODE_FRONTEND_TOOLS_ENABLED = 'true';
-  const requests: CapturedAgentRequest[] = [];
-  let call = 0;
-  __setChatCreateImpl(async (body) => {
-    requests.push(body as unknown as CapturedAgentRequest);
-    call++;
-    if (call === 1) {
-      return sseStream([
-        {
-          delta: {
-            tool_calls: [
-              {
-                index: 0,
-                id: 'expand-1',
-                function: {
-                  name: 'add_tool_groups',
-                  arguments: '{"groups":["browser-debug"],"reason":"need DOM debug"}',
-                },
-              },
-            ],
-          },
-        },
-      ]);
-    }
-    return sseStream([{ delta: { content: 'expanded done' } }]);
-  });
-
-  const policy = new ToolPolicyController({ id: 'core-expand', maxExpansions: 2 });
-  const outcomes: Array<{ tool: string; status: string; code: string }> = [];
-  const traces: Array<{ type: string; data: Record<string, unknown> }> = [];
-  try {
-    const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
-    const result = await runAgentCore({
-      history,
-      userInput: 'implement this',
-      hooks: {},
-      maxSteps: 2,
-      toolPolicy: policy,
-      runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
-      onToolOutcome: (tool, _args, outcome) => outcomes.push({ tool, status: outcome.status, code: outcome.code }),
-      onTraceEvent: (event) => traces.push({ type: event.type, data: event.data }),
-    });
-
-    assert.equal(result.completed, true);
-    assert.equal(result.finalText, 'expanded done');
-    assert.equal(requests.length, 2);
-    const firstNames = capturedToolNames(requests[0]);
-    const secondNames = capturedToolNames(requests[1]);
-    assert.ok(firstNames.includes('add_tool_groups'));
-    // 扩容目标用非常驻组:workspace-write 现在每轮常驻,用它验证不了"下一 step 才生效"。
-    // browser 属 browser-debug(本次扩容的簇);dev_server 已拆到无 gate 的 background-exec,
-    // 但 browser-debug 蕴含 background-exec(profiles.ts TOOL_ROUTE_IMPLICATIONS),故扩容后
-    // 两者都必须在位——否则"调试本地页面"会拿到浏览器却没有起服务的能力。
-    assert.ok(!firstNames.includes('browser') && !firstNames.includes('dev_server'));
-    assert.ok(secondNames.includes('browser') && secondNames.includes('dev_server'));
-    assert.deepEqual(outcomes, [{ tool: 'add_tool_groups', status: 'success', code: 'OK' }]);
-    assert.equal(policy.snapshot(false).version, 2);
-
-    assert.equal(history.length, 5);
-    const toolResult = history[3] as { role: string; tool_call_id?: string; content?: string };
-    assert.equal(toolResult.role, 'tool');
-    assert.equal(toolResult.tool_call_id, 'expand-1');
-    assert.match(toolResult.content ?? '', /next model step/);
-
-    const expansionTrace = traces.find((event) => event.type === 'tool_route_expand');
-    assert.ok(expansionTrace);
-    assert.equal(expansionTrace.data.fromVersion, 1);
-    assert.equal(expansionTrace.data.toVersion, 2);
-    assert.deepEqual(expansionTrace.data.addedGroups, ['browser-debug']);
-  } finally {
-    __setChatCreateImpl(null);
-    restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
-    restoreEnv('MOCODE_FRONTEND_TOOLS_ENABLED', previousFrontend);
-  }
-});
-
-test('runAgentCore: add_tool_groups 与写/执行工具同批时仅跳过写调用，只读与扩容照常执行', async () => {
-  // 部分执行语义:单个违规调用不再让整批陪葬。plan_update(写/串行)被配对拒绝并提示
-  // 下一 step 重试,read_file 本 step 照常执行,扩容照常应用并在下一 step 生效。
-  // 混批形态取自真实事故:模型把 plan_update + add_tool_groups + read_file 塞进同一条消息。
-  for (const pipeline of ['legacy', 'staged'] as const) {
-    const root = mkdtempSync(join(tmpdir(), `mocode-agent-mixed-expand-${pipeline}-`));
-    writeFileSync(join(root, 'fixture.txt'), 'mixed-batch-content', 'utf8');
-    const previousRoot = setSandboxRoot(root);
-    const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-    delete process.env.MOCODE_TOOL_POLICY;
-    const previousFrontend = process.env.MOCODE_FRONTEND_TOOLS_ENABLED;
-    process.env.MOCODE_FRONTEND_TOOLS_ENABLED = 'true';
-    const requests: CapturedAgentRequest[] = [];
-    let call = 0;
-    __setChatCreateImpl(async (body) => {
-      requests.push(body as unknown as CapturedAgentRequest);
-      call++;
-      if (call === 1) {
-        return sseStream([
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'mixed-plan',
-                  function: { name: 'plan_update', arguments: '{"title":"t","steps":[]}' },
-                },
-                {
-                  index: 1,
-                  id: 'mixed-expand',
-                  function: {
-                    name: 'add_tool_groups',
-                    arguments: '{"groups":["browser-debug"],"reason":"need DOM debug"}',
-                  },
-                },
-                {
-                  index: 2,
-                  id: 'mixed-read',
-                  function: { name: 'read_file', arguments: '{"path":"fixture.txt"}' },
-                },
-              ],
-            },
-          },
-        ]);
-      }
-      return sseStream([{ delta: { content: 'mixed handled' } }]);
-    });
-
-    const policy = new ToolPolicyController({ id: `core-mixed-${pipeline}` });
-    const started: string[] = [];
-    const outcomes: Array<{ tool: string; status: string; code: string }> = [];
-    try {
-      const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
-      const result = await runAgentCore({
-        history,
-        userInput: 'plan, expand, then read',
-        maxSteps: 2,
-        pipeline,
-        toolPolicy: policy,
-        runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
-        hooks: { onToolStart: (name) => started.push(name) },
-        onToolOutcome: (tool, _args, outcome) => outcomes.push({ tool, status: outcome.status, code: outcome.code }),
-      });
-
-      assert.equal(result.completed, true, `[${pipeline}] 应正常完成`);
-      assert.equal(result.finalText, 'mixed handled');
-      assert.deepEqual(started, ['read_file'], `[${pipeline}] 只读调用应启动，写/串行调用不得启动`);
-      assert.deepEqual(
-        outcomes,
-        [
-          { tool: 'plan_update', status: 'denied', code: 'TOOL_DISABLED' },
-          { tool: 'add_tool_groups', status: 'success', code: 'OK' },
-          { tool: 'read_file', status: 'success', code: 'OK' },
-        ],
-        `[${pipeline}] 写调用被配对拒绝，扩容与只读照常成功`,
-      );
-      assert.equal(policy.snapshot(false).version, 2, `[${pipeline}] 扩容应升版本`);
-      assert.ok(policy.snapshot(false).allowedNames.has('browser'), `[${pipeline}] browser 应已入 allow-list`);
-
-      // history:[system, user, assistant(3 calls), tool(denied plan), tool(expand), tool(read), assistant(text)]
-      assert.equal(history.length, 7, `[${pipeline}] history 应 7 条`);
-      const assistant = history[2] as { tool_calls?: Array<{ id: string }> };
-      assert.deepEqual(
-        assistant.tool_calls?.map((toolCall) => toolCall.id),
-        ['mixed-plan', 'mixed-expand', 'mixed-read'],
-      );
-      const planResult = history[3] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(planResult.role, 'tool');
-      assert.equal(planResult.tool_call_id, 'mixed-plan');
-      assert.match(planResult.content ?? '', /不能与写\/执行工具/, `[${pipeline}] 写调用应收到跳过说明`);
-      const expandResult = history[4] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(expandResult.tool_call_id, 'mixed-expand');
-      assert.match(expandResult.content ?? '', /next model step/);
-      const readResult = history[5] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(readResult.tool_call_id, 'mixed-read');
-      assert.match(readResult.content ?? '', /mixed-batch-content/, `[${pipeline}] 只读结果应含文件内容`);
-
-      // 新增 schema 下一 step 才出现,本 step 的请求里没有 browser。
-      assert.ok(!capturedToolNames(requests[0]).includes('browser'), `[${pipeline}] 本 step 不暴露 browser`);
-      assert.ok(capturedToolNames(requests[1]).includes('browser'), `[${pipeline}] browser 下一 step 可用`);
-    } finally {
-      __setChatCreateImpl(null);
-      setSandboxRoot(previousRoot);
-      restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
-      restoreEnv('MOCODE_FRONTEND_TOOLS_ENABLED', previousFrontend);
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-});
-
-test('runAgentCore: add_tool_groups 与只读工具同批 → 只读本 step 执行、扩容下一 step 生效', async () => {
-  for (const pipeline of ['legacy', 'staged'] as const) {
-    const root = mkdtempSync(join(tmpdir(), `mocode-agent-readonly-expand-${pipeline}-`));
-    writeFileSync(join(root, 'fixture.txt'), 'readonly-batch-content', 'utf8');
-    const previousRoot = setSandboxRoot(root);
-    const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-    delete process.env.MOCODE_TOOL_POLICY;
-    const previousFrontend = process.env.MOCODE_FRONTEND_TOOLS_ENABLED;
-    process.env.MOCODE_FRONTEND_TOOLS_ENABLED = 'true';
-    const requests: CapturedAgentRequest[] = [];
-    let call = 0;
-    __setChatCreateImpl(async (body) => {
-      requests.push(body as unknown as CapturedAgentRequest);
-      call++;
-      if (call === 1) {
-        return sseStream([
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'batched-read',
-                  function: { name: 'read_file', arguments: '{"path":"fixture.txt"}' },
-                },
-                {
-                  index: 1,
-                  id: 'batched-expand',
-                  function: {
-                    name: 'add_tool_groups',
-                    arguments: '{"groups":["browser-debug"],"reason":"need DOM debug next"}',
-                  },
-                },
-              ],
-            },
-          },
-        ]);
-      }
-      return sseStream([{ delta: { content: 'readonly expand handled' } }]);
-    });
-
-    const policy = new ToolPolicyController({ id: `core-readonly-expand-${pipeline}` });
-    const started: string[] = [];
-    const outcomes: Array<{ tool: string; status: string; code: string }> = [];
-    try {
-      const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
-      const result = await runAgentCore({
-        history,
-        userInput: 'read and arm browser',
-        maxSteps: 2,
-        pipeline,
-        toolPolicy: policy,
-        runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
-        hooks: { onToolStart: (name) => started.push(name) },
-        onToolOutcome: (tool, _args, outcome) => outcomes.push({ tool, status: outcome.status, code: outcome.code }),
-      });
-
-      assert.equal(result.completed, true, `[${pipeline}] 应正常完成`);
-      assert.equal(result.finalText, 'readonly expand handled');
-      // 只读批真的启动并执行(不是被屏障拒绝)。
-      assert.deepEqual(started, ['read_file'], `[${pipeline}] read_file 应在本 step 启动`);
-      assert.deepEqual(
-        outcomes,
-        [
-          { tool: 'read_file', status: 'success', code: 'OK' },
-          { tool: 'add_tool_groups', status: 'success', code: 'OK' },
-        ],
-        `[${pipeline}] 只读与扩容都应成功`,
-      );
-      assert.equal(policy.snapshot(false).version, 2, `[${pipeline}] 扩容应升版本`);
-
-      // history:[system, user, assistant(2 calls), tool(read), tool(expand), assistant(text)]
-      assert.equal(history.length, 6, `[${pipeline}] history 应 6 条`);
-      const readResult = history[3] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(readResult.role, 'tool');
-      assert.equal(readResult.tool_call_id, 'batched-read');
-      assert.match(readResult.content ?? '', /readonly-batch-content/, `[${pipeline}] 只读结果应含文件内容`);
-      const expandResult = history[4] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(expandResult.tool_call_id, 'batched-expand');
-      assert.match(expandResult.content ?? '', /next model step/);
-
-      // 新增 schema 下一 step 才出现,本 step 的请求里没有 browser/dev_server。
-      assert.ok(!capturedToolNames(requests[0]).includes('browser'));
-      assert.ok(
-        capturedToolNames(requests[1]).includes('browser') && capturedToolNames(requests[1]).includes('dev_server'),
-        `[${pipeline}] browser 与蕴含的 dev_server 应在下一 step 可用`,
-      );
-    } finally {
-      __setChatCreateImpl(null);
-      setSandboxRoot(previousRoot);
-      restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
-      restoreEnv('MOCODE_FRONTEND_TOOLS_ENABLED', previousFrontend);
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-});
-
-test('runAgentCore: add_tool_groups 排在只读工具之前时,结果仍按声明序回灌不中断', async () => {
-  // 回归:模型把 add_tool_groups 放在同批第一个(真实事故形态)。旧实现按执行序发布
-  // tool_result(只读先、扩容后),而 history 批校验按 assistant 声明序逐位配对 id,
-  // 必然 id 错位抛错回滚、整轮中断。修复后发布必须按 provider 原序交错。
-  for (const pipeline of ['legacy', 'staged'] as const) {
-    const root = mkdtempSync(join(tmpdir(), `mocode-agent-expand-first-${pipeline}-`));
-    writeFileSync(join(root, 'fixture.txt'), 'expand-first-content', 'utf8');
-    const previousRoot = setSandboxRoot(root);
-    const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-    delete process.env.MOCODE_TOOL_POLICY;
-    const previousFrontend = process.env.MOCODE_FRONTEND_TOOLS_ENABLED;
-    process.env.MOCODE_FRONTEND_TOOLS_ENABLED = 'true';
-    const requests: CapturedAgentRequest[] = [];
-    let call = 0;
-    __setChatCreateImpl(async (body) => {
-      requests.push(body as unknown as CapturedAgentRequest);
-      call++;
-      if (call === 1) {
-        return sseStream([
-          {
-            delta: {
-              tool_calls: [
-                {
-                  index: 0,
-                  id: 'expand-first-control',
-                  function: {
-                    name: 'add_tool_groups',
-                    arguments: '{"groups":["browser-debug"],"reason":"need DOM debug next"}',
-                  },
-                },
-                {
-                  index: 1,
-                  id: 'expand-first-read',
-                  function: { name: 'read_file', arguments: '{"path":"fixture.txt"}' },
-                },
-              ],
-            },
-          },
-        ]);
-      }
-      return sseStream([{ delta: { content: 'expand first handled' } }]);
-    });
-
-    const policy = new ToolPolicyController({ id: `core-expand-first-${pipeline}` });
-    const outcomes: Array<{ tool: string; status: string; code: string }> = [];
-    try {
-      const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
-      const result = await runAgentCore({
-        history,
-        userInput: 'expand then read',
-        hooks: {},
-        maxSteps: 2,
-        pipeline,
-        toolPolicy: policy,
-        runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
-        onToolOutcome: (tool, _args, outcome) => outcomes.push({ tool, status: outcome.status, code: outcome.code }),
-      });
-
-      assert.equal(result.completed, true, `[${pipeline}] 应正常完成(不得因 id 错位中断)`);
-      assert.equal(result.finalText, 'expand first handled');
-      assert.deepEqual(
-        outcomes,
-        [
-          { tool: 'add_tool_groups', status: 'success', code: 'OK' },
-          { tool: 'read_file', status: 'success', code: 'OK' },
-        ],
-        `[${pipeline}] 扩容与只读都应成功,发布按声明序`,
-      );
-      assert.equal(policy.snapshot(false).version, 2, `[${pipeline}] 扩容应升版本`);
-
-      // history:[system, user, assistant(2 calls), tool(expand), tool(read), assistant(text)]
-      // tool_result 必须与 assistant tool_calls 逐位配对(id 一一对应),这是本次修复的核心断言。
-      assert.equal(history.length, 6, `[${pipeline}] history 应 6 条`);
-      const expandResult = history[3] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(expandResult.role, 'tool');
-      assert.equal(expandResult.tool_call_id, 'expand-first-control');
-      assert.match(expandResult.content ?? '', /next model step/);
-      const readResult = history[4] as { role: string; tool_call_id?: string; content?: string };
-      assert.equal(readResult.role, 'tool');
-      assert.equal(readResult.tool_call_id, 'expand-first-read');
-      assert.match(readResult.content ?? '', /expand-first-content/);
-
-      // 新增 schema 下一 step 生效;本 step 请求里没有 browser/dev_server。
-      assert.ok(!capturedToolNames(requests[0]).includes('browser'));
-      assert.ok(
-        capturedToolNames(requests[1]).includes('browser') && capturedToolNames(requests[1]).includes('dev_server'),
-        `[${pipeline}] browser 与蕴含的 dev_server 应在下一 step 可用`,
-      );
-    } finally {
-      __setChatCreateImpl(null);
-      setSandboxRoot(previousRoot);
-      restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
-      restoreEnv('MOCODE_FRONTEND_TOOLS_ENABLED', previousFrontend);
-      rmSync(root, { recursive: true, force: true });
-    }
-  }
-});
-
 test('runAgentCore: runtimeAllowedToolNames 与 schema 同源拒绝伪造调用且不产生副作用', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mocode-agent-policy-deny-'));
   const previousRoot = setSandboxRoot(root);
-  const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-  delete process.env.MOCODE_TOOL_POLICY;
   const requests: CapturedAgentRequest[] = [];
   let call = 0;
   __setChatCreateImpl(async (body) => {
@@ -771,8 +376,8 @@ test('runAgentCore: runtimeAllowedToolNames 与 schema 同源拒绝伪造调用�
     return sseStream([{ delta: { content: 'deny handled' } }]);
   });
 
-  const policy = new ToolPolicyController({ id: 'core-runtime-deny', groups: ['workspace-write'] });
-  const parentAllowed = new Set(policy.snapshot(false).allowedNames);
+  // 运行时上限于 schema 同源：write_file 不在允许集里，模型伪造调用必须被拒。
+  const parentAllowed = new Set(defaultToolRuntime.tools.map((tool) => tool.name));
   parentAllowed.delete('write_file');
   let permissionPrompts = 0;
   const started: string[] = [];
@@ -783,7 +388,6 @@ test('runAgentCore: runtimeAllowedToolNames 与 schema 同源拒绝伪造调用�
       history,
       userInput: 'write a file',
       maxSteps: 2,
-      toolPolicy: policy,
       runtimeAllowedToolNames: parentAllowed,
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
       hooks: { onToolStart: (name) => started.push(name) },
@@ -811,7 +415,6 @@ test('runAgentCore: runtimeAllowedToolNames 与 schema 同源拒绝伪造调用�
   } finally {
     __setChatCreateImpl(null);
     setSandboxRoot(previousRoot);
-    restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -820,8 +423,6 @@ test('runAgentCore: 模型幻觉出的未注册工具名返回 UNKNOWN_TOOL 纠�
   for (const pipeline of ['legacy', 'staged'] as const) {
     const root = mkdtempSync(join(tmpdir(), `mocode-agent-unregistered-${pipeline}-`));
     const previousRoot = setSandboxRoot(root);
-    const previousPolicyMode = process.env.MOCODE_TOOL_POLICY;
-    delete process.env.MOCODE_TOOL_POLICY;
     let call = 0;
     __setChatCreateImpl(async () => {
       call++;
@@ -843,7 +444,6 @@ test('runAgentCore: 模型幻觉出的未注册工具名返回 UNKNOWN_TOOL 纠�
       return sseStream([{ delta: { content: 'hallucination handled' } }]);
     });
 
-    const policy = new ToolPolicyController({ id: `core-unregistered-${pipeline}` });
     const traces: Array<{ type: string; data: Record<string, unknown> }> = [];
     try {
       const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
@@ -852,7 +452,6 @@ test('runAgentCore: 模型幻觉出的未注册工具名返回 UNKNOWN_TOOL 纠�
         userInput: 'run the thing',
         maxSteps: 2,
         pipeline,
-        toolPolicy: policy,
         runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
         hooks: {},
         onTraceEvent: (event) => traces.push({ type: event.type, data: event.data as Record<string, unknown> }),
@@ -877,7 +476,6 @@ test('runAgentCore: 模型幻觉出的未注册工具名返回 UNKNOWN_TOOL 纠�
     } finally {
       __setChatCreateImpl(null);
       setSandboxRoot(previousRoot);
-      restoreEnv('MOCODE_TOOL_POLICY', previousPolicyMode);
       rmSync(root, { recursive: true, force: true });
     }
   }
@@ -989,16 +587,10 @@ test('runAgentCore: inline skill deny 同批生效并统一收窄 schema 与后�
   const started: string[] = [];
   try {
     const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
-    const policy = new ToolPolicyController({
-      id: 'core-skill-effective-list',
-      groups: ['mcp'],
-      maxExpansions: 0,
-    });
     const result = await runAgentCore({
       history,
       userInput: 'load both skills then continue',
       maxSteps: 2,
-      toolPolicy: policy,
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
       hooks: { onToolStart: (name) => started.push(name) },
     });
@@ -1063,7 +655,6 @@ test('runAgentCore: max_steps 只在完整工具批次后终止并调用 onDone'
       history,
       userInput: 'read once',
       maxSteps: 1,
-      toolPolicy: new ToolPolicyController({ id: 'core-max-steps', maxExpansions: 0 }),
       hooks: {
         onToolBatchEnd: () => events.push('batch_end'),
         onMaxSteps: () => events.push('max_steps'),
@@ -1196,7 +787,6 @@ test('runAgentCore: 下一 model step 中止时保留上一完整工具批次', 
       history,
       userInput: 'read then abort',
       signal: controller.signal,
-      toolPolicy: new ToolPolicyController({ id: 'core-abort-after-tool', maxExpansions: 0 }),
       hooks: {},
     });
 
@@ -1554,7 +1144,6 @@ test('R17: memoryTail 追加在请求末尾的 ephemeral system 段,且不触碰
       history,
       userInput: 'hi',
       hooks: {},
-      toolPolicy: new ToolPolicyController({ id: 'core-memory-tail', maxExpansions: 0 }),
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
       memoryTail: '## Memory updated during this session\n- [pitfall] tail-id: 尾注条目',
     });
@@ -1594,7 +1183,6 @@ test('R17: 无 memoryTail 时请求里不出现该段(零注入)', async () => {
       history: [{ role: 'system', content: 'sys' }],
       userInput: 'hi',
       hooks: {},
-      toolPolicy: new ToolPolicyController({ id: 'core-no-tail', maxExpansions: 0 }),
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
     });
     const sent = requests[0].messages ?? [];
@@ -1651,7 +1239,6 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
       history,
       userInput: 'hi',
       hooks: {},
-      toolPolicy: new ToolPolicyController({ id: 'core-silent-work', maxExpansions: 0 }),
       permissionPrompt: () => Promise.resolve({ action: 'cancelled' }),
     });
     assert.equal(result.completed, true);
@@ -1809,7 +1396,6 @@ test('短路径只省略已验收的收尾请求，保留原有请求尾段和�
           if (externallyChanged && batches === calls.length) writeFileSync(file, 'changed outside agent\n');
         },
       },
-      toolPolicy: new ToolPolicyController({ id: 'short-path-compatibility', maxExpansions: 0 }),
       memoryRecall: 'recall fixture',
       memoryTail: 'memory tail fixture',
       onTraceEvent: (event: AgentTraceEvent) => traces.push(event),
@@ -1995,7 +1581,6 @@ test('探索连击 e2e:真实 read_file 连读 7 个新文件 → 第 8 个请�
       history,
       userInput: '看看这些文件',
       hooks: {},
-      toolPolicy: new ToolPolicyController({ id: 'streak-e2e', maxExpansions: 0 }),
       permissionPrompt: () => Promise.resolve({ action: 'cancelled' }),
     });
     assert.equal(result.completed, true);

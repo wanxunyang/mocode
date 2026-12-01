@@ -20,7 +20,7 @@ test('session: fork 复制整个会话目录,新副本可独立 load 且原会�
       { role: 'user', content: 'hello' },
       { role: 'assistant', content: 'hi there' },
     ];
-    store.save(history, oldId, ['hello'], ['workspace-write']);
+    store.save(history, oldId, ['hello']);
     // notes.md(plan/笔记)与任意附属文件必须随目录复制
     writeFileSync(join(root, oldId, 'notes.md'), '## Plan: demo\n- [ ] 1. work', 'utf8');
     writeFileSync(
@@ -40,7 +40,6 @@ test('session: fork 复制整个会话目录,新副本可独立 load 且原会�
     assert.equal(forked!.id, newId);
     assert.deepEqual(forked!.history, history);
     assert.deepEqual(forked!.queryHistory, ['hello']);
-    assert.deepEqual(forked!.lastToolGroups, ['workspace-write']);
     assert.equal(forked!.createdAt.length > 0, true);
 
     // notes / snapshots 随目录复制
@@ -72,7 +71,7 @@ test('session: fork 把历史与文件里的旧路径指针重写到新 id', () 
       { role: 'user', content: 'check archive' },
       { role: 'assistant', content: `see ${oldPtr} for details` },
     ];
-    store.save(history, oldId, [], []);
+    store.save(history, oldId, []);
     // compacted 资产与 notes 里的旧路径指针都应被重写
     const compactedDir = join(root, oldId, 'compacted');
     mkdirSync(compactedDir, { recursive: true });

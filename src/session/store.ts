@@ -35,7 +35,6 @@ import {
 } from './compact-archive.js';
 import { config, getActiveModel } from '../config/index.js';
 import { getWorkspaceRoot } from '../workspace/index.js';
-import { isToolRouteGroupName, type ToolRouteGroupName } from '../config/profiles.js';
 import type { ChatMessage } from '../llm/index.js';
 import { truncateDisplay } from '../ui/render.js';
 import {
@@ -57,8 +56,6 @@ export interface SessionRecord extends SessionMeta {
   history: ChatMessage[];
   /** 用户实际确认提交的 query；可选以兼容旧 session 文件。 */
   queryHistory?: string[];
-  /** 上一真实用户 turn 最终激活的工具簇；旧 session 缺失时回退 common-only。 */
-  lastToolGroups?: ToolRouteGroupName[];
   /**
    * 归档 gz 内嵌的压缩归档资产(compacted/ 下的 seg/index/result blob,relPath → utf8)。
    * 仅在归档时由 retention 写入;活会话的 session.json 不带这字段。resume 时
@@ -552,18 +549,13 @@ export class SessionStore {
   }
 
   /**
-   * 全量落盘会话(history + queryHistory + lastToolGroups),原子写(先 tmp 再 rename)。
+   * 全量落盘会话(history + queryHistory),原子写(先 tmp 再 rename)。
    *
    * 与 appendTrace/appendUsage 的差别:**失败会抛给调用方**——这是用户数据,
    * 静默丢失不可接受(那两个是诊断数据,静默降级是对的)。目录缓存失真时会
    * 清缓存重试一次,仍失败则照旧抛出。
    */
-  save(
-    history: ChatMessage[],
-    id: string,
-    queryHistory: readonly string[] = [],
-    lastToolGroups: readonly ToolRouteGroupName[] = [],
-  ): SessionMeta {
+  save(history: ChatMessage[], id: string, queryHistory: readonly string[] = []): SessionMeta {
     const meta: SessionMeta = {
       id,
       createdAt: idToIso(id),
@@ -584,7 +576,6 @@ export class SessionStore {
       ...meta,
       history,
       queryHistory: [...queryHistory],
-      lastToolGroups: [...lastToolGroups],
     };
     // 目录缓存失真时清缓存重试一次(与 appendTrace 同理);仍失败则照旧抛给调用方
     // —— save 是用户数据落盘,失败必须可见(appendTrace/appendUsage 是诊断数据,静默)。
@@ -642,7 +633,6 @@ export class SessionStore {
         queryHistory: Array.isArray(rec.queryHistory)
           ? rec.queryHistory.filter((query): query is string => typeof query === 'string')
           : undefined,
-        lastToolGroups: Array.isArray(rec.lastToolGroups) ? rec.lastToolGroups.filter(isToolRouteGroupName) : undefined,
       };
     } catch {
       return null;

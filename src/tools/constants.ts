@@ -205,14 +205,14 @@ export const IGNORE = [
   '**/*.egg-info/**',
 ];
 
-// ── legacy profile fallback（官方 TUI/stdio 已由 ToolPolicy 控制）────────────────
-// 保留导出名以兼容未传 ToolPolicy 的嵌入调用与旧测试。
+// ── legacy profile fallback（官方 TUI/stdio 直接用 registry 全量 − env gate）────
+// 保留导出名以兼容未传 toolsOverride 的嵌入调用与旧测试。
 export const FRONTEND_TOOLS: ReadonlySet<string> = new Set(TOOL_GROUPS.frontend);
 export const COMPUTER_TOOLS: ReadonlySet<string> = new Set(TOOL_GROUPS.computer);
 
 /**
- * Legacy profile fallback 的屏蔽集合。仅供未传 ToolPolicy 的嵌入调用；官方 TUI/stdio
- * 从每 turn snapshot 构造 schema 并以同一 allow-list 做运行时校验。旧 env 查询在这里
+ * Legacy profile fallback 的屏蔽集合。仅供未传 toolsOverride 的嵌入调用；官方 TUI/stdio
+ * 每步直接从 registry 构造 schema 并以 getRuntimeDisabledTools() 做运行时校验。旧 env 查询在这里
  * 仍保留原有 true/false 覆盖语义，避免破坏兼容调用方。
  */
 export function getProfileDisabledTools(): Set<string> {
@@ -258,8 +258,8 @@ export const PLAN_DISABLED_TOOLS = new Set([
 
 /**
  * Legacy plan schema 的动态清理：Memory Index 关闭时从旧 profile 屏蔽集删除不存在于该
- * 兼容 schema 的写工具名。自动路由主路径直接对 ToolPolicy snapshot 与 PLAN_DISABLED_TOOLS
- * 求交，不使用本函数决定 memory route eligibility。
+ * 兼容 schema 的写工具名。主路径直接对注册表全量与 PLAN_DISABLED_TOOLS 求交，
+ * 不使用本函数决定 memory 工具是否进工具面。
  */
 export function getPlanDisabledTools(): Set<string> {
   const next = new Set<string>(PLAN_DISABLED_TOOLS);
@@ -271,7 +271,7 @@ export function getPlanDisabledTools(): Set<string> {
   return next;
 }
 
-/** inline skill 的 disallowed-tools；自动路由 policy 在此基础上继续求交。 */
+/** inline skill 的 disallowed-tools；每 step 构建 schema 时在此基础上继续求并。 */
 export function getSkillRuntimeDisabledTools(): Set<string> {
   const disabled = new Set<string>();
   const active = getActiveSkill();
@@ -282,8 +282,8 @@ export function getSkillRuntimeDisabledTools(): Set<string> {
 }
 
 /**
- * 旧 profile 兼容路径的运行时功能开关防线。自动路由主路径改由 AgentRunOptions.toolPolicy
- * 提供同源 snapshot；这里只服务尚未迁移的嵌入调用。
+ * 旧 profile 兼容路径的运行时功能开关防线。主路径的 per-step 工具面以 registry 全量 −
+ * 本集合为准；这里只服务尚未迁移的嵌入调用。
  */
 export function getRuntimeDisabledTools(): Set<string> {
   const disabled = getProfileDisabledTools();

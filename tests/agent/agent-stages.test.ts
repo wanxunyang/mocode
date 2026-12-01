@@ -16,7 +16,6 @@ import { __setChatCreateImpl, type ChatMessage } from '../../src/llm/index.js';
 import { setSandboxRoot } from '../../src/sandbox/root.js';
 import type { AgentTraceEvent } from '../../src/session/trace.js';
 import { findTool } from '../../src/tools/registry.js';
-import { ToolPolicyController } from '../../src/tools/policy.js';
 import '../../src/tools/builtins/index.js';
 
 function sseStream(
@@ -117,7 +116,6 @@ async function replayRecordedTurn(
       userInput: 'read fixture then finish',
       maxSteps: 2,
       hooks,
-      toolPolicy: new ToolPolicyController({ id: 'stage1-replay-policy', maxExpansions: 0 }),
       runtimeContext: {
         ...defaultAgentRuntimeContext,
         getAgentMode: () => 'auto' as const,

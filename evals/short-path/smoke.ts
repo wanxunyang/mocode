@@ -158,7 +158,7 @@ function sampleReport(): void {
       promptHash: 'smokehash',
       scenario: 'micro',
       selection: 'micro',
-      experiment: { fixtureHash: 'fixture-v1', reasoningEffort: 'low', routing: 'off', shortPathCompletion: false },
+      experiment: { fixtureHash: 'fixture-v1', reasoningEffort: 'low', shortPathCompletion: false },
     },
     [passed, failed],
   );

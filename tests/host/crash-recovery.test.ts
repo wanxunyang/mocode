@@ -81,7 +81,6 @@ function startHost(
         LLM_API_KEY: 'crash-recovery-test-key',
         LLM_MODEL: 'crash-recovery-test-model',
         LLM_STREAM_USAGE: 'false',
-        MOCODE_ROUTER_ENABLED: 'false',
         MOCODE_PERMISSION: 'false',
         MOCODE_MCP_ENABLED: 'false',
         MOCODE_AUTO_GC: 'false',

@@ -45,7 +45,6 @@ const dispatchRequest = (
     mode: 'auto',
     tools: [],
     allowedToolNames: new Set(calls.map((call) => call.name)),
-    reminder: '',
   },
   isDenied: () => false,
   currentAllowedToolNames: () => calls.map((call) => call.name),

@@ -338,7 +338,6 @@ async function dispatchOnce(toolName: string, args: Record<string, unknown>): Pr
         mode: 'auto',
         tools: [],
         allowedToolNames: new Set([toolName]),
-        reminder: '',
       },
       isDenied: () => false,
       currentAllowedToolNames: () => [toolName],

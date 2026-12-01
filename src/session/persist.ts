@@ -1,4 +1,3 @@
-import type { ToolRouteGroupName } from '../config/profiles.js';
 import type { ChatMessage } from '../llm/index.js';
 import { defaultSessionStore } from './store.js';
 
@@ -15,13 +14,8 @@ export function newSessionId(): string {
 }
 
 /** 保存会话；保留旧同步 API 与磁盘格式。 */
-export function saveSession(
-  history: ChatMessage[],
-  id: string,
-  queryHistory: readonly string[] = [],
-  lastToolGroups: readonly ToolRouteGroupName[] = [],
-) {
-  return defaultSessionStore.save(history, id, queryHistory, lastToolGroups);
+export function saveSession(history: ChatMessage[], id: string, queryHistory: readonly string[] = []) {
+  return defaultSessionStore.save(history, id, queryHistory);
 }
 
 /** 加载会话；不存在或损坏时返回 null。restoreAssets=true 时(resume)把归档 gz

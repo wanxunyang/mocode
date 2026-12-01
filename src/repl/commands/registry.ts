@@ -33,7 +33,6 @@ import { modelCommands } from './model.js';
 import { modelCatalogCommands } from './model-catalog.js';
 import { providerCommands } from './provider.js';
 import { effortCommands } from './effort.js';
-import { routerCommands } from './router.js';
 import { toolGroupCommands } from './tool-group.js';
 import { jobsCommands } from './jobs.js';
 import { diffCommands } from './diff.js';
@@ -65,7 +64,6 @@ export const commandHandlers: CommandHandler[] = [
   ...modelCatalogCommands,
   ...providerCommands,
   ...modelCommands,
-  ...routerCommands,
   ...toolGroupCommands,
   ...jobsCommands,
   ...diffCommands,

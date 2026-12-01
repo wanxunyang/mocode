@@ -19,8 +19,7 @@ type ChatTool = OpenAI.Chat.Completions.ChatCompletionTool;
  * patternProperties / $defs / minProperties / minItems 等关键字均被接受。
  *
  * 在 agent 侧的表现极具迷惑性——"干着干着突然每一步都 400、一把就结束":
- * 工具路由(add_tool_groups / select_tool_groups)的 schema 一旦带上 uniqueItems,
- * 该 turn 路由出的工具子集每步都会重发同一份毒 schema,于是每步都被拒;
+ * 同一份带 uniqueItems 的 schema 每步都会重发,于是每步都被拒;
  * 换成 qwen3.8-max 等容忍 uniqueItems 的模型又立刻恢复正常。与 history 内容、
  * 上下文长度、tool_call 配对**全部无关**(仅 system+user 两条消息 + 这一个工具即必拒)。
  *

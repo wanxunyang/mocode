@@ -105,7 +105,7 @@ export type HostCommand =
       prompt: string;
       sessionId?: string;
       attachments?: HostAttachment[];
-      /** 会话恢复后、开始路由前应用，避免恢复历史把计划模式重置成 auto。 */
+      /** 会话恢复后、本轮开始前应用，避免恢复历史把计划模式重置成 auto。 */
       mode?: HostMode;
       /** 本轮自动批准常规工具操作。 */
       autoApprove?: boolean;

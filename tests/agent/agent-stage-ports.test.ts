@@ -220,7 +220,6 @@ test('Stage 6 ToolDispatcher: resource permission 全部预检后才启动，his
         mode: 'auto',
         tools: [],
         allowedToolNames: new Set(calls.map((call) => call.name)),
-        reminder: '',
       },
       isDenied: () => false,
       currentAllowedToolNames: () => calls.map((call) => call.name),
@@ -260,29 +259,17 @@ test('Stage 7 policies: capability precedence 与 phase-aware termination', () =
   const policy = resolver.resolve({
     mode: 'auto',
     toolsOverride: [schema('override'), schema('blocked')],
-    toolPolicy: {
-      id: 'snapshot',
-      version: 1,
-      groups: new Set(),
-      allowedNames: new Set(['policy']),
-      tools: [schema('policy')],
-      reason: 'test',
-      confidence: 1,
-      planMode: false,
-    },
     defaultTools: [schema('default')],
     runtimeAllowedToolNames: new Set(['override', 'blocked']),
     skillDisabledToolNames: new Set(['blocked']),
     legacyDisabledToolNames: new Set(['override']),
     useLegacyDisabledFallback: false,
-    reminder: 'policy reminder',
   });
   assert.deepEqual(
     policy.tools.map((tool) => tool.function.name),
     ['override'],
   );
   assert.deepEqual([...policy.allowedToolNames], ['override']);
-  assert.equal(policy.reminder, 'policy reminder');
 
   const termination = createStagedTerminationPolicy();
   assert.deepEqual(termination.decide({ phase: 'step_start', step: 0, maxSteps: 1, aborted: true }), {

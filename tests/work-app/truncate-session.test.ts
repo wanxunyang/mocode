@@ -24,7 +24,7 @@ function turn(text: string): Array<Record<string, unknown>> {
 }
 
 function record(history: Array<Record<string, unknown>>, queryHistory: string[] = []): RawSessionRecord {
-  return { history, queryHistory, lastToolGroups: [], firstUser: '' };
+  return { history, queryHistory, firstUser: '' };
 }
 
 test('truncateSessionAfterUser：保留目标轮（含其回答），丢掉之后的轮次', () => {

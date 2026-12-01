@@ -68,7 +68,6 @@ test('delivery: next-turn queues behind the current run instead of interrupting 
       LLM_API_KEY: 'fixture',
       LLM_MODEL: 'fixture',
       LLM_STREAM_USAGE: 'false',
-      MOCODE_ROUTER_ENABLED: 'false',
       MOCODE_PERMISSION: 'false',
       MOCODE_MCP_ENABLED: 'false',
       MOCODE_AUTO_GC: 'false',

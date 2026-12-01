@@ -19,7 +19,6 @@ import { t } from '../i18n/index.js';
 import { isToolErrorOutput } from '../tools/result.js';
 import { appendCurrentSessionTraceEvent, capToolResultForHistory } from '../session/index.js';
 import type { TerminalTurnTranscript } from '../session/terminal-transcript.js';
-import type { ToolPolicyController } from '../tools/policy.js';
 import { buildTurnRecallSection, isTurnRecallEnabled } from '../memory/turn-recall.js';
 import type { MemoryTailSnapshot } from '../memory/tail.js';
 import { createHandoffStripper, handoffDisplaySuppressed } from '../ui/handoff-block.js';
@@ -325,10 +324,6 @@ export async function runAgent(
   signal?: AbortSignal,
   /** 每步 chat() 返回后回调:repl 据此重算并重画状态行 context 用量条(运行中实时刷新,不冻结在轮首)。 */
   onContextUpdate?: () => void,
-  /** 本用户 turn 的自动路由工具策略。 */
-  toolPolicy?: ToolPolicyController,
-  /** 仅真实用户 turn 传入；合成 plan 执行轮继承 policy 但不重复记录初始路由。 */
-  initialToolRoute?: Record<string, unknown>,
   /**
    * R17:会话内记忆尾注,由调用方每个用户轮现算(见 memory/tail.ts)。
    * 走 ephemeral 段而非重建 history[0]——后者会让整段对话的前缀缓存每轮失效。
@@ -601,8 +596,6 @@ export async function runAgent(
       signal,
       onContextUpdate,
       hooks: combinedHooks,
-      toolPolicy,
-      initialToolRoute,
       memoryTail: typeof memoryTail === 'string' ? memoryTail : memoryTail?.text,
       memoryRecall,
       onTraceEvent: appendCurrentSessionTraceEvent,

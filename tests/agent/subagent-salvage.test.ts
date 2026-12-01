@@ -9,7 +9,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setSandboxRoot } from '../../src/sandbox/root.js';
-import { ToolPolicyController } from '../../src/tools/policy.js';
 import '../../src/tools/builtins/index.js';
 
 function sseStream(
@@ -78,7 +77,6 @@ test('runAgentCore: 撞 maxSteps 后 salvage 请求(无工具)带回最终摘要
       userInput: 'explore then get cut off',
       hooks: {},
       maxSteps: 2,
-      toolPolicy: new ToolPolicyController({ id: 'salvage-core', maxExpansions: 0 }),
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
     });
 
@@ -161,7 +159,6 @@ test('runAgentCore: salvage 请求失败时静默回退旧行为(finalText=null 
       userInput: 'get cut off with failing salvage',
       hooks: {},
       maxSteps: 2,
-      toolPolicy: new ToolPolicyController({ id: 'salvage-fail', maxExpansions: 0 }),
       runtimeContext: { ...defaultAgentRuntimeContext, getAgentMode: () => 'auto' as const },
     });
 

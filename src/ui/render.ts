@@ -425,7 +425,7 @@ export interface BannerInfo {
   baseURL: string;
   cwd: string;
   tools: string;
-  /** Memory Index / 反思状态；路由 gate 另由 per-turn ToolPolicy 管理。 */
+  /** Memory Index / 反思状态；memory 工具是否进 schema 另由 MEMORY_ENABLED 决定。 */
   memoryEnabled: boolean;
 }
 

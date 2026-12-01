@@ -39,7 +39,7 @@ import { flushAdoptionSuppressions, pruneAdoptionLedger } from './memory/adoptio
 import { defaultRuntime, Runtime } from './runtime/index.js';
 import { runAgentCore, type AgentHooks } from './agent/core.js';
 import { summarizeToolCall, summarizeToolResult } from './ui/render.js';
-import { getToolChatSchema } from './tools/policy.js';
+import { getToolChatSchema } from './tools/registry.js';
 import { jobsRoot, updateJob } from './jobs/store.js';
 import type { ChatMessage, ChatUsage, ToolCallRef } from './llm/index.js';
 import { createWorktree, exportWorktreePatch, removeWorktree, type Worktree } from './jobs/worktree.js';
@@ -334,7 +334,7 @@ export async function runHeadless(opts: HeadlessOptions): Promise<number> {
   } finally {
     if (jobGuard?.timer) clearTimeout(jobGuard.timer);
     try {
-      runtime.session.save(history, sessionId, [prompt], []);
+      runtime.session.save(history, sessionId, [prompt]);
     } catch {
       // 落盘失败不覆盖主结果
     }

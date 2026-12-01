@@ -150,18 +150,6 @@ export function buildSlashCommands(): SlashCommand[] {
       ],
     },
     {
-      name: '/router',
-      desc: d('commands.router'),
-      children: [
-        { name: 'status', value: '/router', desc: d('commands.routerStatus') },
-        { name: 'on', value: '/router on', desc: d('commands.routerOn') },
-        { name: 'off', value: '/router off', desc: d('commands.routerOff') },
-        { name: 'llm', value: '/router llm', desc: d('commands.routerLlm') },
-        { name: 'jev', value: '/router jev', desc: d('commands.routerJev') },
-        { name: 'test', value: '/router test', desc: d('commands.routerTest') },
-      ],
-    },
-    {
       name: '/mode',
       desc: d('commands.mode'),
       children: [
@@ -244,19 +232,7 @@ export const HELP_GROUPS: { key: TranslationKey; names: string[] }[] = [
   },
   {
     key: 'help.groupConfig',
-    names: [
-      '/mode',
-      '/subagent',
-      '/fe',
-      '/mcp',
-      '/router',
-      '/mail',
-      '/theme',
-      '/pet',
-      '/image',
-      '/language',
-      '/upgrade',
-    ],
+    names: ['/mode', '/subagent', '/fe', '/mcp', '/mail', '/theme', '/pet', '/image', '/language', '/upgrade'],
   },
 ];
 

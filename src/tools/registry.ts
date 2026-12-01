@@ -1,3 +1,4 @@
+import type OpenAI from 'openai';
 import type { Tool, ToolCapabilities, ToolOutcome } from './types.js';
 import { ToolRuntime } from './tool-runtime.js';
 import type { ToolExecutionOptions } from './tool-runtime.js';
@@ -34,6 +35,22 @@ export function clearToolsExtension(source: string): void {
 
 export function findTool(name: string): Tool | undefined {
   return defaultToolRuntime.findTool(name);
+}
+
+type ChatTool = OpenAI.Chat.Completions.ChatCompletionTool;
+
+/** 工具名 → 单条 chat schema(未注册返回 null)。子 agent / bot 白名单按需取子集。 */
+export function getToolChatSchema(name: string, catalog: readonly Tool[] = tools): ChatTool | null {
+  const tool = catalog.find((candidate) => candidate.name === name);
+  if (!tool) return null;
+  return {
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters as OpenAI.FunctionParameters,
+    },
+  };
 }
 
 /** 缺少声明或找不到工具时返回保守能力，绝不把未知扩展并发执行。 */

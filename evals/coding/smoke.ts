@@ -249,37 +249,16 @@ assert.equal(timeoutReport.summary.toolRecoveryRate, null);
 
   const runtime = createRuntime({ initialMode: 'auto', modelTransport: chat });
   let capturedRequest: CapturedRequest | null = null;
-  let routeRequest: { input: string; previousGroups?: readonly string[]; planMode?: boolean } | null = null;
   const systemPrompt = buildCodingEvalSystemPrompt('coding-eval');
 
   try {
     const turn = await assembleCodingEvalTurn('Fix the implementation and run its verifier.', undefined, systemPrompt, {
       runtimeContext: runtime.context,
-      route: async (request) => {
-        routeRequest = request;
-        return {
-          groups: ['workspace-write', 'shell-debug'],
-          inheritPrevious: false,
-          confidence: 0.95,
-          reason: 'The task requires editing files and running verification.',
-          latencyMs: 1,
-          fallback: false,
-        };
-      },
     });
 
     assert.equal(turn.history[0]?.role, 'system');
     assert.equal(turn.history[0]?.content, systemPrompt);
     assert.match(systemPrompt, /^## Identity/);
-    const routed = routeRequest as { previousGroups?: readonly string[]; planMode?: boolean } | null;
-    assert.ok(routed, 'tool router must be called');
-    assert.deepEqual(routed.previousGroups, []);
-    assert.equal(routed.planMode, false);
-
-    const policyNames = turn.toolPolicy.snapshot(false).tools.map((tool) => tool.function.name);
-    for (const name of ['read_file', 'write_file', 'edit_file', 'run_command']) {
-      assert.ok(policyNames.includes(name), `coding eval policy must expose ${name}`);
-    }
 
     __setChatCreateImpl(async (body) => {
       capturedRequest = body as unknown as CapturedRequest;
@@ -293,8 +272,6 @@ assert.equal(timeoutReport.summary.toolRecoveryRate, null);
       userInput: 'Fix the implementation and run its verifier.',
       hooks: {},
       maxSteps: 1,
-      toolPolicy: turn.toolPolicy,
-      initialToolRoute: turn.initialToolRoute,
     });
 
     const request = capturedRequest as CapturedRequest | null;

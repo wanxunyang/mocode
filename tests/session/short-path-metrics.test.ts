@@ -187,9 +187,8 @@ test('countReadOnlyCalls 统计含 glob/grep 的全部只读调用', () => {
   assert.equal(countReadOnlyCalls(events), 4);
 });
 
-test('阶段计量区分路由、主模型重试、改后命令和末次收尾', () => {
+test('阶段计量区分主模型重试、改后命令和末次收尾', () => {
   const events = [
-    ev('tool_route', { latencyMs: 30 }),
     ev('model_end', { status: 'error', durationMs: 40 }, 0),
     ev('model_retry', {}, 0),
     { ...modelEnd({ cachedTokens: 80, durationMs: 100 }), step: 0 },
@@ -201,7 +200,6 @@ test('阶段计量区分路由、主模型重试、改后命令和末次收尾',
     ev('short_path_completion', { status: 'fallback', reason: 'user_update' }),
   ];
   assert.deepEqual(reduceShortPathEfficiency(events).phases, {
-    routeDurationMs: 30,
     modelAttempts: 5,
     modelDurationMs: 230,
     uncachedPromptTokens: 60,

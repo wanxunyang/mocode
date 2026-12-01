@@ -1371,7 +1371,7 @@ export function gcMemories(): GcResult {
  * 真正「陈旧」被滤掉时也明示(让 LLM 知道有内容存在但被策略隐藏,而不是误以为空)。
  *
  * memoryEnabled=false 时直接返空串，使 Memory Index 零注入；memory 工具仍在 registry 中，
- * 但官方主 Agent 是否看见它们由独立的 per-turn ToolPolicy route gate 决定。传参由 repl
+ * 但 MEMORY_ENABLED=false 会让 getRuntimeDisabledTools() 把它们从 schema 剔除。传参由 repl
  * 在拼装 system message 前调用 isMemoryEnabled() 得到(本文件保持叶子依赖)。
  */
 export function buildMemoryIndexSection(memoryEnabled: boolean = true): string {

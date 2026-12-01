@@ -7,7 +7,7 @@ import { type AgentHooks, type ContentPart } from '../agent/core.js';
 import { interruptActiveBatches } from '../agent/batch-interrupt.js';
 import { createRuntime, type Runtime } from '../runtime/index.js';
 import { config, isMemoryEnabled } from '../config/index.js';
-import { type ChatMessage } from '../llm/index.js';
+import { chatTools, planChatTools, type ChatMessage } from '../llm/index.js';
 import { measureContextUsage } from '../context/usage-snapshot.js';
 import { initializeAllMcp, getMcpTools, getMcpWarnings, closeAllMcp } from '../mcp/index.js';
 import {
@@ -20,7 +20,6 @@ import { withCurrentSessionIdProvider } from '../session/state.js';
 import { registerWorkspace, readWorkspaceRegistry } from '../workspace/registry.js';
 import { clearSkillActivation } from '../skills/activation.js';
 import { listSkills } from '../skills/index.js';
-import { composerReferenceRoute } from './composer-references.js';
 import { buildSystemMessage, syncSystemMessage } from '../prompt/system-prompt.js';
 import {
   buildMemoryTailSnapshot,
@@ -43,9 +42,6 @@ import { applyReviewedOrphan, orphanReviewReport } from '../memory/graph-review.
 import { buildHybridTurnRecallSection } from '../memory/turn-recall.js';
 import { searchEntriesHybrid } from '../memory/store.js';
 import { withMemorySemanticSearch } from '../memory/semantic-search.js';
-import { ToolPolicyController } from '../tools/policy.js';
-import { routeToolGroups } from '../tools/router.js';
-import { getToolRouteGroupNames, type ToolRouteGroupName } from '../config/profiles.js';
 // 装配官方默认工具包:registry 不再顶层 import builtins(破模块循环),host 入口须显式装配。
 import '../tools/builtins/index.js';
 import type { InterventionRequest, InterventionResult } from '../ui/intervention.js';
@@ -81,13 +77,11 @@ import {
   isComputerUseEnabled,
   isFrontendToolsEnabled,
   isSubAgentEnabled,
-  isToolRoutingEnabled,
   updateComputerUseConfig,
   updateFrontendToolsConfig,
   updateMemoryConfig,
   updateModelConfig,
   updateSubAgentConfig,
-  updateToolRoutingEnabled,
 } from '../config/index.js';
 import { parseReasoningEffort } from '../llm/reasoning.js';
 import { writeConfigKeys } from '../config/file.js';
@@ -117,7 +111,7 @@ let activeRun: {
 /**
  * delivery:'next-turn' 的指令在本轮结束后才跑，所以不能进 activeRun.pending（那会在下一个
  * step 边界被消费，等于 steer）。这里按到达顺序排队，run() 的 finally 收尾后依次起下一轮。
- * 存原始 prompt/attachments 而不是 ContentPart[]：下一轮要当一次真实的 run 重新走路由。
+ * 存原始 prompt/attachments 而不是 ContentPart[]：下一轮要当一次真实的 run 重新装配。
  */
 const nextTurnQueue: Array<Extract<HostCommand, { type: 'run' }>> = [];
 let manualCompacting = false;
@@ -129,7 +123,6 @@ let memoryTurns = 0;
 let lastMemoryReflectionTurn: number | undefined;
 let history: ChatMessage[] = [];
 let queryHistory: string[] = [];
-let lastToolGroups: ToolRouteGroupName[] = [];
 let contextState = createContextState({ archiveHistory: true });
 const approvals = new Map<string, ApprovalWaiter>();
 /** 独立 AI 请求按面板 requestId 取消；不得复用任务 run 的 activeRun。 */
@@ -314,7 +307,6 @@ function createSession(): void {
   history = [{ role: 'system', content: currentSystemMessage() }];
   queryHistory = [];
   lastMemoryReflectionTurn = undefined;
-  lastToolGroups = [];
   contextState = createContextState({ archiveHistory: true });
   // R17 基线必须跟着「会话真正开始」这一刻拍：/clear、resume 之后旧基线作废，
   // 否则新会话第一条消息会把上一会话的改动当成「本轮新增」播报一遍。
@@ -333,7 +325,6 @@ function restoreSession(id: string): boolean {
   else history.unshift({ role: 'system', content: currentSystemMessage() });
   queryHistory = [...(loaded.queryHistory ?? [])];
   lastMemoryReflectionTurn = undefined;
-  lastToolGroups = [...(loaded.lastToolGroups ?? [])];
   contextState = createContextState({ archiveHistory: true });
   captureMemoryBaseline();
   return true;
@@ -365,7 +356,7 @@ function persistSession(): void {
   // 自己的 store；不能为了绕过闸门另建全局 SessionStore，否则会写到别的工作区。
   const activeRuntime = runtime();
   activeRuntime.context.sessionStore.setCurrentSessionId(sessionId);
-  activeRuntime.context.sessionStore.save(history, sessionId, queryHistory, lastToolGroups);
+  activeRuntime.context.sessionStore.save(history, sessionId, queryHistory);
   activeRuntime.context.rollbackStore.persistSnapshots(sessionId);
 }
 
@@ -567,14 +558,13 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     return;
   }
   if (!command.prompt.trim() && !command.attachments?.length) return;
-  let toolPolicy: ToolPolicyController | undefined;
   try {
     await initializeRuntime();
     if (closing) return;
     const resumed = prepareSession(command.sessionId);
     if (resumed === null) return error(`Session ${command.sessionId} could not be restored.`, command.id);
     if (command.mode && command.mode !== runtime().context.getAgentMode()) applyAgentMode(command.mode);
-    // 每个被接受的 stdio run 都是真实用户 turn；在路由与 Agent 执行前清除上一轮 skill deny。
+    // 每个被接受的 stdio run 都是真实用户 turn；在 Agent 执行前清除上一轮 skill deny。
     clearSkillActivation();
     resetProactiveTurn();
     // 上一轮的失败命令/候选请求都过期了：中止的轮次不会走到轮末的 drain，
@@ -601,42 +591,6 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       },
       command.id,
     );
-    const previousGroups = [...lastToolGroups];
-    // planMode 现读而不是硬编码：plan 模式下路由器要拿到 "PLAN" 语境（只挑探查类能力），
-    // 工具面也要走 ToolPolicyController.snapshot(true) 的只读过滤（PLAN_DISABLED_TOOLS）。
-    const planMode = isPlanMode();
-    const tools = runtime().context.toolRuntime.tools;
-    const toolNames = new Set(tools.map((tool) => tool.name));
-    const references = composerReferenceRoute(command.prompt, toolNames, planMode);
-    const decision = await routeToolGroups({
-      input: command.prompt,
-      previousGroups,
-      planMode,
-      attachmentNames: command.attachments?.map((attachment) => attachment.name),
-      signal: controller.signal,
-      transport: runtime().context.modelTransport,
-      tools,
-    });
-    if (closing) throw hostClosedReason;
-    toolPolicy = new ToolPolicyController({
-      groups: [...decision.groups, ...references.groups],
-      reason: [decision.reason, references.hint].filter(Boolean).join(' '),
-      confidence: decision.confidence,
-      tools,
-    });
-    lastToolGroups = toolPolicy.groupNames;
-    const initialToolRoute = {
-      policyId: toolPolicy.id,
-      groups: toolPolicy.groupNames,
-      previousGroups,
-      inheritPrevious: decision.inheritPrevious,
-      confidence: decision.confidence,
-      reason: decision.reason,
-      latencyMs: decision.latencyMs,
-      fallback: decision.fallback,
-      planMode,
-    };
-    emit('tool_route', initialToolRoute, command.id);
     const memoryEnabled = isMemoryEnabled();
     const memoryTail = buildMemoryTailSnapshot(memoryEnabled);
     const memoryRecall =
@@ -651,30 +605,18 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
       continueFromHistory: true,
       drainUserMessages: () => {
-        const pending = activeRun?.pending.splice(0) ?? [];
-        for (const input of pending) {
-          const text =
-            typeof input === 'string'
-              ? input
-              : input.flatMap((part) => (part.type === 'text' && !part.attachment ? [part.text] : [])).join('\n');
-          const mentioned = composerReferenceRoute(text, toolNames, isPlanMode());
-          const missing = mentioned.groups.filter((group) => !toolPolicy?.groupNames.includes(group));
-          if (missing.length) toolPolicy?.expand(missing, mentioned.hint);
-        }
-        return pending;
+        // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。
+        return activeRun?.pending.splice(0) ?? [];
       },
       signal: controller.signal,
       hooks: hooksFor(command.id),
       contextState,
-      toolPolicy,
-      initialToolRoute,
       traceContext: { sessionId },
       onTraceEvent: appendCurrentSessionTraceEvent,
       permissionPrompt: (request) => waitForApproval(command.id, request),
       memoryTail: memoryTail.text,
       memoryRecall,
     });
-    lastToolGroups = toolPolicy.groupNames;
     persistSession();
     // Work App 每个聊天可有独立 host；另开聊天时旧 host 可能仍在运行。
     // 轮末先保存情节，让同一工作区的新聊天可以立即召回。
@@ -719,7 +661,6 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     );
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
-    if (toolPolicy) lastToolGroups = toolPolicy.groupNames;
     try {
       if (sessionId) persistSession();
       flushMemoryTurn();
@@ -1162,8 +1103,6 @@ async function rollbackCommand(command: Extract<HostCommand, { type: 'rollback' 
       else skipped.push(path);
     }
     const result = runtime().rollback.apply(plan, history, revertPaths);
-    // 被撤销轮次的最终路由不能再当 continuation 基线（与终端 rollbackFlow 同处理）。
-    lastToolGroups = [];
     persistSession();
     captureMemoryBaseline();
     emit(
@@ -1292,11 +1231,8 @@ async function contextUsageCommand(command: Extract<HostCommand, { type: 'contex
     if (restored[0]?.role === 'system') restored[0] = { role: 'system', content: system };
     else restored.unshift({ role: 'system', content: system });
     const historicalState = createContextState();
-    const policy = new ToolPolicyController({
-      groups: loaded.lastToolGroups ?? [],
-      tools: runtime().context.toolRuntime.tools,
-    });
-    historicalState.activeTools = policy.snapshot(isPlanMode()).tools;
+    // 静态工具面：plan 只读子集 / 全量，与当前会话同一来源（llm 的 chatTools 快照）。
+    historicalState.activeTools = isPlanMode() ? planChatTools : chatTools;
     const contextUsage = measureContextUsage(restored, runtime().context.config.contextWindowTokens, historicalState);
     emit('context_usage', { sessionId: targetSessionId, contextUsage }, command.id);
   } catch (cause) {
@@ -1662,7 +1598,6 @@ function readSettingsSnapshot(): Record<string, unknown> {
   };
   return {
     effort: getActiveEffort(),
-    router: isToolRoutingEnabled(),
     memory: isMemoryEnabled(),
     subAgent: isSubAgentEnabled(),
     frontendTools: isFrontendToolsEnabled(),
@@ -1680,7 +1615,7 @@ function readSettingsSnapshot(): Record<string, unknown> {
  * 运行时设置：get 返回快照；set 应用 patch 并持久化到 ~/.mocode/config。
  *
  * 为什么必须写盘：host 每次启动都重新读配置，只在内存里改等于「重启就丢」。
- * 为什么改完要调用方重启 host：模型客户端、工具表、路由开关都在 host 启动期固化成快照，
+ * 为什么改完要调用方重启 host：模型客户端、工具表与 capability gate 都在 host 启动期固化成快照，
  * 改内存值对已经起来的子进程不生效（与切模型同因，见 work-app 的 restartAllAgents）。
  */
 async function settingsCommand(command: Extract<HostCommand, { type: 'settings' }>): Promise<void> {
@@ -1703,10 +1638,6 @@ async function settingsCommand(command: Extract<HostCommand, { type: 'settings' 
       }
       if (typeof value !== 'boolean') continue;
       switch (key) {
-        case 'router':
-          updateToolRoutingEnabled(value);
-          persist.MOCODE_ROUTER_ENABLED = String(value);
-          break;
         case 'memory':
           updateMemoryConfig(value);
           persist.MEMORY_ENABLED = String(value);
@@ -1831,12 +1762,9 @@ async function handle(command: HostCommand): Promise<void> {
       if (closing) return;
       const catalog: HostComposerCatalog = {
         skills: listSkills().map((skill) => skill.name),
-        mcpTools: [
-          ...getToolRouteGroupNames(
-            'mcp',
-            runtime().context.toolRuntime.tools.map((tool) => tool.name),
-          ),
-        ],
+        mcpTools: runtime()
+          .context.toolRuntime.tools.map((tool) => tool.name)
+          .filter((name) => name.startsWith('mcp__')),
       };
       return emit('composer_catalog', { ...catalog }, command.id);
     }

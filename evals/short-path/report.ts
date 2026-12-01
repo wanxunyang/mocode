@@ -40,7 +40,6 @@ function renderPathMetrics(tasks: ShortPathTaskResult[]): string[] {
   const scored = passed.flatMap(({ warmupDurationMs, endToEndDurationMs }) =>
     warmupDurationMs !== undefined && endToEndDurationMs !== undefined ? [endToEndDurationMs - warmupDurationMs] : [],
   );
-  const route = measured.flatMap((phase) => phase.routeDurationMs ?? []);
   const uncached = measured.flatMap((phase) => phase.uncachedPromptTokens ?? []);
   const automatic = tasks.filter((task) => task.efficiency.phases?.completion === 'automatic').length;
   const fallbacks = new Map<string, number>();
@@ -58,10 +57,7 @@ function renderPathMetrics(tasks: ShortPathTaskResult[]): string[] {
         ]
       : []),
     ...(elapsed.length ? [`- Passed tasks end-to-end P50/P95: ${p(0.5)} / ${p(0.95)} (n=${elapsed.length})`] : []),
-    ...(scored.length
-      ? [`- Mean warm-up / scored turn including routing: ${seconds(mean(warmup))} / ${seconds(mean(scored))}`]
-      : []),
-    ...(route.length ? [`- Mean pre-route time: ${seconds(mean(route))} (n=${route.length})`] : []),
+    ...(scored.length ? [`- Mean warm-up / scored turn: ${seconds(mean(warmup))} / ${seconds(mean(scored))}`] : []),
     ...(uncached.length
       ? [`- Mean uncached input tokens: ${Math.round(mean(uncached))} (n=${uncached.length}/${passed.length})`]
       : []),
@@ -133,7 +129,7 @@ export function renderSummary(report: ShortPathReport): string {
     `- Tasks: ${report.summary.passed}/${report.summary.tasks} passed (verified ${pct(report.summary.verifiedRate)})`,
     ...(report.experiment
       ? [
-          `- Fixture hash: ${report.experiment.fixtureHash}; effort: ${report.experiment.reasoningEffort}; routing: ${report.experiment.routing}; automatic completion: ${report.experiment.shortPathCompletion ? 'on' : 'off'}${report.experiment.grepEditContext === undefined ? '' : `; grep edit context: ${report.experiment.grepEditContext ? 'on' : 'off'}`}`,
+          `- Fixture hash: ${report.experiment.fixtureHash}; effort: ${report.experiment.reasoningEffort}; automatic completion: ${report.experiment.shortPathCompletion ? 'on' : 'off'}${report.experiment.grepEditContext === undefined ? '' : `; grep edit context: ${report.experiment.grepEditContext ? 'on' : 'off'}`}`,
         ]
       : []),
     ...renderPathMetrics(report.tasks),

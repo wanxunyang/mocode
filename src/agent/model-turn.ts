@@ -24,7 +24,7 @@ import type { ReadDedup } from '../tools/read-dedup.js';
 import type { BudgetScheduler } from '../session/scheduler.js';
 import type { AgentRunOptions, AgentRunResult } from './run-contracts.js';
 import type { AgentRuntimeContext } from './runtime-context.js';
-import type { ContextTrimmer, HistoryManager, ModelRunner, RunPolicySnapshot } from './stages/contracts.js';
+import type { ContextTrimmer, HistoryManager, ModelRunner } from './stages/contracts.js';
 import type { TurnLifecycle } from './turn-lifecycle.js';
 
 export interface ModelTurnCacheState {
@@ -54,7 +54,6 @@ export interface ModelTurnInput {
   contextTrimmer: ContextTrimmer;
   modelRunner: ModelRunner;
   activeTools: OpenAI.Chat.Completions.ChatCompletionTool[];
-  runPolicy: RunPolicySnapshot;
   step: number;
   opening?: ModelOpening;
   /** 本次 run 的步数上限(来自 opts.maxSteps,经 profile cap);用于剩余步数预警。 */
@@ -115,7 +114,6 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
     contextTrimmer,
     modelRunner,
     activeTools,
-    runPolicy,
     step,
     maxSteps,
     readDedup,
@@ -131,8 +129,8 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
   const storedCalibration = ctx.getTokenCalibration(requestBaseURL, requestModel, activeTools);
   runtimeContextState.correction = storedCalibration.correction;
   runtimeContextState.calibrationSamples = storedCalibration.samples;
-  // 记录本步实际发送的工具集(policy 收窄后),底栏用量条按它估算 schema,
-  // 而不是全量 chatTools(含未路由的 MCP/写工具),避免凭空高估。
+  // 记录本步实际发送的工具集(env gate 与 PLAN 剔除后),底栏用量条按它估算 schema,
+  // 而不是全量 chatTools(含被 gate 剔除的 MCP/写工具),避免凭空高估。
   runtimeContextState.activeTools = activeTools;
 
   let sessionStateText = opts.suppressSessionState ? '' : ctx.buildSessionStateReminder();
@@ -285,7 +283,6 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
   const buildRequestHistory = (): ChatMessage[] => {
     const remainingSteps = maxSteps - step;
     const ephemeralReminder = [
-      runPolicy.reminder,
       // 主 agent 的正文纪律(Silent work)不在这里,而是排在数组最末:见下方最后一项的注释。
       // 首轮与引导开场由各自的动态段负责;子 agent 由委派提示约束静默。
       // 仅 step 0：就近重申 Answer-first，并保留「开场一句」这条祈使要求。
