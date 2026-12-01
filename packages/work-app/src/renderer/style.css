@@ -1283,11 +1283,12 @@ textarea::placeholder { color: var(--text-subtle); }
    不放进 grid 第 2 行 —— 那一行在没改文件的轮次里是空的，但空行仍会吃两次 row-gap。 */
 .message-changes { margin-top: var(--space-sm); }
 /* ── 本轮「下一步」候选 ─────────────────────────────────────
- * 跟着那一轮助手消息走：正文与「本轮改动」卡之后，属于这一轮回答的收尾。
+ * 跟着那一轮助手消息走，且排在操作按钮**下面**（.message 的 grid 第 3 行）：
+ * 属于这一轮回答的收尾，不在「复制 / 重新生成 / 分叉」那一行之上插队。
  * 只给选项、不给标题 —— 一排胶囊本身就表达「可以接着问这些」，
  * 再加一行「下一步」只会多占一行文字而没有多给信息。
  * 点一下把原文填进输入框（不发送），按不按回车仍归用户。 */
-.message-suggestions { margin-top: var(--space-xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+.message.assistant > .message-suggestions { grid-area: 3 / 1; justify-self: start; margin-top: var(--space-2xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 /* 入场动画只播一次：A 档先出、LLM 档随后原地替换时不该再闪一遍。 */
 .message-suggestions.is-entering { animation: plan-in var(--dur-short) var(--ease-out) both; }
 .suggestion-chip { max-width: 100%; padding: 3px 10px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
@@ -2491,15 +2492,14 @@ body.inspector-resizing * { cursor: ew-resize !important; }
    助手消息:按钮在消息左下方(grid 第 2 行,见 .message.assistant 那组规则);
    用户消息:按钮在气泡下方、右对齐(label 挂在气泡之后)。 */
 .message-label { color: var(--text-muted); font-size: var(--text-xs); margin: 0 0 var(--space-2xs); font-weight: 500; letter-spacing: 0.01em; font-family: var(--font-body); display: flex; align-items: center; justify-content: space-between; gap: var(--space-2xs); }
-.message-actions { display: flex; gap: 2px; opacity: 0; transition: opacity var(--dur-micro) var(--ease-out); }
-.message.is-active .message-actions, .message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; }
+/* 按钮常驻可见：复制 / 重新生成 / 分叉是这条回答的操作入口，悬停才现身等于「藏起来就没有」。
+   它们仍是辅助动作 —— 靠 --text-subtle 的弱色保持层级，不与正文抢注意力。 */
+.message-actions { display: flex; gap: 2px; }
 .message-actions button { width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .message-actions button .icon { width: 15px; height: 15px; }
 .message-actions button:hover { background: var(--surface-hover); color: var(--text-strong); }
-/* 用户消息的「复制 + 编辑」常驻可见:它们本来就在 column + flex-end 的 content 尾端
- * (= 气泡右下),这里只需要取消 hover 才现身。铅笔是"改这条 / 退到这一步之前"的唯一入口,
- * 藏起来等于没有 —— 助手那条「重新生成」同理保持了 hover 语义不冲突。 */
-.message.user .message-actions { opacity: 1; }
+/* 用户消息的「复制 + 编辑」同样常驻（气泡右下）：铅笔是「改这条 / 退到这一步之前」的唯一入口，
+   藏起来等于没有。助手那条的三个按钮已统一成常驻，这里不再单独需要覆盖。 */
 
 /* ── 用户消息原地编辑 ─────────────────────────────────────
  * 点铅笔 → 菜单 → 「编辑并重发」后,气泡位置换成输入框。

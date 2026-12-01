@@ -860,10 +860,7 @@ function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: Chan
   if (!container) {
     container = document.createElement('div');
     container.className = 'message-changes is-entering';
-    // 位置固定为「正文之后、候选之前」：git 行数统计是异步的，改动卡可能比候选晚到。
-    const suggestions = host.querySelector<HTMLElement>('.message-suggestions');
-    if (suggestions) host.insertBefore(container, suggestions);
-    else host.append(container);
+    host.append(container);
     // 入场动画只播一次：折叠 / 展开与本轮重画都走 paintTurnChanges，不该再闪一遍。
     container.addEventListener('animationend', () => container!.classList.remove('is-entering'), { once: true });
   }
@@ -2179,13 +2176,11 @@ function ensureTextBlock(): HTMLElement {
   const block = document.createElement('div');
   block.className = 'message-body text-block';
   (content ?? current).append(block);
-  // 收尾块（本轮改动 → 下一步候选）永远排在最新一段正文下面：新文字必须接在它们上面
+  // 这一轮已有「本轮改动」卡片时把它挪回末尾：卡片是回答的收尾，新文字必须接在它上面
   // （上下文压缩切断后继续写的那半轮会走到这里 —— 不挪就会在卡片下方再长出一段正文）。
-  const tail = content ?? current;
-  for (const selector of ['.message-changes', '.message-suggestions']) {
-    const node = tail.querySelector(selector);
-    if (node) tail.append(node);
-  }
+  // 候选块不在 content 里（它是 .message 的第 3 行），不受这里影响。
+  const card = content?.querySelector('.message-changes');
+  if (card) content!.append(card);
   activeTextBlock = block;
   // 文字打断工具集合:之后到来的工具另起一个新集合。
   activeToolGroup = null;
@@ -6338,8 +6333,9 @@ function hideQueuePreview(): void {
  */
 function attachTurnSuggestions(turn: HTMLElement | null, items: readonly { text: string; label: string }[]): void {
   if (!turn || !items.length) return;
-  const host = turn.querySelector<HTMLElement>('.message-content') ?? turn;
-  let container = host.querySelector<HTMLElement>('.message-suggestions');
+  // 直接挂在 .message 上（grid 第 3 行）：候选属于这一轮的回答，但要排在
+  // 复制 / 重新生成 / 分叉那一行按钮的**下面** —— 挂在 .message-content 里就会跑到它们上面。
+  let container = turn.querySelector<HTMLElement>(':scope > .message-suggestions');
   const fresh = !container;
   if (!container) {
     container = document.createElement('div');
@@ -6357,8 +6353,8 @@ function attachTurnSuggestions(turn: HTMLElement | null, items: readonly { text:
     button.addEventListener('click', () => fillComposerFromSuggestion(item.text));
     return button;
   }));
-  // 位置交给调用方保证（改动卡先到时它会插在候选块之前），这里只补上「还没有」的那一份。
-  if (fresh) host.append(container);
+  // 行位置由 grid-area 决定（第 3 行），追加顺序不影响它落在按钮下面。
+  if (fresh) turn.append(container);
 }
 
 /** 撤掉会话里所有候选块：候选只属于产生它的那一轮，切任务 / 新一轮一律先清空。 */
