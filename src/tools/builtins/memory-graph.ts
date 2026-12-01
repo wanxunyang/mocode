@@ -56,12 +56,12 @@ export const memoryGraphTool: Tool = {
   risk: 'confirm',
   description:
     'Maintain/explore the knowledge-graph memory layer (entities + temporal triples). Keyword search lives in memory_search. ' +
-    'action=neighbors: BFS 1-3 hops around an entity (optional relation filter to follow one edge type); ' +
-    'action=path: shortest path between two entities (bidirectional BFS, max 6 hops); ' +
-    'action=add: add a triple (src --relation--> dst); existing edges with same src/relation/dst are temporally invalidated, not deleted; ' +
+    'action=neighbors: BFS 1-3 hops around an entity (optional relation filter); ' +
+    'action=path: shortest path between two entities (max 6 hops); ' +
+    'action=add: add a triple src --relation--> dst; an existing edge with the same src/relation/dst is invalidated, not deleted; ' +
     'action=stats: graph size overview; ' +
-    'action=orphans: READ-ONLY listing of disconnected edges (both ends degree 1) with a deterministic verdict (drop/merge/anchor/review) and up to 3 candidate anchor entities each — the graph fragments because past reflections invented bare names for both ends; ' +
-    'action=resolve_orphan: act on ONE orphan edge the USER has approved (verdict=drop invalidates it; verdict=merge folds mergeEnd into target; verdict=anchor adds endId --part_of--> target). Never call this on your own judgement.',
+    'action=orphans: READ-ONLY listing of disconnected edges (both ends degree 1), each with a verdict (drop/merge/anchor/review) and up to 3 candidate anchors; ' +
+    'action=resolve_orphan: act on ONE orphan edge the USER has approved. Never call it on your own judgement.',
   parameters: {
     type: 'object',
     properties: {
@@ -76,7 +76,7 @@ export const memoryGraphTool: Tool = {
         type: 'string',
         enum: ['drop', 'merge', 'anchor'],
         description:
-          'resolve_orphan: drop = invalidate this edge (both ends were generic bare nouns); merge = fold one end into an existing hub (SAME entity, two spellings); anchor = connect the more specific end to a hub with part_of (never merge — that would erase its identity)',
+          'resolve_orphan: drop = invalidate the edge (both ends were generic bare nouns); merge = fold one end into an existing hub (SAME entity, two spellings); anchor = connect the more specific end to a hub with part_of (never merge — that erases its identity)',
       },
       mergeEnd: {
         type: 'string',
@@ -97,7 +97,7 @@ export const memoryGraphTool: Tool = {
       asOf: {
         type: 'string',
         description:
-          'neighbors/path: answer "what did I believe at THAT moment" instead of now. ISO timestamp or YYYY-MM-DD (local midnight). Edges are time-sliced by validAt/invalidAt: an edge counts iff validAt <= asOf < invalidAt. Use it when the current answer contradicts an older decision and you need to know which belief was held then. Omit for the current view.',
+          'neighbors/path: answer "what did I believe at THAT moment" instead of now — ISO timestamp or YYYY-MM-DD (local midnight). Edges count iff validAt <= asOf < invalidAt. Use it when a current answer contradicts an older decision. Omit for the current view.',
       },
       src: { type: 'string', description: 'add: source entity name' },
       relation: {

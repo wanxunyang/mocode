@@ -135,12 +135,11 @@ export function normalizeAskHumanArguments(args: Record<string, unknown>): void 
 // ---------- ask_human ----------
 export const askHumanTool: Tool = {
   name: 'ask_human',
+  // 「何时该问」的完整判据在系统提示的 When to ask instead of guess 段,这里只留调用形状。
   description: [
     'Ask the user a question and wait for their response.',
     ' CHOICES: pass 2-4 concrete options via `options`, each as { label, description? }; every non-empty option requires a non-empty `label`.',
     ' FREE-TEXT: pass `options: []` when the answer cannot be reduced to choices (e.g. "paste the error message").',
-    ' Ask BEFORE unresolved choices that materially affect the outcome and before key modifications (public API, schema, dependencies, file moves/deletes, architecture, security, large or irreversible changes).',
-    ' Carry out routine, reversible implementation details of a clear request using local conventions.',
   ].join(' '),
   parameters: {
     type: 'object',

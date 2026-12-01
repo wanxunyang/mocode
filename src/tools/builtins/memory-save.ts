@@ -81,7 +81,7 @@ export const memorySaveTool: Tool = {
       trigger: {
         type: 'string',
         description:
-          'R1.5 WHEN this memory applies — the situation that should make a future session recall it, e.g. "constructing a tool schema for kimi-k3 via dashscope". Write a condition, not "applies to code changes". Optional at first write (leave empty if you cannot predict it); required in spirit for pitfall/decision/feedback. It may be filled in later once the situation actually recurs.',
+          'R1.5 WHEN it applies: the situation that should make a future session recall it, e.g. "constructing a tool schema for kimi-k3 via dashscope". A condition, not "applies to code changes". Optional on first write; required in spirit for pitfall/decision/feedback, and may be filled later once the situation recurs.',
       },
       action: {
         type: 'string',
@@ -96,7 +96,7 @@ export const memorySaveTool: Tool = {
       links: {
         type: 'array',
         description:
-          'Optional knowledge-graph triples relating this memory to entities, e.g. [{"src":"mocode","relation":"depends_on","dst":"JSONL store"}]. src defaults to the memory name when omitted.',
+          'Optional graph triples relating this memory to entities, e.g. [{"src":"mocode","relation":"depends_on","dst":"JSONL store"}]. src defaults to the memory name.',
         items: {
           type: 'object',
           properties: {
@@ -114,7 +114,7 @@ export const memorySaveTool: Tool = {
       anchors: {
         type: 'array',
         description:
-          'Anchors: the thing this memory talks about, so a later change marks the memory stale instead of silently serving an outdated fact. Pass paths/symbols/sections only — hashes are computed for you at write time. Anchors that cannot be resolved are dropped. Choose kind by WHAT the memory is about: kind=file (default) when it is about code in one file (prefer symbol); kind=dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" or "no test lives under src/" — it notices added/removed/renamed entries but ignores edits inside files; kind=url when the fact came from a specific web page ("the vendor documents X at <url>") — it is recorded as provenance only, never fetched, so it can never be verified or reported stale. For a living document use section instead of anchoring the whole file.',
+          'Anchors: what this memory is about, so a later change marks it stale instead of serving an outdated fact. Paths/symbols/sections only — hashes are computed at write time; unresolvable anchors are dropped. Choose kind by WHAT it is about: file (default) for code in one file (prefer symbol); dir for a claim about a directory\u2019s shape — "scripts/ holds the release tooling" — it notices added/removed/renamed entries but ignores edits inside files; url for a fact from a specific web page — provenance only, never fetched, so never verified or reported stale. For a living document use section instead of the whole file.',
         items: {
           type: 'object',
           properties: {
@@ -131,12 +131,12 @@ export const memorySaveTool: Tool = {
             symbol: {
               type: 'string',
               description:
-                'Optional function/class/const name. Prefer this over a whole-file anchor — it avoids false staleness when unrelated code in the same file changes.',
+                'Optional function/class/const name. Prefer it over a whole-file anchor: avoids false staleness when unrelated code in the same file changes.',
             },
             section: {
               type: 'string',
               description:
-                'Optional Markdown heading text when the memory is about ONE SECTION of a document (a design doc, spec, or README chapter) rather than the file as a whole — e.g. "2. 现状对账". Nest with " > " for a subsection, e.g. "3. 路线图 > R2". Prefer this over a whole-file anchor for living documents: a whole-file anchor goes stale on every unrelated edit, and a marker that is always lit gets ignored. Ignored when symbol is also given. If the heading cannot be found the anchor is rejected, never widened to the whole file.',
+                'Optional Markdown heading when the memory is about ONE SECTION of a document (design doc, spec, README chapter), e.g. "2. 现状对账"; nest with " > " for a subsection. Prefer it over a whole-file anchor on living documents — that goes stale on every unrelated edit. Ignored when symbol is given; rejected (never widened to the whole file) if the heading cannot be found.',
             },
           },
           required: ['path'],

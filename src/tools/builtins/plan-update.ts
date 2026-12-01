@@ -1,5 +1,4 @@
 import type { Tool, ToolOutcome } from '../types.js';
-import { PLAN_USAGE_GUIDANCE } from '../../agent/work-discipline.js';
 import {
   PLAN_MAX_STEPS,
   readActivePlanTitle,
@@ -30,8 +29,10 @@ function normalizeStatus(raw: unknown): string {
 
 export const planUpdateTool: Tool = {
   name: 'plan_update',
+  // 何时该建计划由系统提示的 Workflow 段(同一份 PLAN_USAGE_GUIDANCE)承载,这里只留
+  // 「调用即替换全量 / 单 in_progress / 完成即勾 / 自动结算」这些只有在调用点才生效的规则。
   description:
-    `Record and update the session execution plan in notes.md. ${PLAN_USAGE_GUIDANCE} ` +
+    'Record or update the session execution plan in notes.md (the plan lives there and survives compaction). ' +
     'REPLACES the whole plan each call — always pass the full steps array. At most one step in_progress; mark a step completed as soon as its work is done. Each step needs a short title (≤20 chars) and self-contained content. All steps completed → auto-settles to `## Done:`. Safe in PLAN mode (writes only the session notepad).',
   risk: 'safe',
   parameters: {
@@ -47,22 +48,17 @@ export const planUpdateTool: Tool = {
       },
       steps: {
         type: 'array',
-        description:
-          `Full replacement step list (1-${PLAN_MAX_STEPS}). At most one step may be in_progress. ` +
-          'Each step should carry both a short `title` and a detailed `content`. ' +
-          'Prefer the fewest steps and files that reliably deliver the goal; drop steps that do not serve it.',
+        description: `Full replacement step list (1-${PLAN_MAX_STEPS}). At most one step may be in_progress.`,
         items: {
           type: 'object',
           properties: {
             title: {
               type: 'string',
-              description:
-                'Short scannable label (≤20 chars) shown in the status bar, e.g. "编写测试" / "修 status bar". Keep details in `content`.',
+              description: 'Short scannable label (≤20 chars) shown in the status bar, e.g. "修 status bar".',
             },
             content: {
               type: 'string',
-              description:
-                'Self-contained step: target file/symbol and the change. Add the check only when the step deserves one — small local edits need none.',
+              description: 'Self-contained step: target file/symbol and the change (add a check only when warranted).',
             },
             status: {
               type: 'string',

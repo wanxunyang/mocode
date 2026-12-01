@@ -48,7 +48,7 @@ export const memoryUpdateTool: Tool = {
       trigger: {
         type: 'string',
         description:
-          'R1.5 WHEN this memory applies. Use this to fill in a missing trigger after the situation actually recurred — that is the expected flow, do not invent a vague one up front. Pass "" to clear.',
+          'R1.5 WHEN it applies. Use it to fill in a missing trigger after the situation actually recurred — the expected flow; do not invent a vague one up front. Pass "" to clear.',
       },
       action: {
         type: 'string',
@@ -57,7 +57,7 @@ export const memoryUpdateTool: Tool = {
       anchors: {
         type: 'array',
         description:
-          'Anchors — REPLACES the whole set (pass [] to clear). Pass paths/symbols/sections only; hashes are recomputed at write time. Choose kind by WHAT the memory is about: file (default) when its about code in one file — prefer symbol for a function, or section when the memory is about ONE section of a living document (a design doc, spec, or README chapter, e.g. "2. 现状对账") since a whole-file anchor goes stale on every unrelated edit; dir when the claim is about the shape of a directory — e.g. "scripts/ holds the release tooling" (notices added/removed/renamed entries, ignores edits inside files); url when the fact came from a specific web page (provenance only, never fetched so never verified or reported stale). Use this so a later change surfaces the memory as stale instead of silently serving an outdated fact.',
+          'Anchors — REPLACES the whole set (pass [] to clear). Paths/symbols/sections only; hashes are recomputed at write time. Choose kind by WHAT it is about: file (default) for code in one file — prefer symbol for a function, or section when the memory is about ONE section of a living document (a design doc, spec, or README chapter, e.g. "2. 现状对账") since a whole-file anchor goes stale on every unrelated edit; dir for a claim about a directory\u2019s shape — "scripts/ holds the release tooling" (notices added/removed/renamed entries, ignores edits inside files); url for a fact from a specific web page (provenance only, never fetched so never verified or reported stale). Use this so a later change surfaces the memory as stale instead of silently serving an outdated fact.',
         items: {
           type: 'object',
           properties: {

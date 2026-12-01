@@ -36,10 +36,9 @@ function normalizeSection(raw: unknown): string | null {
 export const noteAppendTool: Tool = {
   name: 'note_append',
   description:
-    'Append ONE decision-grade note (finding / decision / open question / risk) to the session notepad (notes.md); it survives compaction and is re-injected into the prompt automatically. ' +
-    'Only NON-OBVIOUS, lasting-value discoveries: subtle constraints, decisions with downstream impact, open questions blocking a choice, risks affecting later steps. ' +
-    'NOT routine progress (that is plan_update) and NOT stable cross-session facts (that is memory_save). ' +
-    'Call the moment you make the discovery or decision — do not batch to the end. One item per call.',
+    'Append ONE note to the session notepad (notes.md); it survives compaction and is re-injected into the prompt. ' +
+    'For NON-OBVIOUS, lasting-value items only — NOT routine progress (that is plan_update), NOT cross-session facts (that is memory_save). ' +
+    'Call it the moment it happens; one item per call.',
   risk: 'safe',
   parameters: {
     type: 'object',
@@ -53,9 +52,7 @@ export const noteAppendTool: Tool = {
       },
       entry: {
         type: 'string',
-        description:
-          'The note text. One concise, self-contained item: what was found/decided and why it matters. ' +
-          'Keep each call to one item — call again for a second item.',
+        description: 'The note text: what was found/decided and why it matters. One item per call.',
       },
       tag: {
         type: 'string',
