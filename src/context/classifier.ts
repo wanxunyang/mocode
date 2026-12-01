@@ -21,10 +21,6 @@ const BY_NAME: Record<string, ContextKind> = {
   run_command: 'log',
   // code:保行号(edit_file 依赖,最敏感)
   read_file: 'code',
-  // table:列对齐
-  memory_list: 'table',
-  // memory:紧凑卡片
-  memory_search: 'memory',
   // doc:去噪音保正文
   web_fetch: 'doc',
   use_skill: 'doc',
@@ -32,10 +28,8 @@ const BY_NAME: Record<string, ContextKind> = {
   edit_file: 'status',
   write_file: 'status',
   ask_human: 'status',
-  memory_save: 'status',
-  memory_update: 'status',
-  memory_forget: 'status',
-  memory_graph: 'status',
+  // memory 是合并工具:编码器与截断上限都取决于 op,由 classify() 按参数分派(见下)。
+  memory: 'status',
   // summary:子 agent 摘要(轻量)
   'sub-agent': 'summary',
 };
@@ -70,7 +64,15 @@ function classifyByShape(output: string): ContextKind {
  * @param output 工具原始输出(形状启发用;有 BY_NAME 时不读)
  * @param _args 已解析参数(预留:未来 read_file 的 offset/limit 可影响 code 编码策略;Phase 1 不用)
  */
-export function classify(toolName: string, output: string, _args: Record<string, unknown> | null): ContextKind {
+export function classify(toolName: string, output: string, args: Record<string, unknown> | null): ContextKind {
+  // 合并工具按 op 分派:记忆检索走 memory 卡片编码器,索引列表走 table,其余是单行状态。
+  // 这条分支必须在 BY_NAME 之前——合并后它们共用一个工具名,只看名字无法区分。
+  if (toolName === 'memory') {
+    const op = typeof args?.op === 'string' ? args.op : '';
+    if (op === 'search') return 'memory';
+    if (op === 'list') return 'table';
+    return 'status';
+  }
   const byName = BY_NAME[toolName];
   if (byName) return byName;
   return classifyByShape(output);

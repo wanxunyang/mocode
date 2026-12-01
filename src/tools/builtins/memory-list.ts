@@ -8,7 +8,7 @@ import { listEntries, wantsTrigger, type MemoryType, type MemoryStatus } from '.
 export const memoryListTool: Tool = {
   name: 'memory_list',
   description:
-    'List the memory index (id/name/summary, no body). Get an id, then use memory_search for the full body. Entries marked "NO-TRIGGER" are pitfall/decision/feedback memories still missing a trigger, so the proactive channel can never surface them — fill it via memory_update when you know the situation they apply to.',
+    'List the memory index (id/name/summary, no body). Get an id, then use memory op=search for the full body. Entries marked "NO-TRIGGER" are pitfall/decision/feedback memories still missing a trigger, so the proactive channel can never surface them — fill it via memory op=update when you know the situation they apply to.',
   parameters: {
     type: 'object',
     properties: {
@@ -38,7 +38,7 @@ export const memoryListTool: Tool = {
     const gaps = items.filter((i) => !i.hasTrigger && wantsTrigger(i.type)).length;
     if (gaps > 0) {
       lines.push(
-        `\n${gaps} 条条目缺 trigger，前摄通道永远命中不到它们。若你清楚某条适用的具体场景（不是"改代码时"这类泛化说法），用 memory_update 补上 trigger/action。`,
+        `\n${gaps} 条条目缺 trigger，前摄通道永远命中不到它们。若你清楚某条适用的具体场景（不是"改代码时"这类泛化说法），用 memory op=update 补上 trigger/action。`,
       );
     }
     return lines.join('\n');

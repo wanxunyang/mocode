@@ -154,7 +154,19 @@ function savePermanent(): void {
   }
 }
 
-export function getToolRisk(tool: Tool): ToolRisk {
+/**
+ * 工具的风险等级。合并工具可用 `resolveRisk` 按子操作给出不同等级
+ * (如 memory 的 search/list 只读无副作用,其余会改持久状态)。
+ */
+export function getToolRisk(tool: Tool, args?: Record<string, unknown>): ToolRisk {
+  if (tool.resolveRisk && args) {
+    try {
+      return tool.resolveRisk(args);
+    } catch {
+      // 动态判定失败按最严处理:宁可多问一次,不可把写操作当只读放过。
+      return 'confirm';
+    }
+  }
   return tool.risk ?? 'safe';
 }
 
@@ -243,7 +255,8 @@ async function checkPermissionWithSessionGrants(
   signal?: AbortSignal,
   options: PermissionCheckOptions = {},
 ): Promise<'allow' | 'deny'> {
-  const risk = getToolRisk(tool);
+  // 合并工具按子操作解析风险(如 memory 的 op=search 只读);拿不到 args 时退回静态等级。
+  const risk = getToolRisk(tool, args);
   if (!runtimeConfig.permissionEnabled || risk === 'safe') return 'allow';
   if (signal?.aborted) return 'deny';
 

@@ -4,7 +4,6 @@ import { isProactiveEnabled, proactiveHint } from '../../memory/proactive.js';
 import { checkPermission as defaultCheckPermission, type PermissionCheckOptions } from '../../permissions/index.js';
 import { jailResolve as defaultJailResolve } from '../../sandbox/index.js';
 import { summarizeToolArguments } from '../../session/index.js';
-import { getPlanDisabledTools } from '../../tools/constants.js';
 import { withReadFileBatch } from '../../tools/builtins/read-file.js';
 import { defaultToolRuntime, type ToolOutcome, type ToolRuntime } from '../../tools/registry.js';
 import { validateToolArguments } from '../../tools/validation.js';
@@ -13,6 +12,7 @@ import {
   permissionDeniedOutcome,
   isParallelTool,
   isParallelOrchestrationCall,
+  isPlanBlocked,
   isResourceLockedCall,
   parseArgs,
   readDiffContext,
@@ -195,9 +195,14 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         continue;
       }
 
-      if (isParallelTool(current.name, toolRuntime)) {
+      // 带 args 判定:合并工具(memory)只有 op=search 是只读并发,写 op 必须走串行分支。
+      if (isParallelTool(current.name, toolRuntime, parseArgs(current.arguments) ?? undefined)) {
         let end = index;
-        while (end < calls.length && isParallelTool(calls[end].name, toolRuntime) && !request.isDenied(calls[end].name))
+        while (
+          end < calls.length &&
+          isParallelTool(calls[end].name, toolRuntime, parseArgs(calls[end].arguments) ?? undefined) &&
+          !request.isDenied(calls[end].name)
+        )
           end++;
         const batch = calls.slice(index, end);
         for (const call of batch) request.onEvent({ type: 'header', call });
@@ -224,7 +229,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
 
       if (
         isParallelOrchestrationCall(current.name, toolRuntime) &&
-        !(request.policy.mode === 'plan' && getPlanDisabledTools().has(current.name))
+        !(request.policy.mode === 'plan' && isPlanBlocked(current, toolRuntime))
       ) {
         // 连续编排调用(sub-agent)：按并发上限分块,块内并发。权限确认按原序;全部 header
         // 必须先于首个 execute——渲染侧靠 header 建组容器批,先收口会让后续 header 另起新组。
@@ -234,7 +239,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
           end < calls.length &&
           isParallelOrchestrationCall(calls[end].name, toolRuntime) &&
           !request.isDenied(calls[end].name) &&
-          !(request.policy.mode === 'plan' && getPlanDisabledTools().has(calls[end].name))
+          !(request.policy.mode === 'plan' && isPlanBlocked(calls[end], toolRuntime))
         )
           end++;
         const batch = calls.slice(index, end);
@@ -307,14 +312,14 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
 
       if (
         isResourceLockedCall(current, toolRuntime) &&
-        !(request.policy.mode === 'plan' && getPlanDisabledTools().has(current.name))
+        !(request.policy.mode === 'plan' && isPlanBlocked(current, toolRuntime))
       ) {
         let end = index;
         while (
           end < calls.length &&
           isResourceLockedCall(calls[end], toolRuntime) &&
           !request.isDenied(calls[end].name) &&
-          !(request.policy.mode === 'plan' && getPlanDisabledTools().has(calls[end].name))
+          !(request.policy.mode === 'plan' && isPlanBlocked(calls[end], toolRuntime))
         )
           end++;
         const batch = calls.slice(index, end);
@@ -388,7 +393,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         index++;
         continue;
       }
-      if (request.policy.mode === 'plan' && getPlanDisabledTools().has(call.name)) {
+      if (request.policy.mode === 'plan' && isPlanBlocked(call, toolRuntime)) {
         request.onEvent({ type: 'header', call });
         const output = `错误:计划模式下禁用工具 ${call.name}(仅读探查,不改动文件 / 不跑命令)`;
         const outcome: ToolOutcome = {

@@ -54,8 +54,11 @@ export function getToolChatSchema(name: string, catalog: readonly Tool[] = tools
 }
 
 /** 缺少声明或找不到工具时返回保守能力，绝不把未知扩展并发执行。 */
-export function getToolCapabilities(toolOrName: Tool | string | undefined): ToolCapabilities {
-  return defaultToolRuntime.getToolCapabilities(toolOrName);
+export function getToolCapabilities(
+  toolOrName: Tool | string | undefined,
+  args?: Record<string, unknown>,
+): ToolCapabilities {
+  return defaultToolRuntime.getToolCapabilities(toolOrName, args);
 }
 
 export function getToolResourceKeys(toolOrName: Tool | string | undefined, args: Record<string, unknown>): string[] {

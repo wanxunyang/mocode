@@ -258,7 +258,7 @@ test(
     assert.equal(s.graphHits, 2);
     assert.equal(s.graphEmpty, 1);
     assert.ok(s.lastSearchedAt);
-    assert.match(formatRecallStats(s), /memory_search 3 次/);
+    assert.match(formatRecallStats(s), /memory op=search 3 次/);
     assert.match(formatRecallStats(), /67%|命中 2/);
     assert.match(formatRecallStats({ searches: 0, graphHits: 0, graphEmpty: 0, lastSearchedAt: null }), /尚无/);
   }),

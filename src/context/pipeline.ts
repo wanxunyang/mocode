@@ -46,9 +46,10 @@ function tryParseArgs(raw: string): Record<string, unknown> | null {
  * 专属上限;其余走 MAX_HISTORY_RESULT。
  * 仅作 encoder 软目标;最终裁剪仍由末尾 capToolResultForHistory 兜底,故两处常量偶有漂移不致命。
  */
-function budgetFor(name: string): number {
+function budgetFor(name: string, args?: Record<string, unknown> | null): number {
   if (name === 'use_skill' || name === 'run_skill') return MAX_SKILL_RESULT;
-  if (name === 'memory_search') return MAX_MEMORY_RESULT;
+  // 记忆已合并为单工具,只有 op=search 的召回正文需要放宽上限。
+  if (name === 'memory' && args?.op === 'search') return MAX_MEMORY_RESULT;
   // 与 capToolResultForHistory 的 run_command 专属上限同源,避免 encoder 仍按通用上限
   // 产出过长文本、再被末尾硬裁一次。
   if (name === 'run_command') return MAX_COMMAND_HISTORY_RESULT;
@@ -82,7 +83,7 @@ export function optimizeToolResult(
       toolName: name,
       output,
       args,
-      budget: budgetFor(name),
+      budget: budgetFor(name, args),
       age: context.age ?? 0,
       isCold: context.isCold ?? false,
       isFirstRead: context.isFirstRead,

@@ -22,6 +22,7 @@ import { recordArtifact, knownEditTargets } from '../context/index.js';
 import { optimizeForPush } from '../context/push-optimize.js';
 import { createRelevancePruner } from '../context/relevance.js';
 import { isToolResultSuccess } from '../context/utils.js';
+import { getPlanDisabledTools } from '../tools/constants.js';
 import type { LifecycleEngine } from '../context/lifecycle.js';
 import type { BudgetScheduler } from '../session/scheduler.js';
 import { appendGuiAction } from '../session/gui-actions.js';
@@ -60,10 +61,39 @@ export function isToolResultsNoise(content: string): boolean {
   return /^(?:\s*Tool results:\s*)+$/i.test(content.trim());
 }
 
-/** 只有显式声明 parallel 且无需权限确认的工具才进入普通并发组。 */
-export function isParallelTool(name: string, toolRuntime: ToolRuntime = defaultToolRuntime): boolean {
+/**
+ * plan 模式下该调用是否被禁止。合并工具可用 `planAllowed(args)` 放行其中只读的子操作
+ * (如 memory 的 op=search / list),所以判定必须带参数,不能只看工具名。
+ */
+export function isPlanBlocked(
+  call: ToolCallRef,
+  toolRuntime: ToolRuntime = defaultToolRuntime,
+  planDisabledTools: ReadonlySet<string> = getPlanDisabledTools(),
+): boolean {
+  if (!planDisabledTools.has(call.name)) return false;
+  const tool = toolRuntime.findTool(call.name);
+  if (!tool?.planAllowed) return true;
+  const parsed = parseArgs(call.arguments);
+  if (!parsed) return true;
+  try {
+    return !tool.planAllowed(parsed);
+  } catch {
+    // 判定失败按禁用处理:plan 模式宁可少给一个只读操作,也不能放进写操作。
+    return true;
+  }
+}
+
+/** 只有显式声明 parallel 且无需权限确认的工具才进入普通并发组。
+ *  传 args 让合并工具(memory)按子操作解析:op=search 是只读并发,写 op 仍串行。 */
+export function isParallelTool(
+  name: string,
+  toolRuntime: ToolRuntime = defaultToolRuntime,
+  args?: Record<string, unknown>,
+): boolean {
   const tool = toolRuntime.findTool(name);
-  return !!tool && (tool.risk ?? 'safe') === 'safe' && toolRuntime.getToolCapabilities(tool).concurrency === 'parallel';
+  if (!tool) return false;
+  const risk = args && tool.resolveRisk ? tool.resolveRisk(args) : (tool.risk ?? 'safe');
+  return risk === 'safe' && toolRuntime.getToolCapabilities(tool, args).concurrency === 'parallel';
 }
 
 /** resource-locked 工具先顺序完成权限预检，再依赖 canonical resource lock 并发执行。 */

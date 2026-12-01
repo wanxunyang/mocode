@@ -34,7 +34,7 @@ function parseAnchorInputs(raw: unknown): AnchorInput[] {
 export const memoryUpdateTool: Tool = {
   name: 'memory_update',
   description:
-    'Update a memory entry in place (id unchanged). Use when facts changed / correcting outdated info / toggling pinned. Get id from memory_list or memory_search.',
+    'Update a memory entry in place (id unchanged). Use when facts changed / correcting outdated info / toggling pinned. Get id from memory op=list or op=search.',
   risk: 'confirm',
   parameters: {
     type: 'object',
@@ -104,6 +104,6 @@ export const memoryUpdateTool: Tool = {
       return '错误:至少传一个要改的字段(summary/body/name/pinned/reason/trigger/action/anchors)。';
     const r = updateEntry(id, patch);
     if (r.ok) return `已更新记忆 [${id}]。`;
-    return `错误:找不到记忆 id="${id}"。用 memory_list 查可用 id。`;
+    return `错误:找不到记忆 id="${id}"。用 memory op=list 查可用 id。`;
   },
 };

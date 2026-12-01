@@ -99,7 +99,9 @@ const GENERIC_TOKENS = new Set([
 
 /** 这些工具自身就是记忆通道,不需要前摄提醒(否则自我循环)。 */
 const SKIPPED_TOOL_PREFIXES = ['memory_'];
-const SKIPPED_TOOLS = new Set(['ask_human', 'plan_update', 'note_append', 'use_skill']);
+// 记忆工具已合并为单工具 `memory`(op 枚举),前缀 `memory_` 不再覆盖它,必须显式列出,
+// 否则模型每次搜记忆都会在自己的结果里收到一条记忆提醒(自我循环)。
+const SKIPPED_TOOLS = new Set(['memory', 'ask_human', 'plan_update', 'note_append', 'use_skill']);
 
 /**
  * R3.6:参数里"操作目标文件"的键名白名单。

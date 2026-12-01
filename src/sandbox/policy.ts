@@ -15,12 +15,7 @@ import { jailResolve, jailGlobPattern } from './jail.js';
  * Shift+Tab 等用户面触发,不经工具路径。
  */
 export const SANDBOX_EXEMPT_TOOLS = new Set([
-  'memory_save',
-  'memory_update',
-  'memory_forget',
-  'memory_search',
-  'memory_list',
-  'memory_graph',
+  'memory',
   'use_skill',
   'web_search',
   'web_fetch',
@@ -79,7 +74,7 @@ function rejectMemoryStateWrite(absPath: string): string | null {
   if (!MEMORY_STATE_FILES.includes(name)) return null;
   return (
     `错误:${name} 是记忆子系统的持久状态文件,不允许用写文件工具直接改动。` +
-    `请改用 memory_save / memory_update / memory_forget / memory_graph 工具,` +
+    `请改用 memory 工具(op=save/update/forget/neighbors/add…),` +
     `或 /memory 命令(批量遗忘、导出、暂停)。`
   );
 }

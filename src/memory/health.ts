@@ -336,7 +336,7 @@ export function buildMemoryHealth(): MemoryHealth {
 function collectWarnings(h: MemoryHealth): string[] {
   const out: string[] = [];
   if (h.retrieval.searches === 0 && h.entries.active > 0) {
-    out.push('memory_search 从未被调用:记忆只写不读,pull 侧优化全部无效,优先看 push(R3/R3.6)是否命中');
+    out.push('memory 检索从未被调用:记忆只写不读,pull 侧优化全部无效,优先看 push(R3/R3.6)是否命中');
   }
   if (h.trigger.required >= 5 && h.trigger.coverage < 0.5) {
     out.push(
@@ -479,7 +479,7 @@ export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): strin
     `情节:active ${h.episodes.active} · 已巩固 ${h.episodes.consolidated}(${pct(h.episodes.consolidationRate)})`,
   );
   lines.push(
-    `检索:memory_search ${h.retrieval.searches} 次 · 图谱命中 ${h.retrieval.graphHits}(${pct(h.retrieval.graphHitRate)})` +
+    `检索:memory op=search ${h.retrieval.searches} 次 · 图谱命中 ${h.retrieval.graphHits}(${pct(h.retrieval.graphHitRate)})` +
       ` · 从未被召回的 active ${h.retrieval.neverRecalled} 条`,
   );
   lines.push(

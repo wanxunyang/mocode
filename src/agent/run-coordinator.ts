@@ -27,6 +27,7 @@ import {
   argumentErrorHint,
   isParallelTool,
   isParallelOrchestrationCall,
+  isPlanBlocked,
   isResourceLockedCall,
   interruptedOutcome,
   permissionDeniedOutcome,
@@ -138,8 +139,12 @@ export async function runAgentCoreLegacy(
     },
   }));
   const planDisabledTools = getPlanDisabledTools();
+  // 声明了 planAllowed 的合并工具(memory)保留在 plan schema 里:它自己按 op 拦写操作。
   const runtimePlanToolSchemas = runtimeToolSchemas.filter(
-    (tool) => !tool.function.name.startsWith('mcp__') && !planDisabledTools.has(tool.function.name),
+    (tool) =>
+      !tool.function.name.startsWith('mcp__') &&
+      (!planDisabledTools.has(tool.function.name) ||
+        ctx.toolRuntime.findTool(tool.function.name)?.planAllowed !== undefined),
   );
   const runtimeContextState = opts.contextState ?? contextState;
   /** 本轮 ask_human 成功调用次数，仅用于 trace 观测，不影响工具执行或模型上下文。 */
@@ -667,7 +672,10 @@ export async function runAgentCoreLegacy(
                     i++;
                     continue;
                   }
-                  if (isParallelTool(currentCall.name, ctx.toolRuntime)) {
+                  // 带 args 判定:合并工具(memory)只有 op=search 是只读并发,写 op 必须走串行分支。
+                  if (
+                    isParallelTool(currentCall.name, ctx.toolRuntime, parseArgs(currentCall.arguments) ?? undefined)
+                  ) {
                     // 收集连续只读组(≥1),并发执行:先渲染所有 header，再一次性启动所有
                     // (executeTool 调用即开始 I/O)，最后按原顺序逐个 await + 回灌。
                     // 必须先 header 后 execute：grep 等同步快速工具会在 executeTool 返回 Promise 前
@@ -676,7 +684,7 @@ export async function runAgentCoreLegacy(
                     let j = i;
                     while (
                       j < calls.length &&
-                      isParallelTool(calls[j].name, ctx.toolRuntime) &&
+                      isParallelTool(calls[j].name, ctx.toolRuntime, parseArgs(calls[j].arguments) ?? undefined) &&
                       !isToolDeniedForStep(calls[j].name)
                     )
                       j++;
@@ -737,7 +745,7 @@ export async function runAgentCoreLegacy(
                     i = j;
                   } else if (
                     isParallelOrchestrationCall(currentCall.name, ctx.toolRuntime) &&
-                    !(ctx.getAgentMode() === 'plan' && planDisabledTools.has(currentCall.name))
+                    !(ctx.getAgentMode() === 'plan' && isPlanBlocked(currentCall, ctx.toolRuntime, planDisabledTools))
                   ) {
                     // 连续编排调用(sub-agent)：按 subAgentConcurrency 分块,块内并发。
                     // 权限确认仍严格按原序进行；全部 header 必须先于首个 execute 发出——渲染侧
@@ -748,7 +756,7 @@ export async function runAgentCoreLegacy(
                       j < calls.length &&
                       isParallelOrchestrationCall(calls[j].name, ctx.toolRuntime) &&
                       !isToolDeniedForStep(calls[j].name) &&
-                      !(ctx.getAgentMode() === 'plan' && planDisabledTools.has(calls[j].name))
+                      !(ctx.getAgentMode() === 'plan' && isPlanBlocked(calls[j], ctx.toolRuntime, planDisabledTools))
                     )
                       j++;
                     const batch = calls.slice(i, j);
@@ -875,7 +883,7 @@ export async function runAgentCoreLegacy(
                     i = j;
                   } else if (
                     isResourceLockedCall(currentCall, ctx.toolRuntime) &&
-                    !(ctx.getAgentMode() === 'plan' && planDisabledTools.has(currentCall.name))
+                    !(ctx.getAgentMode() === 'plan' && isPlanBlocked(currentCall, ctx.toolRuntime, planDisabledTools))
                   ) {
                     // 连续文件 mutation：权限确认仍严格按原序进行；全部 preflight 完成后再启动。
                     // 每个执行在 registry 内按 canonical path 获取锁，不同文件可并发，同文件别名会排队。
@@ -884,7 +892,7 @@ export async function runAgentCoreLegacy(
                       j < calls.length &&
                       isResourceLockedCall(calls[j], ctx.toolRuntime) &&
                       !isToolDeniedForStep(calls[j].name) &&
-                      !(ctx.getAgentMode() === 'plan' && planDisabledTools.has(calls[j].name))
+                      !(ctx.getAgentMode() === 'plan' && isPlanBlocked(calls[j], ctx.toolRuntime, planDisabledTools))
                     )
                       j++;
                     const batch = calls.slice(i, j);
@@ -1023,7 +1031,7 @@ export async function runAgentCoreLegacy(
                     }
                     // plan 模式防御 backstop:schema 已剔除这些工具,正常不会进这里;防后端幻觉调用——
                     // 不执行,直接返错回灌(让模型看到「plan 模式禁用」并停止),绝不写盘 / 跑命令。
-                    if (ctx.getAgentMode() === 'plan' && planDisabledTools.has(tc.name)) {
+                    if (ctx.getAgentMode() === 'plan' && isPlanBlocked(tc, ctx.toolRuntime, planDisabledTools)) {
                       hooks.onToolHeader?.(tc);
                       const err = `错误:计划模式下禁用工具 ${tc.name}(仅读探查,不改动文件 / 不跑命令)`;
                       const outcome: ToolOutcome = {

@@ -317,7 +317,7 @@ export function parseSeedPicks(raw: string): number[] {
 export const memoryCommands: CommandHandler[] = [
   (ctx) => {
     if (ctx.line !== '/memory') return unhandled();
-    // 记忆库概览:计数 + 近期 active 索引(详情用 memory_search)。
+    // 记忆库概览:计数 + 近期 active 索引(详情用 memory op=search)。
     const all = loadAll();
     const active = all.filter((e) => e.status === 'active');
     const archived = all.filter((e) => e.status === 'archived').length;
@@ -363,7 +363,7 @@ export const memoryCommands: CommandHandler[] = [
     if (isMemoryWritesPaused()) {
       layout.contentWrite(`${ui.dim}(写入已暂停:本会话不再新增/修改记忆;用 /memory pause off 恢复)${ui.reset}\n`);
     }
-    layout.contentWrite(`${ui.dim}(详情用 memory_search;启动索引已注入 systemPrompt)${ui.reset}\n`);
+    layout.contentWrite(`${ui.dim}(详情用 memory op=search;启动索引已注入 systemPrompt)${ui.reset}\n`);
     return next();
   },
   (ctx) => {

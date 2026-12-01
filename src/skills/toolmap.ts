@@ -20,8 +20,9 @@ const TOKEN_MAP: Array<{ re: RegExp; tool: string }> = [
   { re: /^web_?fetch$/i, tool: 'web_fetch' },
   { re: /^use_skill$/i, tool: 'use_skill' },
   { re: /^run_skill$/i, tool: 'run_skill' },
-  { re: /^memory_search$/i, tool: 'memory_search' },
-  { re: /^memory_list$/i, tool: 'memory_list' },
+  // 记忆已合并为单工具 `memory`:标准 token 与旧名都归一到它(具体子操作由 op 参数决定)。
+  { re: /^memory(_search)?$/i, tool: 'memory' },
+  { re: /^memory_list$/i, tool: 'memory' },
 ];
 
 /** 把单个标准 token 映射成 mocode 工具名;未知 token 返 null(调用方记 warning + 忽略)。 */

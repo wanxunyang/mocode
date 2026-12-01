@@ -61,7 +61,7 @@ function anchorNoteOf(anchors: readonly AnchorInput[]): string {
 export const memorySaveTool: Tool = {
   name: 'memory_save',
   description:
-    'Save a cross-session long-term memory entry. Store only non-obvious, useful facts/decisions/pitfalls. Title enters the startup index; retrieve body via memory_search. Optionally attach knowledge-graph links (triples) to relate this memory to entities.',
+    'Save a cross-session long-term memory entry. Store only non-obvious, useful facts/decisions/pitfalls. Title enters the startup index; retrieve body via memory op=search. Optionally attach knowledge-graph links (triples) to relate this memory to entities.',
   risk: 'confirm',
   parameters: {
     type: 'object',
@@ -191,7 +191,7 @@ export const memorySaveTool: Tool = {
       // R8.3/R8.5:写入被总闸拦下必须与「已存在」分开说,否则模型会以为换个 name
       // 就能写进去,反复重试一条永远写不进去的路径。
       if ('blocked' in r) return memoryWriteBlockedMessage(r.blocked);
-      return `已存在同名记忆 [${r.exists}]。改用 memory_update(id="${r.exists}", …) 更新,或换一个 name。`;
+      return `已存在同名记忆 [${r.exists}]。改用 memory op=update(id="${r.exists}", …) 更新,或换一个 name。`;
     }
     // 锚点解析失败的要说出来:静默丢弃会让模型以为「已锚定」,下次代码改了也不会得到提示。
     const anchorNote = anchorNoteOf(anchors);

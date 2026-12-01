@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import path from 'node:path';
 
 export interface RecallStats {
-  /** memory_search 被调用次数。 */
+  /** memory op=search 被调用次数。 */
   searches: number;
   /** 其中图谱事实段非空(有命中)次数。 */
   graphHits: number;
@@ -65,7 +65,7 @@ export function recordRecallSearch(graphHit: boolean): RecallStats {
 
 /** 一行人类可读摘要(供 memory_graph stats)。 */
 export function formatRecallStats(s: RecallStats = readRecallStats()): string {
-  if (s.searches === 0) return '图谱召回:尚无 memory_search 调用(pull 通道未被使用)';
+  if (s.searches === 0) return '图谱召回:尚无 memory op=search 调用(pull 通道未被使用)';
   const rate = Math.round((s.graphHits / s.searches) * 100);
-  return `图谱召回:memory_search ${s.searches} 次,图谱命中 ${s.graphHits}(${rate}%) / 空 ${s.graphEmpty}`;
+  return `图谱召回:memory op=search ${s.searches} 次,图谱命中 ${s.graphHits}(${rate}%) / 空 ${s.graphEmpty}`;
 }

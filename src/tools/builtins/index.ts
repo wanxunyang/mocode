@@ -16,12 +16,7 @@ import { runSkillTool } from './run-skill.js';
 import { askHumanTool } from './ask-human.js';
 import { planUpdateTool } from './plan-update.js';
 import { noteAppendTool } from './note-append.js';
-import { memorySaveTool } from './memory-save.js';
-import { memorySearchTool } from './memory-search.js';
-import { memoryListTool } from './memory-list.js';
-import { memoryUpdateTool } from './memory-update.js';
-import { memoryForgetTool } from './memory-forget.js';
-import { memoryGraphTool } from './memory-graph.js';
+import { memoryTool } from './memory.js';
 import { subAgentTool } from './task.js';
 import { arenaTool } from './arena.js';
 import { messageBusTool } from './message-bus.js';
@@ -65,12 +60,7 @@ export const BUILTIN_TOOLS = {
   ask_human: askHumanTool,
   plan_update: planUpdateTool,
   note_append: noteAppendTool,
-  memory_save: memorySaveTool,
-  memory_search: memorySearchTool,
-  memory_list: memoryListTool,
-  memory_update: memoryUpdateTool,
-  memory_forget: memoryForgetTool,
-  memory_graph: memoryGraphTool,
+  memory: memoryTool,
   'sub-agent': subAgentTool,
   arena: arenaTool,
   message_bus: messageBusTool,
@@ -122,20 +112,9 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   plan_update: { effect: 'write', concurrency: 'serial', resources: () => ['session-notepad'] },
   // note_append 与 plan_update 同款:只写内部 notes.md 笔记段,不作 project mutation 追踪/diff/回滚;串行 + 固定资源键排队。
   note_append: { effect: 'write', concurrency: 'serial', resources: () => ['session-notepad'] },
-  memory_save: { effect: 'write', concurrency: 'serial', resources: memoryResource },
-  // memory_search 自 R0.2 起已不再逐次写盘:命中只累加内存脏集(pendingRecall),
-  // 由轮末/退出/flush 阈值统一落盘。所以它不再是写工具:
-  //  - effect=read 让资源锁取 read 模式,与 memory_save/update/forget 的 write 锁互斥,
-  //    同时两个 search 可并发(它们只读同一份文件、各拿各的对象副本);
-  //  - concurrency=parallel 允许同批多路检索真正并行,不再被同批其它 search 排住。
-  // 脏集本身是同步读改写(`pendingRecall.set(id, count+1)`),JS 单线程内不会交错,
-  // 且 flush 后 `applyPendingRecall` 会把它加回条目,不存在丢计数窗口。
-  memory_search: { effect: 'read', concurrency: 'parallel', resources: memoryResource },
-  memory_list: { effect: 'read', concurrency: 'serial', resources: memoryResource },
-  memory_update: { effect: 'write', concurrency: 'serial', resources: memoryResource },
-  memory_forget: { effect: 'write', concurrency: 'serial', resources: memoryResource },
-  // memory_graph:search/neighbors/stats 只读、add 写,统一按写处理走串行(调用不频繁,简化)。
-  memory_graph: { effect: 'write', concurrency: 'serial', resources: memoryResource },
+  // 合并后的记忆工具:静态声明取最保守(写/串行);只读 op(search/list)由
+  // Tool.resolveCapabilities 按参数覆写为 read 能力,这里只是拿不到参数时的缺省值。
+  memory: { effect: 'write', concurrency: 'serial', resources: memoryResource },
   // session_search 只读归档索引,纯本地无副作用;串行(每次重建 BM25 索引,避免并发交错)。
   session_search: { effect: 'read', concurrency: 'serial' },
   // computer 桌面操控:桌面状态全局唯一,任何两个 computer 调用都不允许并发;

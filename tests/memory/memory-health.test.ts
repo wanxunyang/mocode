@@ -379,7 +379,7 @@ test(
     });
     const h = buildMemoryHealth();
     const joined = h.warnings.join('\n');
-    assert.ok(joined.includes('memory_search 从未被调用'), '零检索要报出来');
+    assert.ok(joined.includes('memory 检索从未被调用'), '零检索要报出来');
     assert.ok(joined.includes('trigger 覆盖率'), '覆盖不足要报出来');
     assert.ok(h.warnings.length <= 6, '最多 6 条,避免刷屏');
   }),

@@ -85,7 +85,7 @@ export function buildMemoryTailSnapshot(enabled = true): MemoryTailSnapshot {
     '## Memory updated during this session',
     'These entries were created or updated after this session started — by background reflection, an earlier turn, or a save you made. They are NOT in the Memory Index at the top (that is a startup snapshot). Treat them as current context; if one contradicts what the code now says, the code wins.',
     ...lines,
-    omitted > 0 ? `…(${omitted} more changed; use memory_list to see all)` : '',
+    omitted > 0 ? `…(${omitted} more changed; use memory op=list to see all)` : '',
   ]
     .filter((s) => s.length > 0)
     .join('\n');

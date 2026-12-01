@@ -575,11 +575,16 @@ export function refreshChatTools(): void {
   }));
   chatTools.splice(0, chatTools.length, ...next);
   // MCP 协议没有可靠的副作用注解；plan 模式绝不暴露外部工具，保留只读探查保证。
-  planChatTools.splice(
-    0,
-    planChatTools.length,
-    ...next.filter((t) => !t.function.name.startsWith('mcp__') && !getPlanDisabledTools().has(t.function.name)),
-  );
+  // 声明了 planAllowed 的合并工具(memory)保留在 plan schema 里:它自己按 op 拦写操作,
+  // 直接按名字剔除会让 plan 模式下连记忆检索都不可用。
+  const planDisabled = getPlanDisabledTools();
+  const planVisible = next.filter((t) => {
+    if (t.function.name.startsWith('mcp__')) return false;
+    if (!planDisabled.has(t.function.name)) return true;
+    const tool = tools.find((candidate) => candidate.name === t.function.name);
+    return tool?.planAllowed !== undefined;
+  });
+  planChatTools.splice(0, planChatTools.length, ...planVisible);
 }
 
 // 不在模块顶层调用 refreshChatTools():llm → registry 的 import 在部分加载顺序下会

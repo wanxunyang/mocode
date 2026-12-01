@@ -114,9 +114,9 @@ test('isFileMutationTool: 真实 builtin 中 write_file/edit_file 为 mutation',
   assert.equal(isFileMutationTool('sub-agent'), true);
 });
 
-test('memory_graph: 写能力至少要求 confirm 风险审批', async () => {
+test('memory: 写能力至少要求 confirm 风险审批', async () => {
   const { getToolRisk } = await import('../../src/permissions/index.js');
-  const tool = findTool('memory_graph');
+  const tool = findTool('memory');
   assert.ok(tool);
   assert.equal(getToolCapabilities(tool).effect, 'write');
   assert.equal(getToolRisk(tool), 'confirm');

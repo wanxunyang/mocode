@@ -461,7 +461,7 @@ test(
           const err = enforceSandbox(tool, { path: file });
           assert.ok(typeof err === 'string' && err.length > 0, `${tool} ${file} 应被拒`);
           assert.match(err, /记忆/, `${tool} ${file} 的拒绝文案应点明记忆`);
-          assert.match(err, /memory_/, `${tool} ${file} 的拒绝文案应指向 memory_* 工具`);
+          assert.match(err, /memory/, `${tool} ${file} 的拒绝文案应指向 memory 工具`);
         }
         // 读取必须放行:诊断、导出、自查都依赖它。
         assert.equal(enforceSandbox('read_file', { path: file }), null, `read_file ${file} 应放行`);

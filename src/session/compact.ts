@@ -303,7 +303,7 @@ function stubToolCallArguments(argsRaw: string): string {
  * push-time 第一层:工具结果进 history 前裁到 MAX_HISTORY_RESULT。
  * 显示层(summarizeToolResult)仍用原 output,不受影响。
  */
-export function capToolResultForHistory(name: string, output: string): string {
+export function capToolResultForHistory(name: string, output: string, args?: Record<string, unknown>): string {
   if (name === 'use_skill') {
     // skill 正文是指令,须尽量完整;超长才截断。用尾截(保头部指令、弃尾部),
     // 不用 truncateMid 的中截——中截会劈断指令流、丢失开头步骤。
@@ -314,7 +314,9 @@ export function capToolResultForHistory(name: string, output: string): string {
     if (remain <= 0) return marker.slice(0, MAX_SKILL_RESULT);
     return output.slice(0, remain) + marker;
   }
-  if (name === 'memory_search') {
+  // 合并后的 memory 工具:只有 op=search 的召回正文需要放宽上限。其余 op(单行状态、
+  // 索引列表)本来就是短结果,走下面的通用上限即可,不必为它们单独开门。
+  if (name === 'memory' && args?.op === 'search') {
     // 召回的记忆正文是高价值事实/指令,中截会劈断语义;同 use_skill 走尾截(保头部、弃尾部)。
     if (output.length <= MAX_MEMORY_RESULT) return output;
     const removed = output.length - MAX_MEMORY_RESULT;

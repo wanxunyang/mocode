@@ -184,7 +184,7 @@ function renderTurnRecall(pool: MemoryEntry[], ids: string[], hybrid: boolean): 
   const lines = hits.map(formatEntry);
   return [
     '## Possibly relevant memory (recalled for this turn)',
-    `Retrieved by ${hybrid ? 'keyword and semantic matching' : 'keyword match'} against the current question, not by your own request — open the full body with memory_search(id) when you act on one. If an entry contradicts what the code now says, the code wins.`,
+    `Retrieved by ${hybrid ? 'keyword and semantic matching' : 'keyword match'} against the current question, not by your own request — open the full body with memory op=search(id) when you act on one. If an entry contradicts what the code now says, the code wins.`,
     ...lines,
   ].join('\n');
 }

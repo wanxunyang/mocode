@@ -12,7 +12,7 @@ export const memoryForgetTool: Tool = {
   name: 'memory_forget',
   description:
     "Forget a memory entry (kind=entry, default): archive (hidden, revivable via memory_update) or mode=delete hard-delete; pinned entries can't be deleted (unpin first). " +
-    "Or invalidate a knowledge-graph edge (kind=edge, id starts with 'edge-', shown by memory_graph neighbors/path): temporally revoked, kept for audit. Use edge to correct a wrong profile fact or triple.",
+    "Or invalidate a knowledge-graph edge (kind=edge, id starts with 'edge-', shown by memory op=neighbors/path): temporally revoked, kept for audit. Use edge to correct a wrong profile fact or triple.",
   risk: 'confirm',
   parameters: {
     type: 'object',
@@ -51,6 +51,6 @@ export const memoryForgetTool: Tool = {
     if (r.ok) return `已${mode === 'delete' ? '硬删' : '归档'}记忆 [${id}]。`;
     if ('notFound' in r) return `错误:找不到记忆 id="${id}"。(图谱边请用 kind=edge)`;
     // pinned
-    return `错误:[${id}] 已钉住,拒绝遗忘。先 memory_update(id="${id}", pinned=false) 解钉。`;
+    return `错误:[${id}] 已钉住,拒绝遗忘。先 memory op=update(id="${id}", pinned=false) 解钉。`;
   },
 };

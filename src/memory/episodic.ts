@@ -299,7 +299,7 @@ export function buildEpisodeSection(memoryEnabled: boolean = true, excludeSessio
     '',
     '',
     '## Recent sessions (episodic memory)',
-    `Last ${episodes.length} session(s) in this workspace, newest first. Summaries only — use session_search for transcripts, memory_search for full body.`,
+    `Last ${episodes.length} session(s) in this workspace, newest first. Summaries only — use session_search for transcripts, memory op=search for full body.`,
     ...lines,
   ].join('\n');
 }

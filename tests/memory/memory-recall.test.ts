@@ -96,7 +96,7 @@ test(
     assert.equal(buildProjectGraphHint(false), '');
     const hint = buildProjectGraphHint(true);
     assert.match(hint, /Project knowledge graph/);
-    assert.match(hint, /memory_search/);
+    assert.match(hint, /memory op=search/);
     assert.match(hint, /auth-service/, '高度数主题实体应列出');
     assert.ok(hint.length <= GRAPH_HINT_MAX_CHARS, `hint 超预算 ${hint.length}/${GRAPH_HINT_MAX_CHARS}`);
   }),

@@ -99,7 +99,7 @@ test(
     assert.match(out, /kimi-k3-uniqueitems/);
     assert.match(out, /\[pitfall\]/, '应标出条目类型');
     assert.match(out, /递归剔除/, 'body 也要带(截断后的)');
-    assert.match(out, /memory_search/, '应提示如何取全文');
+    assert.match(out, /memory op=search/, '应提示如何取全文');
   }),
 );
 

@@ -314,8 +314,16 @@ export class ToolRuntime {
   }
 
   /** 缺少声明或找不到工具时返回保守能力，绝不把未知扩展并发执行。 */
-  getToolCapabilities(toolOrName: Tool | string | undefined): ToolCapabilities {
+  getToolCapabilities(toolOrName: Tool | string | undefined, args?: Record<string, unknown>): ToolCapabilities {
     const tool = typeof toolOrName === 'string' ? this.findTool(toolOrName) : toolOrName;
+    if (tool?.resolveCapabilities && args) {
+      try {
+        return tool.resolveCapabilities(args);
+      } catch {
+        // 动态判定失败按未知处理:绝不因为桩函数抛错而放宽到「无锁并发」。
+        return DEFAULT_CAPABILITIES;
+      }
+    }
     return tool?.capabilities ?? DEFAULT_CAPABILITIES;
   }
 
@@ -394,7 +402,8 @@ export class ToolRuntime {
     signal: AbortSignal | undefined,
     opts: ToolExecutionOptions | undefined,
   ): Promise<ToolOutcome> {
-    const capabilities = this.getToolCapabilities(tool);
+    // 传 args:合并工具(memory)的幂等性也可能随子操作不同,虽然目前只有网络读声明 idempotent。
+    const capabilities = this.getToolCapabilities(tool, args);
     if (!capabilities.idempotent) return this.executeToolOnce(tool, args, signal, opts);
 
     let outcome = await this.executeToolOnce(tool, args, signal, opts);
@@ -442,7 +451,8 @@ export class ToolRuntime {
     opts: ToolExecutionOptions | undefined,
   ): Promise<ToolOutcome> {
     const startedAt = Date.now();
-    const capabilities = this.getToolCapabilities(tool);
+    // 带 args:合并工具的锁语义随子操作变化(memory 的 search 走读锁并发,写 op 串行)。
+    const capabilities = this.getToolCapabilities(tool, args);
     const commandStartedAt = tool.name === 'run_command' ? performance.now() : undefined;
     const commandTiming: NonNullable<ToolOutcome['commandTiming']> | undefined =
       commandStartedAt === undefined ? undefined : { totalMs: 0 };

@@ -43,8 +43,8 @@ export function buildProjectGraphHint(memoryEnabled: boolean = true, scope: Memo
   const body =
     `This repo has a memory graph with ${g.entities.length} entities / ${activeEdges.length} facts ` +
     `(modules, tools, configs, decisions, pitfalls…). When relevant to the current task, query it before re-deriving: ` +
-    `memory_search("keywords") also returns matching graph facts (CJK-aware, with one-hop neighbors); ` +
-    `memory_graph action=neighbors|path expands connections. Main subjects: ${top.join('、')}.`;
+    `memory op=search ("keywords") also returns matching graph facts (CJK-aware, with one-hop neighbors); ` +
+    `memory op=neighbors|path expands connections. Main subjects: ${top.join('、')}.`;
   const out = ['', header, body].join('\n');
   return out.length <= GRAPH_HINT_MAX_CHARS
     ? out

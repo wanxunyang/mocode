@@ -55,7 +55,7 @@ export const memoryGraphTool: Tool = {
   name: 'memory_graph',
   risk: 'confirm',
   description:
-    'Maintain/explore the knowledge-graph memory layer (entities + temporal triples). Keyword search lives in memory_search. ' +
+    'Maintain/explore the knowledge-graph memory layer (entities + temporal triples). Keyword search lives in the memory tool op=search. ' +
     'action=neighbors: BFS 1-3 hops around an entity (optional relation filter); ' +
     'action=path: shortest path between two entities (max 6 hops); ' +
     'action=add: add a triple src --relation--> dst; an existing edge with the same src/relation/dst is invalidated, not deleted; ' +
@@ -223,7 +223,7 @@ export const memoryGraphTool: Tool = {
       const legend =
         '\n判定含义: drop = 两端都是通用裸名词,建议失效该边; merge = 某端是已有枢纽的同义写法,建议并成一个实体;' +
         '\n          anchor = 某端比枢纽更具体(如 mocode_router 之于 mocode),加 part_of 挂主干而**不能合并**(合并会抹掉身份); review = 需人工判断。' +
-        '\n确认后用 memory_graph action=resolve_orphan 执行(一次一条)。';
+        '\n确认后用 memory op=resolve_orphan 执行(一次一条)。';
       return [header, legend, '', ...r.edges.map(fmtOrphanEdge)].join('\n');
     }
 
@@ -244,6 +244,6 @@ export const memoryGraphTool: Tool = {
       return `已处理:${r.detail}`;
     }
 
-    return `错误:未知 action "${action}",可用 neighbors/path/add/stats/orphans/resolve_orphan(关键词搜索请用 memory_search)。`;
+    return `错误:未知 action "${action}",可用 neighbors/path/add/stats/orphans/resolve_orphan(关键词搜索请用 memory op=search)。`;
   },
 };

@@ -272,16 +272,16 @@ The tables below are selected capabilities, not an exhaustive tool inventory. Cu
 | `plan_update` | Record/update the session execution plan (the `## Plan:` block in notes.md); three-state steps, at most one in_progress, auto-settles to `## Done:` when all complete |
 | `sub-agent`   | Spawn a worker with an independent history and the parent step's tool ceiling; bounded concurrency, shared workspace and rollback turn                                                        |
 
-| Memory tool | Purpose |
-| ----------- | ------- |
-| `memory_save` | Save a piece of cross-session long-term memory (title indexed, body fetched on demand) |
-| `memory_search` | Search memory bodies by keyword; hits boost the recall count (affects forgetting decay) |
-| `memory_list` | List the memory index (id/title/summary, no body) |
-| `memory_update` | Edit a memory in place (id unchanged; correct stale facts / update summary / toggle pin) |
-| `memory_forget` | Forget a memory: archived by default (recoverable), `mode=delete` for a hard delete (pinned memories can't be deleted) |
-| `memory_graph` | Traverse neighbors, find paths, add triples, or inspect graph statistics; keyword search is provided by `memory_search` |
+| `memory` `op=` | Purpose |
+| -------------------- | ------- |
+| `save` | Save a piece of cross-session long-term memory (title indexed, body fetched on demand) |
+| `search` | Search memory bodies by keyword; hits boost the recall count (affects forgetting decay) |
+| `list` | List the memory index (id/title/summary, no body) |
+| `update` | Edit a memory in place (id unchanged; correct stale facts / update summary / toggle pin) |
+| `forget` | Forget a memory: archived by default (recoverable), `mode=delete` for a hard delete (pinned memories can't be deleted) |
+| `neighbors` / `path` / `add` / `stats` / `orphans` / `resolve_orphan` | Knowledge-graph layer: traverse neighbors, find paths, add triples, inspect size, list disconnected edges, act on an approved one |
 
-The six `memory_*` tools are plain registered tools; `MEMORY_ENABLED=false` removes them from the tool surface and also disables the compact Memory Index in the prompt, while `MEMORY_ENABLED=true` injects both. `/memory_switch` manages that gate.
+One merged `memory` tool carries the six former `memory_*` tools behind an `op` enum — one schema instead of six saves ~1k tokens per step while keeping every field. It stays one tool semantically only by resolving per-op: `search`/`list`/`neighbors`/`path`/`stats`/`orphans` are read-only (no permission prompt, read-lock concurrency, allowed in plan mode), while `save`/`update`/`forget`/`add`/`resolve_orphan` are `confirm` and serial. `MEMORY_ENABLED=false` removes it from the tool surface and also disables the compact Memory Index in the prompt; `/memory_switch` manages that gate.
 
 Frontend capabilities are separated by purpose: `browser` and whole-desktop `screenshot` sit behind `MOCODE_FRONTEND_TOOLS_ENABLED`, and `dev_server` is its own background-process tool (not controlled by `/fe`; execution still goes through permissions) — any process that must outlive a single tool call (dev server, inference service, watcher, log tail) belongs there rather than in `run_command`. Image reading lives in `read_file` (magic-byte sniffing). `/fe off` removes the browser and desktop tools from the surface entirely — it does not affect `dev_server`.
 

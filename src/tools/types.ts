@@ -130,5 +130,23 @@ export interface Tool {
   normalizeArguments?: (args: Record<string, unknown>) => void;
   /** 缺省时按 unknown + serial + never 保守处理。 */
   capabilities?: ToolCapabilities;
+  /**
+   * 按调用参数动态给出风险等级,覆盖静态 `risk`。
+   *
+   * 只供「一个工具承载多个语义不同的子操作」的场景(如合并后的 memory:search/list 只读无副作用,
+   * save/forget 会改持久状态)。**默认不要实现**——静态 `risk` 足以覆盖绝大多数工具,动态判定
+   * 会让权限面板的语义随参数漂移,难以审计。
+   */
+  resolveRisk?: (args: Record<string, unknown>) => ToolRisk;
+  /**
+   * 按调用参数动态给出调度能力,覆盖静态 `capabilities`。理由同 `resolveRisk`:
+   * 仅用于合并工具,让只读子操作仍能进入读锁并发,而写子操作照旧串行。
+   */
+  resolveCapabilities?: (args: Record<string, unknown>) => ToolCapabilities;
+  /**
+   * 该次调用是否允许在 plan 模式下执行(覆盖按工具名的 `PLAN_DISABLED_TOOLS` 判定)。
+   * 同样只服务合并工具:plan 模式应放行其中只读的子操作。
+   */
+  planAllowed?: (args: Record<string, unknown>) => boolean;
   execute: (args: Record<string, unknown>, ctx?: ToolContext) => Promise<ToolExecuteResult>;
 }

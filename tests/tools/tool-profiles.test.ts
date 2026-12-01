@@ -75,7 +75,7 @@ test('profiles: full 模式 = 全部已知工具;research 只读(无写盘/命�
   for (const t of ALL_KNOWN_TOOLS) assert.ok(full.has(t), `full should include ${t}`);
   const research = getProfileToolNames('research');
   for (const t of ['write_file', 'edit_file', 'run_command']) assert.ok(!research.has(t));
-  assert.ok(research.has('web_search') && research.has('memory_save') && research.has('read_file'));
+  assert.ok(research.has('web_search') && research.has('memory') && research.has('read_file'));
 });
 
 test('profiles: isProfileName 校验;profileHasGroup 派生簇归属', () => {
@@ -134,7 +134,7 @@ test('getProfileDisabledTools: coding 屏蔽非默认簇;full 不屏蔽任何已
     const prev = getActiveProfile();
     setActiveProfile('coding');
     const disabled = getProfileDisabledTools();
-    for (const t of ['browser', 'screenshot', 'computer', 'memory_save', 'sub-agent']) {
+    for (const t of ['browser', 'screenshot', 'computer', 'memory', 'sub-agent']) {
       assert.ok(disabled.has(t), `coding should disable ${t}`);
     }
     assert.ok(!disabled.has('read_file') && !disabled.has('write_file'));
@@ -157,7 +157,7 @@ test('getProfileDisabledTools 与派生开关 reconcile:env 覆盖一致', () =>
     setActiveProfile('coding');
     process.env.MEMORY_ENABLED = 'true';
     const disabled = getProfileDisabledTools();
-    assert.ok(!disabled.has('memory_save'), 'env MEMORY_ENABLED=true should un-disable memory tools');
+    assert.ok(!disabled.has('memory'), 'env MEMORY_ENABLED=true should un-disable memory tools');
     setActiveProfile(prev);
   } finally {
     restore();
@@ -170,15 +170,15 @@ test('getRuntimeDisabledTools: 并入 profile 屏蔽集;getPlanDisabledTools 按
     const prev = getActiveProfile();
     setActiveProfile('coding');
     const rt = getRuntimeDisabledTools();
-    assert.ok(rt.has('computer') && rt.has('browser') && rt.has('memory_save') && rt.has('sub-agent'));
+    assert.ok(rt.has('computer') && rt.has('browser') && rt.has('memory') && rt.has('sub-agent'));
     assert.ok(!rt.has('write_file') && !rt.has('web_search'), 'coding auto 下 write_file/web_search 不该被运行时屏蔽');
     // plan:memory off 时写工具名不在屏蔽集(死名字清理)
     const planOff = getPlanDisabledTools();
-    assert.ok(!planOff.has('memory_save') && !planOff.has('memory_update'));
+    assert.ok(!planOff.has('memory'));
     assert.ok(planOff.has('write_file') && planOff.has('computer'));
     setActiveProfile('research'); // memory on
     const planOn = getPlanDisabledTools();
-    assert.ok(planOn.has('memory_save') && planOn.has('memory_update'));
+    assert.ok(planOn.has('memory'));
     setActiveProfile(prev);
   } finally {
     restore();
@@ -199,20 +199,22 @@ test('refreshChatTools: 按当前 profile 过滤模型可见工具;plan 再叠 p
         names.includes('web_fetch'),
     );
     assert.ok(!names.includes('view_image'), 'view_image 已并入 read_file');
-    for (const t of ['browser', 'computer', 'memory_search', 'sub-agent']) {
+    for (const t of ['browser', 'computer', 'memory', 'sub-agent']) {
       assert.ok(!names.includes(t), `coding chatTools should not include ${t}`);
     }
     setActiveProfile('full');
     refreshChatTools();
     const fullNames = chatTools.map((t) => t.function.name);
-    for (const t of ['browser', 'computer', 'memory_search', 'web_search', 'sub-agent']) {
+    for (const t of ['browser', 'computer', 'memory', 'web_search', 'sub-agent']) {
       assert.ok(fullNames.includes(t), `full chatTools should include ${t}`);
     }
-    // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent
+    // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent;memory 是合并工具,自己按 op 拦写,
+    // 所以保留在 plan schema 里(否则 plan 下连记忆检索都不可用)。
     const planNames = planChatTools.map((t) => t.function.name);
-    for (const t of ['write_file', 'edit_file', 'run_command', 'computer', 'sub-agent', 'memory_save']) {
+    for (const t of ['write_file', 'edit_file', 'run_command', 'computer', 'sub-agent']) {
       assert.ok(!planNames.includes(t), `planChatTools should not include ${t}`);
     }
+    assert.ok(planNames.includes('memory'), 'planChatTools should keep the merged memory tool for read-only ops');
     assert.ok(planNames.includes('read_file') && planNames.includes('web_search'));
     setActiveProfile(prev);
     refreshChatTools();

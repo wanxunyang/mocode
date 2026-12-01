@@ -66,7 +66,7 @@ export type HostSessionScope = 'current' | 'all';
  * 记忆面板动作。与终端的斜杠命令一一对应：
  *   overview = /memory、health = /memory health、audit = /memory audit、
  *   profile = /memory profile、confirm/drop = /memory confirm|drop <id>、
- *   search = memory_search 的用户面、forget = /memory forget、reflect = /reflect、
+ *   search = memory op=search 的用户面、forget = /memory forget、reflect = /reflect、
  *   graph = 知识图谱只读快照(实体 + 当前有效边,供 GUI 画关系图)。
  * anchor_detail 读取条目和各锚点状态，refresh_anchor 仅更新用户复核过的一个锚点。
  * graph_orphans 列出孤岛边建议，resolve_graph_orphan 复核版本后逐条处置。

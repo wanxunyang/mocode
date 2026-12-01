@@ -1409,15 +1409,15 @@ export function buildMemoryIndexSection(memoryEnabled: boolean = true): string {
     tailParts.push(`${capOmitted} additional active entries omitted by cap (${shown.length}/${eligible.length} shown)`);
   if (staleCount > 0)
     tailParts.push(
-      `${staleCount} stale active entries hidden by index policy (no recall + older than ${DECAY_DAYS * 2}d; use memory_list to see all)`,
+      `${staleCount} stale active entries hidden by index policy (no recall + older than ${DECAY_DAYS * 2}d; use memory op=list to see all)`,
     );
   const tail = tailParts.length > 0 ? `\n\n…(${tailParts.join('; ')})` : '';
   return [
     '',
     '',
-    '## Memory Index (retrieve full body via memory_search)',
-    'The following are saved memory entries (title/summary only). Retrieve full body via memory_search (pass id or keyword); use memory_list to see all,' +
-      ' memory_update to modify, memory_forget to archive. This list is a startup snapshot; entries added during the session are not listed here — use memory_list/memory_search to find them.' +
+    '## Memory Index (retrieve full body via memory op=search)',
+    'The following are saved memory entries (title/summary only). Retrieve full body via memory op=search (pass id or keyword); use memory op=list to see all,' +
+      ' memory op=update to modify, memory op=forget to archive. This list is a startup snapshot; entries added during the session are not listed here — use memory op=list/search to find them.' +
       ' Index policy: pinned + recently-recalled always shown; long-untouched active entries are hidden to keep this section lean.',
     ...lines,
     tail,

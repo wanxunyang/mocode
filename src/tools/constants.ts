@@ -91,7 +91,7 @@ export const USER_DIRECTIVE_MAX_CHARS = 160;
 export const USER_DIRECTIVE_MAX_CONSTRAINTS = 3;
 
 // ── 记忆(Tier-2 JSONL 工具库)──────────────────────────────────────────────
-/** 单条记忆 body 上限(字符)。进 history 前 memory_search 结果另有 MAX_MEMORY_RESULT 兜底。 */
+/** 单条记忆 body 上限(字符)。进 history 前 memory op=search 结果另有 MAX_MEMORY_RESULT 兜底。 */
 export const MAX_MEMORY_ENTRY = 4000;
 
 /**
@@ -171,7 +171,7 @@ export const EPISODE_INJECT_LIMIT = 3;
 export const EPISODE_MAX_REQUESTS = 8;
 /** 单条请求在 episode 里的字符上限(压平成一行后的截断长度)。 */
 export const EPISODE_REQUEST_MAX_CHARS = 120;
-/** memory_search 结果(召回的记忆正文)的放宽上限:指令性内容,中截破坏语义,对齐 use_skill。 */
+/** memory op=search 结果(召回的记忆正文)的放宽上限:指令性内容,中截破坏语义,对齐 use_skill。 */
 export const MAX_MEMORY_RESULT = 64000;
 
 // ── 知识图谱层(memory-graph.json,单 scope 容量)──────────────────────────
@@ -236,7 +236,9 @@ export function getProfileDisabledTools(): Set<string> {
  * plan 模式下从工具 schema 里剔除的工具(模型根本看不到 → 调不到):
  * 写盘 / 命令 / 记忆写入类 + sub-agent（派生子 agent，plan 模式只读不可有副作用）。单一事实源,
  * 被 llm(planChatTools)与 agent(防御 backstop)共用。
- * 只读工具(read_file/glob/grep/web_search/web_fetch/use_skill/ask_human/memory_search/memory_list)保留。
+ * 只读工具(read_file/glob/grep/web_search/web_fetch/use_skill/ask_human)保留。
+ * `memory` 是合并工具:整体列在这里,由 Tool.planAllowed(args) 在运行期按 op 放行只读子操作
+ * (search/list/neighbors/path/stats/orphans),写 op 仍被拦。
  * 注:codegraph 已 skill 化(用 run_command 调 CLI),不算核心工具,不在此屏蔽集。
  */
 export const PLAN_DISABLED_TOOLS = new Set([
@@ -246,10 +248,7 @@ export const PLAN_DISABLED_TOOLS = new Set([
   'screenshot',
   'dev_server',
   'browser',
-  'memory_save',
-  'memory_update',
-  'memory_forget',
-  'memory_graph', // 混合工具(add 写图),plan 只读模式整体屏蔽
+  'memory',
   'sub-agent',
   'run_skill', // fork 子 agent 执行面;plan 模式不应派生子工作流
   'computer', // 桌面操控:plan 只读模式无论开关状态都永远屏蔽
@@ -263,11 +262,9 @@ export const PLAN_DISABLED_TOOLS = new Set([
  */
 export function getPlanDisabledTools(): Set<string> {
   const next = new Set<string>(PLAN_DISABLED_TOOLS);
-  if (!isMemoryEnabled()) {
-    next.delete('memory_save');
-    next.delete('memory_update');
-    next.delete('memory_forget');
-  }
+  // 记忆关闭时 `memory` 本就不在工具面里;从屏蔽集删掉它,避免留一个指向不存在工具的死名字。
+  // 记忆工具合并后整个 `memory` 在屏蔽集里,plan 模式下由 Tool.planAllowed 按 op 放行只读子操作。
+  if (!isMemoryEnabled()) next.delete('memory');
   return next;
 }
 
