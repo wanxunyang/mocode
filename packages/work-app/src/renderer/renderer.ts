@@ -395,7 +395,6 @@ const permissionItems = Array.from(permissionMenu.querySelectorAll<HTMLButtonEle
 const slashPanel = $('#slash-picker');
 const attachmentList = $('#attachment-list'); const searchPanel = $('#search-panel'); const searchInput = $('#search-input') as HTMLInputElement;
 const composerTextList = $('#composer-text-list');
-const foldComposerTextButton = $('#fold-composer-text');
 const composerTextDialog = $<HTMLDialogElement>('#composer-text-dialog');
 const composerTextInput = $<HTMLTextAreaElement>('#composer-text-input');
 const contextUsageEl = $('#context-usage') as HTMLButtonElement;
@@ -3251,8 +3250,6 @@ function resizePrompt(): void {
   promptInput.style.height = 'auto';
   const height = promptInput.scrollHeight;
   promptInput.style.height = `${Math.min(height, 128)}px`;
-  const canFold = isLongComposerText(promptInput.value) || (height > 128 && Boolean(promptInput.value.trim()));
-  foldComposerTextButton.classList.toggle('hidden', !canFold);
   setRunning(isRunning(viewingTaskId()));
 }
 
@@ -4629,7 +4626,6 @@ function setupComposerPaste(): void {
   });
 }
 setupComposerPaste();
-foldComposerTextButton.addEventListener('click', () => foldComposerText(promptInput.value));
 composerTextDialog.addEventListener('close', () => {
   if (!composerTextDialog.open) composerTextInput.value = '';
 });
