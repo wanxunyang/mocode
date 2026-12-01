@@ -35,13 +35,19 @@ export class AgeAwareEncodingState {
   }
 
   /**
-   * Pressure-only, progressive encoding of Cold logs and retrievable searches.
-   * It never touches code reads, skills, human decisions, or sub-agent output;
-   * repeated pressure passes may further reduce content only when strictly shorter.
+   * Pressure-only, progressive encoding of Cold logs, retrievable searches and
+   * superseded code reads. It never touches fresh reads, skills, human decisions,
+   * or sub-agent output; repeated pressure passes may further reduce content only
+   * when strictly shorter.
+   *
+   * read_file 在这里出现是刻意的:codeEncoder 自带 `isFirstRead === false && age >= 2
+   * && isJsLikePath` 三重守卫,只有「热区之外、同一文件第二次读、JS/TS」才折叠 import
+   * 块与函数体,首读与其它语言逐字节不动。行号始终保留,edit_file 的定位不受影响;
+   * 折叠后的区段若被拿去当 old_string,edit_file 会报失配并引导重新读取。
    */
   sweepPressure(history: ChatMessage[], hotBoundary: number): number {
     try {
-      const pressureEncodable = new Set(['run_command', 'grep', 'glob', 'web_search', 'web_fetch']);
+      const pressureEncodable = new Set(['run_command', 'grep', 'glob', 'web_search', 'web_fetch', 'read_file']);
       const end = Math.min(Math.max(hotBoundary, 1), history.length);
       let encodedCount = 0;
       for (let idx = 1; idx < end; idx++) {

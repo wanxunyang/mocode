@@ -183,25 +183,39 @@ function collapseFunctionBodies(text: string): { text: string; collapsed: number
 export const codeEncoder: ContextEncoder = {
   kind: 'code',
   encode(input) {
+    // 只在该编码器真正能省字符的窗口内改写,其余情况逐字节原样返回。
+    // 首读是模型对该文件的 ground truth,非 JS/TS 也没有可折叠的结构——两者都不值得
+    // 为几十字符引入静默差异(全库实测空行折叠总收益 160 字符,占 read_file 的 0.002%)。
+    // 行号在任何分支都保留,edit_file 的行定位不受影响。
+    const canFold =
+      input.phase === 'sweep' &&
+      input.isCold === true &&
+      (input.age ?? 0) >= 2 &&
+      input.isFirstRead === false &&
+      isJsLikePath(input.args);
+    if (!canFold) {
+      return {
+        text: input.output,
+        meta: {
+          kind: 'code',
+          originalLen: input.output.length,
+          encodedLen: input.output.length,
+          note: 'no change',
+        },
+      };
+    }
+
     const blankResult = collapseBlankCodeRuns(input.output);
     let text = blankResult.text;
     const notes: string[] = [];
     if (blankResult.collapsed) notes.push(`collapsed ${blankResult.collapsed} blank runs`);
 
-    if (
-      input.phase === 'sweep' &&
-      input.isCold === true &&
-      (input.age ?? 0) >= 2 &&
-      input.isFirstRead === false &&
-      isJsLikePath(input.args)
-    ) {
-      const imports = collapseImportBlocks(text);
-      text = imports.text;
-      if (imports.collapsed) notes.push(`folded ${imports.collapsed} import blocks`);
-      const functions = collapseFunctionBodies(text);
-      text = functions.text;
-      if (functions.collapsed) notes.push(`folded ${functions.collapsed} function bodies`);
-    }
+    const imports = collapseImportBlocks(text);
+    text = imports.text;
+    if (imports.collapsed) notes.push(`folded ${imports.collapsed} import blocks`);
+    const functions = collapseFunctionBodies(text);
+    text = functions.text;
+    if (functions.collapsed) notes.push(`folded ${functions.collapsed} function bodies`);
 
     return {
       text,

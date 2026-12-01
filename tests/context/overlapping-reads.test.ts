@@ -25,11 +25,14 @@ test('模型请求只省略更早已出现的同行原文，保留连续页的�
   assert.match(String(sent[2].content), /\t.*item61/);
   assert.equal(history[2], second);
   assert.match(String(history[2].content), /\t.*item60/);
-  // 追加一轮不能让上一轮已折叠的请求前缀膨胀，也不能借用跨轮原文。
+  // 追加一轮:上一轮已折叠的请求前缀必须保持不变(折叠是确定性的),
+  // 且跨轮读取同版本文件时,上一轮仍然可见的原文可以被复用。
   const next: ChatMessage[] = [...history, { role: 'user', content: 'Read again' }, page(30, 90)];
   const sentNext = compactOverlappingReads(next);
   assert.deepEqual(sentNext.slice(0, 3), sent);
-  assert.equal(sentNext[4], next[4]);
+  assert.match(String(sentNext[4].content), /Lines 30–90 already shown/, '跨轮同版本重读应复用上一轮仍可见的原文');
+  assert.notEqual(sentNext[4], next[4], '发出的是压缩副本');
+  assert.match(String(next[4].content), /\t.*item30/, '持久化历史保留完整结果');
   const state = createContextState();
   state.activeTools = [];
   assert.equal(measureContextUsage(history, 100_000, state).tokens, estimateMessagesTokens(sent));
