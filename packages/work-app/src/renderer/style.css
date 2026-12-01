@@ -515,7 +515,10 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
    以前是"裸图标 hover 才出一块灰",在纸面上像没画完的草稿。 */
 .workspace-actions { position: absolute; z-index: var(--z-raised); top: var(--space-md); right: var(--space-md); display: flex; gap: var(--space-2xs); }
 /* 面板高于 composer；工具箱入口同步让位，不能与面板关闭按钮重叠。
-   宽度跟随面板实际宽度（拖拽会改 --inspector-width），否则拖窄后按钮会浮在面板上。 */
+   宽度跟随面板实际宽度（拖拽会改 --inspector-width），否则拖窄后按钮会浮在面板上。
+   ⚠ 挤压式（见 .inspector 段）之后这笔偏移**不能删**：绝对定位子元素的包含块是父级的
+   padding 盒，`.workspace` 的 padding-right 不会把它一起往左推，right:var(--space-md)
+   依旧落在面板底下（实测右沿距面板左沿 +324px）。 */
 .workspace:has(.inspector:not(.hidden)) .workspace-actions { right: calc(var(--inspector-width, 340px) + var(--space-md) + var(--space-xs)); }
 .workspace-actions button { width: 30px; height: 30px; color: var(--text-muted); font-size: var(--text-md); line-height: 1; display: grid; place-items: center; border-radius: var(--radius-sm); border: var(--rule-hair); background: var(--surface-raised); box-shadow: var(--shadow-whisper); transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
 .workspace-actions button .icon { width: 16px; height: 16px; }
@@ -1973,6 +1976,32 @@ textarea::placeholder { color: var(--text-subtle); }
 body.inspector-resizing { user-select: none; cursor: ew-resize; }
 body.inspector-resizing * { cursor: ew-resize !important; }
 .inspector.hidden { display: none; }
+/* 面板打开时**挤压**主区，而不是盖在上面。
+ *
+ * 宽度只在一个地方算：--inspector-gutter。.workspace 拿它当 padding-right 收窄内容盒，
+ * 绝对定位的 .empty-state 拿它当 right。三档断点只改这一个变量。
+ *
+ * 为什么挤 .workspace 内容盒，而不是逐个给 .thread / .composer-area 加 margin-right：
+ *   两者横向都是“铺满父级内容盒”（.thread 靠 flex、输入卡靠 --composer-width: 100%），
+ *   父级内容盒一收窄它们同时变窄，没有一处需要自己算宽度；纵向本来就由 flex 定
+ *   （.thread flex:1 / .composer-area flex:0 0 auto），“agent 输出区自适应变高”是排版
+ *   自然结果，不需要 JS 测量。
+ *
+ * 用 padding 不用 margin：.workspace 是 overflow:hidden 的圆角纸，margin 会把整张纸
+ * 推离右边界、露出背后的窗口底。
+ *
+ * 空态的 #empty-state 是居中 flex 项（.workspace:has(> #empty-state:not(.hidden)) 把它改回
+ * position: static），跟着内容盒收窄自动左移，不需要单独写 right。
+ * ⚠ .workspace-actions 是绝对定位的，包含块是 padding 盒，不受 padding-right 影响 ——
+ * 它自己那条 right: calc(--inspector-width + …) 必须留着。 */
+.workspace:has(.inspector:not(.hidden)) {
+  --inspector-gutter: var(--inspector-width, 340px);
+  padding-right: var(--inspector-gutter);
+}
+/* 挤压态左右留白从 80px 收到 48px：本来 340px 已经被面板拿走，再各留 80px
+ * 正文只剩一条窄带（1366 宽的窗里会话列不到 700px）。只覆盖变量，其余派生规则不动。
+ * 输入卡、会话列、计划卡都从 --gutter-x 派生，所以一处改完全跟。 */
+.workspace:has(.inspector:not(.hidden)) { --gutter-x: 48px; }
 .inspector-header { height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--space-md); border-bottom: var(--rule-soft); color: var(--color-ink-soft); }
 .inspector-header b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: 500; color: var(--text-strong); }
 .inspector-header button { width: 26px; height: 26px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out); }
@@ -2239,6 +2268,9 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 @media (max-width: 60rem) {
   .app-body { --sidebar-layout-width: 180px; }
   .inspector { width: 280px; }
+  /* 挤压宽度必须跟窄屏定死的 280px 一致，而不是 --inspector-width（那是用户拖出来的
+     偏好值，窄屏不生效）—— 不一致会让主区要么被多挤、要么被面板盖住一截。 */
+  .workspace:has(.inspector:not(.hidden)) { --inspector-gutter: 280px; }
   .workspace:has(.inspector:not(.hidden)) .workspace-actions { right: calc(280px + var(--space-md) + var(--space-xs)); }
   /* 窄屏宽度由上面这条定死，拖拽无效 → 手柄不出现，别给假的可拖感。 */
   .inspector-resize { display: none; }
@@ -2248,6 +2280,9 @@ body.inspector-resizing * { cursor: ew-resize !important; }
   .brand span, .nav-item span:last-child, .project-group-name, .project-group-chevron, .sidebar-group-title, .sidebar-group-count, .sidebar-group-chevron, .task-title { display: none; }
   .brand { font-size: var(--text-sm); }
   .inspector { width: 100%; }
+  /* 面板铺满即「全屏阅读」：主区已被完全盖住，再让出 100% 只会把剩下内容挤成零宽。
+     清零即回到旧的覆盖式行为。 */
+  .workspace:has(.inspector:not(.hidden)) { --inspector-gutter: 0px; }
   .workspace:has(.inspector:not(.hidden)) .workspace-actions { display: none; }
   .conversation { padding-top: var(--space-xl); padding-bottom: var(--space-xl); }
   /* 窄屏默认 56px,resize 没意义,藏起来 */
@@ -2758,6 +2793,10 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .workspace:has(> .extensions-view:not(.hidden)) > :is(.workspace-actions, .sidebar-floating-toggle, .empty-state, .thread, .inspector, .composer-area) {
   visibility: hidden;
 }
+/* 整页视图期间面板只是被 visibility 藏起来，.inspector 仍不是 .hidden —— 挤压式那条
+   `.workspace:has(.inspector:not(.hidden))` 照样命中，会让整页视图右侧空出 340px 白条。
+   这里把让位量清零：整页视图本来就是压住全部主区的（inset:0 贴着 padding 盒）。 */
+.workspace:has(> .extensions-view:not(.hidden)) { --inspector-gutter: 0px; }
 :root[data-wallpaper="on"] .extensions-view :is(.settings-row:not(.active), .memory-card, .panel-tabs button.active, .btn-ghost) {
   background-color: color-mix(in oklab, var(--surface-raised) 40%, transparent);
 }

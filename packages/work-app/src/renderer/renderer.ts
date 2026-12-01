@@ -4087,8 +4087,28 @@ new MutationObserver((records) => {
   }
   scheduleConvRail(); requestScrollSync();
 }).observe(conversation, { childList: true });
-// 视口尺寸变了要重算间距上限(窄窗 / 拖侧栏 / 开 inspector 都会改会话高度)。
-new ResizeObserver(() => { scheduleConvRail(true); requestScrollSync(); }).observe(conversation);
+/* 会话列尺寸变化：重算导航轨间距，并处理「横向被挤」这一种。
+ *
+ * 只有**宽度**变化的这一路需要特殊对待：右键面板（#inspector）现在是挤压式
+ * （.workspace 让出 padding-right，见 style.css 的 .inspector 段），开/关/拖宽都会让
+ * 会话列变窄 → 正文重新换行 → 内容变高。此时 scrollTop 不动，原本贴底的视图就整段掉到
+ * 视口下方；更糟的是紧接着的 requestScrollSync 会把「滚不动了」误判成「用户在看历史」，
+ * 从此不再自动贴底 —— 面板一关，最后几行再也回不来。
+ *
+ * 判据用 userScrolled（用户的贴底意图，只被真实滚动改），而不是 isAtBottom()：
+ * 重排发生的这一刻后者已经是 false 了。
+ * 纵向变化（流式输出长高）不走这条路，维持原来的行为。 */
+let conversationSize = { width: 0, height: 0 };
+new ResizeObserver((entries) => {
+  const rect = entries[entries.length - 1].contentRect;
+  const widthChanged = Math.abs(rect.width - conversationSize.width) > 0.5;
+  conversationSize = { width: rect.width, height: rect.height };
+  scheduleConvRail(true); requestScrollSync();
+  if (!widthChanged || userScrolled) return;
+  smartScrollToBottom(true);
+  userScrolled = !isAtBottom();
+  jumpToLatest.classList.toggle('hidden', userScrolled);
+}).observe(conversation);
 let userScrolled = false;
 // 放在 userScrolled 声明之后：回调内部会读它（贴底跟随判断），
 // 在声明之前注册会踩 TDZ（ESM 模块求值期直接抛 ReferenceError）。
