@@ -761,13 +761,24 @@ function planFromHistory(history: HistoryItem[] | undefined): PlanSnapshot | nul
   return null;
 }
 
+/**
+ * 收起计划面板。显隐的唯一「关」动作，syncPlanPanel 的空分支与清屏入口（clearWorkspace）共用。
+ *
+ * 为什么需要单独一个函数：clearWorkspace 会清空整个会话区，但那里不持有任何 stream/plan
+ * 依据可判，只能无条件收起 —— 漏了这一步，上一条会话的计划长条会留在新会话的输入卡上方
+ * （数据是对的，纯 DOM 残留，切一次会话才消失）。
+ */
+function hidePlanPanel(): void {
+  planPanel.classList.add('hidden');
+  planPanel.innerHTML = '';
+}
+
 /** 面板显示与否的唯一判定点：写视图只从这里走，避免两处各判一半。 */
 function syncPlanPanel(taskId: string): void {
   const stream = streams.get(taskId);
   const plan = stream?.plan ?? null;
   if (!stream || !plan || stream.planDismissed || viewingTaskId() !== taskId) {
-    planPanel.classList.add('hidden');
-    planPanel.innerHTML = '';
+    hidePlanPanel();
     return;
   }
   renderPlanPanel(taskId, stream, plan);
@@ -2065,6 +2076,10 @@ function clearWorkspace(): void {
   // 会话区清空 = 换了一条会话看：排队行必须跟着重画。它的内容属于「正在看的任务」，
   // 不是全局状态，留着旧 DOM 就会让上一条会话排的那句挂在新会话的输入卡上方。
   renderComposerQueue();
+  // 计划面板同理：它挂在 .thread 里、不在 conversation 内，清 conversation 清不到它。
+  // 新建任务（startNewTask）只走 updateState + clearWorkspace、不经过 switchToTask，
+  // 所以少了这一句，上一条会话的计划进度会残留到新会话上，切一次会话才消失。
+  hidePlanPanel();
   updateContextUsage(null);
   refreshTokenUsage();
 }
