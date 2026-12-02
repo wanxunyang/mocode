@@ -9,10 +9,11 @@
  *   - `<root>/.mocode/sessions/`：活会话是目录 + `session.json`；老会话被 retention 压成
  *     `archive/<id>.json.gz` 并在 `archive/index.jsonl` 留摘要行（仍可按 id resume）。
  *
- * 两者都是「读，不改」——写注册表 / 归档会话仍然只有 core 做，避免两份实现打架。
+ * 注册表仍然只读。会话归档/恢复是桌面删除功能的一部分，与 core 的 retention
+ * 共用同一套 gzip + index.jsonl 格式；不 import core，避免破坏 Electron 打包边界。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -80,36 +81,44 @@ export interface ProjectSessionMeta {
    * 顶成最新活动。
    */
   lastActiveAt?: string;
-  /** true = 正文已压进 archive/<id>.json.gz，仍可 resume（core 的 load 会回退到 gz）。 */
+  /** 兼容旧调用方的元数据字段；普通列表现在只返回活会话，不再写入 true。 */
   archived?: boolean;
 }
 
-interface ArchiveIndexEntry {
+export interface ArchiveIndexEntry {
   id: string;
   createdAt?: string;
   model?: string;
   firstUser?: string;
+  /** 与 core 索引同名；这里不重算摘要，读回时原样保留。 */
+  summary?: string;
+  lastActiveAt?: string;
+  archivedAt?: string;
   purgedAt?: string;
 }
 
-/** 归档索引（archive/index.jsonl）。purged 的行正文已被清除，不能 resume，故不列。 */
+/** 索引读取保留 purged 行：手动归档/恢复重写索引时不能抹掉 core 的生命周期记录。 */
 function readArchiveIndex(workspaceRoot: string): ArchiveIndexEntry[] {
   const file = path.join(sessionsRootOf(workspaceRoot), 'archive', 'index.jsonl');
   let raw: string;
-  try { raw = readFileSync(file, 'utf8'); } catch { return []; }
+  try { raw = readFileSync(file, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
   const out: ArchiveIndexEntry[] = [];
   for (const line of raw.split('\n')) {
     if (!line.trim()) continue;
     try {
       const entry = JSON.parse(line) as ArchiveIndexEntry;
-      if (entry && typeof entry.id === 'string' && !entry.purgedAt) out.push(entry);
+      if (entry && typeof entry.id === 'string' && SESSION_DIR_RE.test(entry.id)) out.push(entry);
     } catch { /* 跳过损坏行 */ }
   }
   return out;
 }
 
 /**
- * 该工作空间里「有历史会话」的条数（活会话 + 未 purge 的归档）。
+ * 该工作空间普通侧栏里的会话条数（只算活会话，不算归档）。
  *
  * 用这个而不是注册表里的 `sessions` 字段：注册表是**登记那一刻**的快照，之后再没更新过，
  * 而本函数每次现算，所以侧栏的数字不会停在几个月前。
@@ -125,8 +134,7 @@ export function countProjectSessions(workspaceRoot: string): number {
     live = readdirSync(sessionsRootOf(workspaceRoot), { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && SESSION_DIR_RE.test(entry.name)).length;
   } catch { live = 0; }
-  const archived = readArchiveIndex(workspaceRoot).length;
-  return live + archived;
+  return live;
 }
 
 /**
@@ -200,8 +208,7 @@ export function titleFromHistory(history: unknown): string {
 /**
  * 列某工作空间的历史会话，按时间倒序。
  *
- * 口径与 core 的 `SessionStore.list()` 保持一致：先活会话（读 `session.json` 的头部字段），
- * 再把归档索引里未 purge、且不与活会话重名的条目并进来。
+ * 只列活会话。归档统一从设置页进入，不能在这里回填，否则删除后会以历史会话复活。
  *
  * 没有真实用户发言的会话（history 只有 system，或留下的测试壳子）**不进列表**：
  * 点开是空的，占着位置只会让人以为「我聊过这个」。标题同样从 history 现算，
@@ -212,7 +219,6 @@ export function titleFromHistory(history: unknown): string {
 export function listProjectSessions(workspaceRoot: string, limit = 60): ProjectSessionMeta[] {
   const root = sessionsRootOf(workspaceRoot);
   const out: ProjectSessionMeta[] = [];
-  const seen = new Set<string>();
   let ids: string[] = [];
   try {
     ids = readdirSync(root, { withFileTypes: true })
@@ -233,7 +239,6 @@ export function listProjectSessions(workspaceRoot: string, limit = 60): ProjectS
       // 不该因为被接管就以 now 顶到最前面。
       let lastActiveAt = '';
       try { lastActiveAt = statSync(file).mtime.toISOString(); } catch { /* 读不到 mtime 就退回 createdAt */ }
-      seen.add(id);
       out.push({
         id,
         createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
@@ -244,31 +249,183 @@ export function listProjectSessions(workspaceRoot: string, limit = 60): ProjectS
       });
     } catch { /* 目录里还没有 session.json（首轮未结束）或旧布局，跳过 */ }
   }
-  for (const entry of readArchiveIndex(workspaceRoot)) {
-    if (seen.has(entry.id)) continue;
-    const firstUser = typeof entry.firstUser === 'string' ? entry.firstUser : '';
-    // 归档会话的正文在 gz 里，逐条解压不可接受（本仓库 206 条归档）；索引里的 firstUser
-    // 就是「有没有聊过」的唯一廉价证据 —— 空串说明存档时就没有用户发言。
-    if (!firstUser.trim()) continue;
-    out.push({
-      id: entry.id,
-      createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : '',
-      model: typeof entry.model === 'string' ? entry.model : '',
-      firstUser,
-      archived: true,
-    });
-  }
   return out
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
     .slice(0, limit);
 }
 
+/** 设置页的归档清单。正文按需解压；索引本身不能混入普通侧栏。 */
+export function listArchivedSessions(workspaceRoot: string): ArchiveIndexEntry[] {
+  const archiveDir = path.join(sessionsRootOf(workspaceRoot), 'archive');
+  return readArchiveIndex(workspaceRoot)
+    .filter((entry) => !entry.purgedAt && existsSync(path.join(archiveDir, `${entry.id}.json.gz`)))
+    .map((entry) => ({
+      ...entry,
+      createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : '',
+      model: typeof entry.model === 'string' ? entry.model : '',
+      firstUser: typeof entry.firstUser === 'string' ? entry.firstUser : '',
+    }))
+    .sort((a, b) => (b.archivedAt || b.createdAt || '').localeCompare(a.archivedAt || a.createdAt || ''));
+}
+
+interface ArchivedSessionRecord {
+  id?: string;
+  createdAt?: string;
+  model?: string;
+  firstUser?: string;
+  history?: unknown;
+  compactedAssets?: Record<string, string>;
+  terminalTranscript?: unknown;
+  [key: string]: unknown;
+}
+
+const COMPACTED_ASSET_RE = /^(?:seg-\d+\.md|result-.+\.txt|index\.md)$/;
+
+function archivePaths(workspaceRoot: string): { root: string; dir: string; index: string } {
+  const root = sessionsRootOf(workspaceRoot);
+  const dir = path.join(root, 'archive');
+  return { root, dir, index: path.join(dir, 'index.jsonl') };
+}
+
+function readArchivedRecord(workspaceRoot: string, id: string): ArchivedSessionRecord | null {
+  if (!SESSION_DIR_RE.test(id)) return null;
+  try {
+    const record = JSON.parse(gunzipSync(readFileSync(path.join(archivePaths(workspaceRoot).dir, `${id}.json.gz`))).toString('utf8')) as ArchivedSessionRecord;
+    return record && Array.isArray(record.history) ? record : null;
+  } catch { return null; }
+}
+
+function writeArchiveIndex(file: string, entries: ArchiveIndexEntry[]): void {
+  const tmp = `${file}.work-app.tmp`;
+  writeFileSync(tmp, entries.map((entry) => JSON.stringify(entry)).join('\n') + (entries.length ? '\n' : ''), 'utf8');
+  renameSync(tmp, file);
+}
+
+function archivedMeta(record: ArchivedSessionRecord, id: string, archivedAt: string, lastActiveAt?: string): ArchiveIndexEntry {
+  const summary = Array.isArray(record.history)
+    ? record.history.find((message) => message && typeof message === 'object' &&
+      (message as { role?: unknown }).role === 'system' &&
+      typeof (message as { content?: unknown }).content === 'string' &&
+      (message as { content: string }).content.startsWith('# 会话摘要')) as { content: string } | undefined
+    : undefined;
+  return {
+    id,
+    createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
+    model: typeof record.model === 'string' ? record.model : '',
+    firstUser: titleFromHistory(record.history) || (typeof record.firstUser === 'string' ? record.firstUser : ''),
+    summary: summary?.content || '',
+    ...(lastActiveAt ? { lastActiveAt } : {}),
+    archivedAt,
+  };
+}
+
+/**
+ * 删除任务时把同一 sessionId 的正文和回捞资产收进现有归档格式。
+ * 先完整写好 gz 与索引，再删活目录；任何失败都抛给调用方，不能假装删除成功。
+ */
+export function archiveProjectSession(workspaceRoot: string, sessionId: string): ArchiveIndexEntry {
+  if (!SESSION_DIR_RE.test(sessionId)) throw new Error('Invalid session id');
+  const paths = archivePaths(workspaceRoot);
+  const liveDir = path.join(paths.root, sessionId);
+  const liveFile = path.join(liveDir, 'session.json');
+  const legacyFile = path.join(paths.root, `${sessionId}.json`);
+  const source = existsSync(liveFile) ? liveFile : existsSync(legacyFile) ? legacyFile : '';
+  const archivedAt = new Date().toISOString();
+  if (!source) {
+    const existing = readArchivedRecord(workspaceRoot, sessionId);
+    if (!existing) throw new Error('Session file not found');
+    const previous = readArchiveIndex(workspaceRoot).find((entry) => entry.id === sessionId);
+    if (previous?.purgedAt) throw new Error('Purged session cannot be restored');
+    const meta = previous
+      ? { ...previous, ...archivedMeta(existing, sessionId, previous.archivedAt || archivedAt, previous.lastActiveAt) }
+      : archivedMeta(existing, sessionId, archivedAt);
+    mkdirSync(paths.dir, { recursive: true });
+    writeArchiveIndex(paths.index, [...readArchiveIndex(workspaceRoot).filter((entry) => entry.id !== sessionId), meta]);
+    return meta;
+  }
+  const record = JSON.parse(readFileSync(source, 'utf8')) as ArchivedSessionRecord;
+  if (!record || !Array.isArray(record.history)) throw new Error('Invalid session record');
+  const assets: Record<string, string> = {};
+  let assetNames: string[] = [];
+  try {
+    assetNames = readdirSync(path.join(liveDir, 'compacted'), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && COMPACTED_ASSET_RE.test(entry.name))
+      .map((entry) => entry.name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  // 文件已列出却读失败时终止归档；不能带着丢资产的新 gz 删除活目录。
+  for (const name of assetNames) {
+    assets[`compacted/${name}`] = readFileSync(path.join(liveDir, 'compacted', name), 'utf8');
+  }
+  if (Object.keys(assets).length) record.compactedAssets = assets;
+  try {
+    record.terminalTranscript = JSON.parse(readFileSync(path.join(liveDir, 'terminal-transcript.json'), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  mkdirSync(paths.dir, { recursive: true });
+  const gz = path.join(paths.dir, `${sessionId}.json.gz`);
+  const gzTmp = `${gz}.work-app.tmp`;
+  writeFileSync(gzTmp, gzipSync(Buffer.from(JSON.stringify(record), 'utf8')));
+  renameSync(gzTmp, gz);
+  let lastActiveAt = '';
+  try { lastActiveAt = statSync(source).mtime.toISOString(); } catch { /* 退回会话创建时间 */ }
+  const meta = archivedMeta(record, sessionId, archivedAt, lastActiveAt);
+  const entries = readArchiveIndex(workspaceRoot).filter((entry) => entry.id !== sessionId);
+  entries.push(meta);
+  writeArchiveIndex(paths.index, entries);
+  rmSync(liveDir, { recursive: true, force: true });
+  if (existsSync(legacyFile)) unlinkSync(legacyFile);
+  return meta;
+}
+
+/** 把归档还原为同一个 sessionId 的活会话，让既有 adopt/resume 路径继续使用它。 */
+export function restoreArchivedSession(workspaceRoot: string, sessionId: string): boolean {
+  if (!SESSION_DIR_RE.test(sessionId)) return false;
+  const record = readArchivedRecord(workspaceRoot, sessionId);
+  if (!record) return false;
+  const paths = archivePaths(workspaceRoot);
+  const liveDir = path.join(paths.root, sessionId);
+  const remainingEntries = readArchiveIndex(workspaceRoot).filter((entry) => entry.id !== sessionId);
+  // 同名目录可能是另一个任务正在写的会话；拒绝恢复，归档索引和 gz 原样保留。
+  if (existsSync(liveDir) || existsSync(path.join(paths.root, `${sessionId}.json`))) return false;
+  const staging = path.join(paths.root, `.restore-${sessionId}.work-app.tmp`);
+  rmSync(staging, { recursive: true, force: true });
+  try {
+    mkdirSync(staging, { recursive: true });
+    const restored: ArchivedSessionRecord = { ...record, id: sessionId };
+    delete restored.compactedAssets;
+    delete restored.terminalTranscript;
+    const tmp = path.join(staging, 'session.json.tmp');
+    writeFileSync(tmp, JSON.stringify(restored), 'utf8');
+    renameSync(tmp, path.join(staging, 'session.json'));
+    for (const [relative, content] of Object.entries(record.compactedAssets ?? {})) {
+      const match = /^compacted\/([^/\\]+)$/.exec(relative);
+      if (!match || !COMPACTED_ASSET_RE.test(match[1]!) || typeof content !== 'string') continue;
+      const dir = path.join(staging, 'compacted');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, match[1]!), content, 'utf8');
+    }
+    if (record.terminalTranscript !== undefined) {
+      writeFileSync(path.join(staging, 'terminal-transcript.json'), JSON.stringify(record.terminalTranscript), 'utf8');
+    }
+    renameSync(staging, liveDir);
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+  // 活目录已完整就位后才动归档。先摘索引、再删 gz：中断不会留下“可见但读不到”的假归档。
+  writeArchiveIndex(paths.index, remainingEntries);
+  unlinkSync(path.join(paths.dir, `${sessionId}.json.gz`));
+  return true;
+}
+
 /**
  * 读一条会话的原始 record（history 数组），活会话与归档 gz 都支持。
  *
- * 为什么这里需要 gunzip：用户「接管」的历史会话有相当一部分早就被 retention 压成
- * `archive/<id>.json.gz` 了。host 侧 resume 会自己回退读 gz，但 GUI **回放对话**走的是
- * 主进程的直接文件读 —— 不补这条分支，接管归档会话后聊天区会是空的（看着像没接着上）。
+ * 设置页的归档查看直接走这里；恢复任务后读取已还原的活会话。host resume 也能读 gz，
+ * 但 GUI 的归档正文回放不能依赖 host 是否已启动。
  * 解压只在真正打开某条会话时发生（单条几百 KB），不做批量预读。
  */
 export function readSessionHistory(
@@ -328,8 +485,8 @@ export function isNoiseWorkspace(workspaceRoot: string): boolean {
 }
 
 /**
- * 侧栏是否该为这个目录建一个「空间」：目录还在、不是临时工作区、且至少有一条历史会话。
- * 会话数是现算的（活会话 + 未 purge 的归档），不用注册表里那个登记时的旧快照。
+ * 侧栏是否该为这个目录建一个「空间」：目录还在、不是临时工作区、且至少有一条活会话。
+ * 只有归档的空间不自动回到侧栏；从设置页恢复时再显式加回。
  */
 export function isTrackedWorkspace(workspaceRoot: string): boolean {
   return existsSync(workspaceRoot) && !isNoiseWorkspace(workspaceRoot) && countProjectSessions(workspaceRoot) > 0;

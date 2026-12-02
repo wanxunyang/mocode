@@ -74,6 +74,25 @@ export const zhCN = {
   'settings.usageDesc': 'token 消耗与会话成本',
   'settings.appearanceDesc': '主题与界面显示',
   'settings.aboutDesc': '版本与配置路径',
+  'settings.archives': '会话归档',
+  'settings.archivesDesc': '查看归档对话或恢复到侧栏',
+
+  // ── 设置：会话归档 ──
+  'archiveSettings.title': '已归档的会话',
+  'archiveSettings.hint': '删除会话后仍保留完整对话；可在这里查看，或恢复到侧栏继续聊天。',
+  'archiveSettings.empty': '没有归档会话',
+  'archiveSettings.loadFailed': '归档列表读取失败，请稍后重试。',
+  'archiveSettings.view': '查看',
+  'archiveSettings.hide': '收起',
+  'archiveSettings.restore': '恢复',
+  'archiveSettings.restored': '已恢复到侧栏',
+  'archiveSettings.restoreFailed': '恢复失败，请重试。',
+  'archiveSettings.noHistory': '这条归档没有可显示的对话。',
+  'archiveSettings.archivedAt': '归档于 {time}',
+  'archiveSettings.roleUser': '用户',
+  'archiveSettings.roleAssistant': '助手',
+  'archiveSettings.roleTool': '工具',
+  'archiveSettings.roleSummary': '会话摘要',
 
   // ── 设置：行为 ──
   'settings.agentBehavior': 'Agent 行为',
@@ -557,6 +576,8 @@ export const zhCN = {
 
   // ── Toast ─
   'toast.deletedTask': '已删除任务',
+  'toast.archivedTask': '已归档，可在设置 → 会话归档中查看或恢复',
+  'toast.archiveFailed': '归档失败，任务仍保留，请重试。',
   'toast.removedSpace': '已移除空间 “{removed}”',
   'toast.cannotRemoveSpace': '该空间下有任务运行中，无法移除',
   'toast.adoptFailed': '接管这条会话失败',
@@ -773,7 +794,7 @@ export const zhCN = {
   // ── 确认 / 通用 ──
   'common.close': '关闭',
   'common.back': '返回',
-  'confirm.deleteTask': '删除任务 “{title}”?此操作不可撤销。',
+  'confirm.deleteTask': '删除任务 “{title}”?会话将归档并从这里隐藏，可在设置 → 会话归档中恢复。',
 
   // ── 模型详情 ──
   'modelDetail.alias': '别名',
@@ -1502,6 +1523,25 @@ export const enUS: Record<LocaleKey, string> = {
   'settings.usageDesc': 'Token spend and session cost',
   'settings.appearanceDesc': 'Theme and display',
   'settings.aboutDesc': 'Version and config paths',
+  'settings.archives': 'Archived Sessions',
+  'settings.archivesDesc': 'Read archived conversations or restore them to the sidebar',
+
+  // ── Settings: archived sessions ──
+  'archiveSettings.title': 'Archived sessions',
+  'archiveSettings.hint': 'Deleting a session keeps its full conversation here. Read it or restore it to the sidebar to continue.',
+  'archiveSettings.empty': 'No archived sessions',
+  'archiveSettings.loadFailed': 'Could not read the archive list. Please try again.',
+  'archiveSettings.view': 'View',
+  'archiveSettings.hide': 'Hide',
+  'archiveSettings.restore': 'Restore',
+  'archiveSettings.restored': 'Restored to the sidebar',
+  'archiveSettings.restoreFailed': 'Could not restore this session. Please try again.',
+  'archiveSettings.noHistory': 'This archive has no conversation to display.',
+  'archiveSettings.archivedAt': 'Archived {time}',
+  'archiveSettings.roleUser': 'You',
+  'archiveSettings.roleAssistant': 'Assistant',
+  'archiveSettings.roleTool': 'Tool',
+  'archiveSettings.roleSummary': 'Session summary',
 
   // ─ Settings: behavior ─
   'settings.agentBehavior': 'Agent Behavior',
@@ -1983,6 +2023,8 @@ export const enUS: Record<LocaleKey, string> = {
 
   // ── Toast ─
   'toast.deletedTask': 'Task deleted',
+  'toast.archivedTask': 'Archived. View or restore it in Settings → Archived Sessions.',
+  'toast.archiveFailed': 'Could not archive this session. The task is still here; please retry.',
   'toast.removedSpace': 'Removed space “{removed}”',
   'toast.cannotRemoveSpace': 'Cannot remove: a task is running in this space',
   'toast.adoptFailed': 'Could not adopt that session',
@@ -2196,7 +2238,7 @@ export const enUS: Record<LocaleKey, string> = {
   // ─ Confirm / common ──
   'common.close': 'Close',
   'common.back': 'Back',
-  'confirm.deleteTask': 'Delete task “{title}”? This cannot be undone.',
+  'confirm.deleteTask': 'Delete task “{title}”? Its conversation will be archived and hidden here. Restore it in Settings → Archived Sessions.',
 
   // ── Model detail ──
   'modelDetail.alias': 'Alias',

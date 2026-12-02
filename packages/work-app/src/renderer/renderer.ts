@@ -32,6 +32,7 @@ import { transcriptSource, type HistoryItem } from '../transcript-view.js';
 import type { WorkAttachment, AttachmentResult, AttachmentErrorCode } from '../attachment-types.js';
 import type { EmbeddingAction, EmbeddingOperation, EmbeddingSettingsResult, EmbeddingSettingsStatus } from '../embedding/models.js';
 import { parsePlan, planForRestore, type PlanSnapshot } from '../plan.js';
+import { initArchiveSettings, renderArchiveSettings } from './archive-settings.js';
 import { pendingByProject, pendingTasks } from '../attention.js';
 import { planPanelHtml } from './plan-panel.js';
 import {
@@ -265,7 +266,7 @@ declare global {
       scheduleRunNow: (id: string) => Promise<unknown>;
       scheduleRuns: (id: string) => Promise<unknown[]>;
       clearTasks: (projectId?: string) => Promise<WorkState>;
-      deleteTask: (id: string) => Promise<WorkState | null>;
+      deleteTask: (id: string) => Promise<{ ok: boolean; state?: WorkState; message?: string }>;
       renameTask: (id: string, title: string) => Promise<WorkState | null>;
       renameProject: (id: string, name: string) => Promise<WorkState | null>;
       openFolder: (projectId: string) => Promise<boolean>;
@@ -285,6 +286,9 @@ declare global {
       spaceRecentSessions: () => Promise<SpaceRecentSessions>;
       /** 把一条终端历史会话接管成本空间的任务（绑定 sessionId，续同一会话）。 */
       adoptSession: (payload: { projectId: string; sessionId: string; title?: string }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[] }>;
+      archivedSessions: () => Promise<Array<{ id: string; projectId: string; projectName: string; createdAt: string; model: string; firstUser: string; archivedAt?: string }>>;
+      readArchive: (payload: { projectId: string; sessionId: string }) => Promise<{ ok: boolean; history?: HistoryItem[]; message?: string }>;
+      restoreArchive: (payload: { projectId: string; sessionId: string }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       readFile: (path: string) => Promise<{ path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }>;
       fileDiff: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
       gitRepos: (target?: SourceControlTarget) => Promise<{ ok: boolean; repos: GitRepoView[]; message?: string }>;
@@ -3332,12 +3336,15 @@ async function deleteTask(taskId: string): Promise<void> {
     if (!ok) return;
   }
   const deletingSelectedTask = state?.selectedTaskId === taskId;
-  const next = await window.mocode.deleteTask(taskId);
-  if (!next) return;
+  const result = await window.mocode.deleteTask(taskId);
+  if (!result.ok || !result.state) {
+    showToast('error', result.message ?? t('toast.archiveFailed'));
+    return;
+  }
   dropTaskRuntime(taskId);
-  updateState(next);
-  if (deletingSelectedTask && next.selectedTaskId !== taskId) clearWorkspace();
-  showToast('info', t('toast.deletedTask'));
+  updateState(result.state);
+  if (deletingSelectedTask && result.state.selectedTaskId !== taskId) clearWorkspace();
+  showToast('info', t('toast.archivedTask'));
 }
 
 /**
@@ -7255,7 +7262,7 @@ function refreshLanguageSegmented(): void {
 }
 
 /* ── 设置弹窗:左侧分类导航 + 右侧内容 ─────────────────────── */
-type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'graph-search' | 'appearance' | 'about';
+type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'graph-search' | 'archives' | 'appearance' | 'about';
 /** 分类元数据存 i18n key（不存译文）—— 模块级常量在启动时求值一次，存译文会锁死语言。 */
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; labelKey: LocaleKey; icon: string; descKey: LocaleKey }> = [
   { id: 'model', labelKey: 'settings.model', icon: 'spark-bot', descKey: 'settings.modelDesc' },
@@ -7263,6 +7270,7 @@ const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; labelKey: LocaleKey; ico
   { id: 'usage', labelKey: 'settings.usage', icon: 'files', descKey: 'settings.usageDesc' },
   { id: 'voice', labelKey: 'settings.voice', icon: 'mic', descKey: 'settings.voiceDesc' },
   { id: 'graph-search', labelKey: 'settings.graphSearch', icon: 'search', descKey: 'settings.graphSearchDesc' },
+  { id: 'archives', labelKey: 'settings.archives', icon: 'history', descKey: 'settings.archivesDesc' },
   { id: 'appearance', labelKey: 'settings.appearance', icon: 'sun', descKey: 'settings.appearanceDesc' },
   { id: 'about', labelKey: 'settings.about', icon: 'info', descKey: 'settings.aboutDesc' },
 ];
@@ -9756,6 +9764,7 @@ async function renderSettingsSection(): Promise<void> {
   }
   else if (settingsActiveSection === 'voice') await renderSettingsVoiceSection();
   else if (settingsActiveSection === 'graph-search') await renderSettingsGraphSearchSection();
+  else if (settingsActiveSection === 'archives') await renderArchiveSettings(settingsSection);
   else if (settingsActiveSection === 'appearance') renderSettingsAppearanceSection();
   else renderSettingsAboutSection();
 }
@@ -9774,6 +9783,22 @@ function ensureSettingsNav(): void {
     settingsNav.append(button);
   }
 }
+
+initArchiveSettings({
+  t: (key, vars) => t(key as LocaleKey, vars),
+  icon,
+  escapeHtml,
+  list: () => window.mocode.archivedSessions(),
+  read: (payload) => window.mocode.readArchive(payload),
+  restore: (payload) => window.mocode.restoreArchive(payload),
+  onRestored: async (value) => {
+    const result = value as { state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null };
+    if (result.state) updateState(result.state);
+    closeSettings();
+    if (result.task) switchToTask(result.task.id, result.history ?? [], result.recovery);
+  },
+  toast: (tone, message) => showToast(tone, message),
+});
 
 function openSettings(section?: SettingsSectionId): void {
   ensureSettingsNav();

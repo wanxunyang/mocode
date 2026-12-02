@@ -3,7 +3,18 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hasRealUserTurn, listProjectSessions, titleFromHistory } from '../../packages/work-app/src/workspace-sync.js';
+import { gzipSync } from 'node:zlib';
+import { existsSync, readFileSync } from 'node:fs';
+import {
+  archiveProjectSession,
+  countProjectSessions,
+  hasRealUserTurn,
+  listArchivedSessions,
+  listProjectSessions,
+  readSessionHistory,
+  restoreArchivedSession,
+  titleFromHistory,
+} from '../../packages/work-app/src/workspace-sync.js';
 
 /**
  * 侧栏「历史会话」列表的两条口径，都来自用户报过的真实症状：
@@ -111,7 +122,7 @@ test('listProjectSessions：隐藏没有用户发言的会话，且标题修掉�
   }
 });
 
-test('listProjectSessions：归档会话没有 firstUser 时不进列表（不逐条解 gz）', () => {
+test('listProjectSessions：普通列表不混入归档，归档由设置页独立读取', () => {
   const root = mkdtempSync(join(tmpdir(), 'mocode-ws-sync-archive-'));
   try {
     mkdirSync(join(sessionsOf(root), 'archive'), { recursive: true });
@@ -123,15 +134,128 @@ test('listProjectSessions：归档会话没有 firstUser 时不进列表（不�
           id: '20260902-000000-000-dddddddd',
           createdAt: '2026-09-02T00:00:00.000Z',
           firstUser: '聊过',
+          archivedAt: '2026-12-02T08:00:00.000Z',
         }),
+        JSON.stringify({ id: '20260903-000000-000-eeeeeeee', purgedAt: '2026-12-02T09:00:00.000Z' }),
       ].join('\n'),
       'utf8',
     );
-    const sessions = listProjectSessions(root);
+    for (const id of ['20260902-000000-000-dddddddd', '20260901-000000-000-cccccccc']) {
+      writeFileSync(
+        join(sessionsOf(root), 'archive', `${id}.json.gz`),
+        gzipSync(JSON.stringify({ id, history: [{ role: 'user', content: '聊过' }] })),
+      );
+    }
+    assert.deepEqual(listProjectSessions(root), []);
+    assert.equal(countProjectSessions(root), 0);
     assert.deepEqual(
-      sessions.map((session) => session.id),
-      ['20260902-000000-000-dddddddd'],
+      listArchivedSessions(root).map((session) => session.id),
+      ['20260902-000000-000-dddddddd', '20260901-000000-000-cccccccc'],
     );
+    assert.equal(listArchivedSessions(root)[0]?.archivedAt, '2026-12-02T08:00:00.000Z');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('archiveProjectSession：保留原会话和压缩资产，普通列表立即隐藏', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mocode-ws-sync-roundtrip-'));
+  const id = '20261202-080000-000-abcdef12';
+  try {
+    writeSession(root, id, {
+      firstUser: '原始标题',
+      history: [
+        { role: 'user', content: '原始问题' },
+        { role: 'assistant', content: '原始回答' },
+      ],
+    });
+    mkdirSync(join(sessionsOf(root), id, 'compacted'), { recursive: true });
+    writeFileSync(join(sessionsOf(root), id, 'compacted', 'index.md'), '# archive', 'utf8');
+    writeFileSync(
+      join(sessionsOf(root), id, 'terminal-transcript.json'),
+      JSON.stringify({ base: [], turns: [] }),
+      'utf8',
+    );
+
+    const archived = archiveProjectSession(root, id);
+    assert.equal(archived.firstUser, '原始问题');
+    assert.equal(existsSync(join(sessionsOf(root), id)), false);
+    assert.deepEqual(listProjectSessions(root), []);
+    assert.deepEqual(
+      listArchivedSessions(root).map((session) => session.id),
+      [id],
+    );
+    assert.deepEqual(
+      readSessionHistory(root, id)?.map((message) => message.content),
+      ['原始问题', '原始回答'],
+    );
+
+    assert.equal(restoreArchivedSession(root, id), true);
+    assert.equal(existsSync(join(sessionsOf(root), 'archive', `${id}.json.gz`)), false);
+    assert.deepEqual(listArchivedSessions(root), []);
+    assert.equal(listProjectSessions(root)[0]?.id, id);
+    assert.equal(countProjectSessions(root), 1);
+    assert.equal(readFileSync(join(sessionsOf(root), id, 'compacted', 'index.md'), 'utf8'), '# archive');
+    assert.equal(existsSync(join(sessionsOf(root), id, 'terminal-transcript.json')), true);
+    // 再删同一条会话也必须可逆，不能因 gz 已恢复而失效。
+    archiveProjectSession(root, id);
+    assert.equal(restoreArchivedSession(root, id), true);
+    assert.equal(listProjectSessions(root)[0]?.id, id);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('archiveProjectSession：已有 gz 但索引丢失时补回设置页可见的归档', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mocode-ws-sync-reindex-'));
+  const id = '20261202-080000-000-abcdef12';
+  try {
+    writeSession(root, id, {
+      firstUser: '恢复索引',
+      history: [{ role: 'user', content: '恢复索引' }],
+    });
+    archiveProjectSession(root, id);
+    writeFileSync(join(sessionsOf(root), 'archive', 'index.jsonl'), '', 'utf8');
+    assert.deepEqual(listArchivedSessions(root), []);
+    archiveProjectSession(root, id);
+    assert.equal(listArchivedSessions(root)[0]?.id, id);
+    assert.equal(restoreArchivedSession(root, id), true);
+    assert.equal(listProjectSessions(root)[0]?.firstUser, '恢复索引');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('restoreArchivedSession：同名活会话存在时拒绝恢复并保留归档', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mocode-ws-sync-conflict-'));
+  const id = '20261202-080000-000-abcdef12';
+  try {
+    writeSession(root, id, {
+      history: [{ role: 'user', content: '归档内容' }],
+    });
+    archiveProjectSession(root, id);
+    writeSession(root, id, {
+      history: [{ role: 'user', content: '另一条活会话' }],
+    });
+    assert.equal(restoreArchivedSession(root, id), false);
+    assert.equal(listArchivedSessions(root)[0]?.id, id);
+    assert.equal(existsSync(join(sessionsOf(root), 'archive', `${id}.json.gz`)), true);
+    assert.deepEqual(
+      readSessionHistory(root, id)?.map((message) => message.content),
+      ['另一条活会话'],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('archiveProjectSession：没有可归档正文时报错，不伪造归档记录', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mocode-ws-sync-missing-'));
+  const id = '20261202-080000-000-abcdef12';
+  try {
+    assert.throws(() => archiveProjectSession(root, id));
+    assert.equal(restoreArchivedSession(root, id), false);
+    assert.deepEqual(listArchivedSessions(root), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

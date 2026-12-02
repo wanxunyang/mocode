@@ -3381,3 +3381,15 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .sv-detail footer { display: flex; gap: var(--space-2xs); margin-top: var(--space-2xs); }
 .sv-secondary { height: 24px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--text-default); font-size: var(--text-2xs); }
 .sv-secondary:hover { background: var(--surface-hover); color: var(--text-strong); }
+/* 会话归档：对话留在设置内容区内，只读展开，不另开聊天视图。 */
+.archive-settings-hint { margin: 0 0 var(--space-xs); color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.5; }
+.archive-session { display: flex; flex-direction: column; gap: 2px; }
+.archive-session-row { min-width: 0; }
+.archive-history { max-height: 300px; overflow-y: auto; padding: var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.archive-history-item { display: flex; flex-direction: column; gap: 3px; padding: var(--space-xs) 0; }
+.archive-history-role { color: var(--color-subtle); font-size: var(--text-2xs); }
+.archive-history-content { color: var(--color-ink); font-size: var(--text-sm); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.archive-history-content pre, .archive-history-tool pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.archive-history-tool summary { cursor: pointer; color: var(--color-muted); font-size: var(--text-sm); }
+.archive-history-tool .archive-history-content { margin-top: var(--space-xs); }
+.archive-history-empty { color: var(--color-subtle); font-size: var(--text-sm); }

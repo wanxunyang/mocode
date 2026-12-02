@@ -79,7 +79,7 @@ contextBridge.exposeInMainWorld('mocode', {
   setTaskProject: (id: string, projectId: string): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task }> => ipcRenderer.invoke('work:set-task-project', id, projectId),
   selectTask: (id: string): Promise<{ state: ProjectState; task: Task; history: HistoryItem[]; recovery: RecoverySnapshot | null } | null> => ipcRenderer.invoke('work:select-task', id),
   clearTasks: (projectId?: string): Promise<ProjectState> => ipcRenderer.invoke('work:clear-tasks', projectId),
-  deleteTask: (id: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:delete-task', id),
+  deleteTask: (id: string): Promise<{ ok: boolean; state?: ProjectState; message?: string }> => ipcRenderer.invoke('work:delete-task', id),
   renameTask: (id: string, title: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-task', id, title),
   renameProject: (id: string, name: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-project', id, name),
   openFolder: (projectId: string): Promise<boolean> => ipcRenderer.invoke('work:open-folder', projectId),
@@ -101,6 +101,12 @@ contextBridge.exposeInMainWorld('mocode', {
     ipcRenderer.invoke('work:space-recent-sessions'),
   adoptSession: (payload: { projectId: string; sessionId: string; title?: string }): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> =>
     ipcRenderer.invoke('work:adopt-session', payload),
+  archivedSessions: (): Promise<Array<{ id: string; projectId: string; projectName: string; createdAt: string; model: string; firstUser: string; archivedAt?: string }>> =>
+    ipcRenderer.invoke('work:archived-sessions'),
+  readArchive: (payload: { projectId: string; sessionId: string }): Promise<{ ok: boolean; history?: HistoryItem[]; message?: string }> =>
+    ipcRenderer.invoke('work:read-archive', payload),
+  restoreArchive: (payload: { projectId: string; sessionId: string }): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> =>
+    ipcRenderer.invoke('work:restore-archive', payload),
   readFile: (file: string): Promise<{ path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }> => ipcRenderer.invoke('work:read-file', file),
   fileDiff: (file: string): Promise<{ path?: string; content?: string; error?: string }> => ipcRenderer.invoke('work:file-diff', file),
   gitRepos: (target?: GitTarget): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-repos', { ...target }),

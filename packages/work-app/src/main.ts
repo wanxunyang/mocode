@@ -49,7 +49,18 @@ import {
   warmUpRecognizer,
   type VoiceDownloadProgress,
 } from './voice/asr.js';
-import { SESSION_DIR_RE, countProjectSessions, isNoiseWorkspace, listProjectSessions, readSessionHistory, readWorkspaceRegistry, sessionLastActiveAt } from './workspace-sync.js';
+import {
+  SESSION_DIR_RE,
+  archiveProjectSession,
+  countProjectSessions,
+  isNoiseWorkspace,
+  listArchivedSessions,
+  listProjectSessions,
+  readSessionHistory,
+  readWorkspaceRegistry,
+  restoreArchivedSession,
+  sessionLastActiveAt,
+} from './workspace-sync.js';
 // 侧栏排序键的对账规则（纯函数）：修复历史上被写成 now 的 updatedAt。
 import { planSortKeyRepair } from './task-order.js';
 // 「点了 + 但一句话都没发」的空草稿判定（纯函数）：选中项离开它就丢弃，见 discardEmptyDrafts。
@@ -2906,35 +2917,57 @@ function installIpc(): void {
     ensureAgent(branch);
     return { ok: true, state, ...await currentTaskWorkspace(branch) };
   });
-  ipcMain.handle('work:delete-task', (_event, taskId: string) => {
-    if (typeof taskId !== 'string' || !taskId) return null;
+  ipcMain.handle('work:delete-task', async (_event, taskId: string) => {
+    if (typeof taskId !== 'string' || !taskId) return { ok: false, message: tMain('main.task.notExist') };
     // 任务 id 全局唯一，且「任务」「空间」两个分组都会展示任务 —— 不能再按 selectedProjectId 拦，
     // 否则在「任务」分组里删空间任务（或反之）会被静默拒绝。
     const task = taskById(taskId);
-    if (!task) return null;
-    // 任务整个删除,host 直接杀(发 cancel 毫无收益:进程反正要死,还可能与 stop 竞态炸假故障)。
+    if (!task) return { ok: false, message: tMain('main.task.notExist') };
+    // 先停 host 并等它把最后一轮落盘，再归档。仅移除任务记录会让同一份会话被历史列表回填。
     const agent = agents.get(taskId);
-    if (agent) { agent.stop(); agents.delete(taskId); }
+    if (agent) { await agent.stop().catch(() => undefined); agents.delete(taskId); }
     const supervisor = superAgents.get(taskId);
-    if (supervisor) { void supervisor.stop(); superAgents.delete(taskId); }
+    if (supervisor) { await supervisor.stop(); superAgents.delete(taskId); }
     supervisorPanels.delete(taskId);
+    if (task.sessionId) {
+      const project = workspaceForTask(task);
+      try {
+        if (!project) throw new Error('Workspace not found');
+        archiveProjectSession(project.root, task.sessionId);
+      } catch {
+        return { ok: false, message: tMain('toast.archiveFailed') };
+      }
+      if (project && project.id !== '__scratch__') project.sessionCount = countProjectSessions(project.root);
+    }
     state.tasks = state.tasks.filter((item) => item.id !== taskId);
     removeRecovery(taskId);
     if (state.selectedTaskId === taskId) state.selectedTaskId = undefined;
-    saveState(); broadcastState(); return state;
+    saveState(); broadcastState(); return { ok: true, state };
   });
-  ipcMain.handle('work:clear-tasks', (_event, projectId?: string) => {
+  ipcMain.handle('work:clear-tasks', async (_event, projectId?: string) => {
     const targetProjectId = projectId ?? state.selectedProjectId;
     const selectedTaskId = state.selectedTaskId;
-    const removed = state.tasks.filter((task) => task.projectId === targetProjectId && task.status !== 'running' && task.status !== 'waiting');
-    for (const task of removed) {
+    const candidates = state.tasks.filter((task) => task.projectId === targetProjectId && task.status !== 'running' && task.status !== 'waiting');
+    const removed: TaskRecord[] = [];
+    for (const task of candidates) {
       const agent = agents.get(task.id);
-      if (agent) { agent.stop(); agents.delete(task.id); }
+      if (agent) { await agent.stop().catch(() => undefined); agents.delete(task.id); }
       const supervisor = superAgents.get(task.id);
-      if (supervisor) { void supervisor.stop(); superAgents.delete(task.id); }
+      if (supervisor) { await supervisor.stop(); superAgents.delete(task.id); }
+      if (task.sessionId) {
+        const project = workspaceForTask(task);
+        try {
+          if (!project) throw new Error('Workspace not found');
+          archiveProjectSession(project.root, task.sessionId);
+        } catch { continue; }
+      }
+      removed.push(task);
       supervisorPanels.delete(task.id);
       removeRecovery(task.id);
     }
+    if (!removed.length) return state;
+    const project = targetProjectId ? state.projects.find((item) => item.id === targetProjectId) : undefined;
+    if (project) project.sessionCount = countProjectSessions(project.root);
     const removedIds = new Set(removed.map((task) => task.id));
     state.tasks = state.tasks.filter((task) => !removedIds.has(task.id));
     if (selectedTaskId && !state.tasks.some((task) => task.id === selectedTaskId)) state.selectedTaskId = undefined;
@@ -3086,18 +3119,43 @@ function installIpc(): void {
     })),
   );
   /**
-   * 接管一条终端历史会话：在对应空间里建一个绑定该 sessionId 的任务。
-   *
-   * 绑定 sessionId 后，第一次发指令时 host 的 `prepareSession(command.sessionId)` 会
-   * 直接把那条会话读回内存继续对话 —— 不是复制、不是导入，就是同一个会话。
-   * 已经接管过的（同 projectId + sessionId）不重复建，直接返回既有任务。
+   * 归档管理不能被普通侧栏的空间过滤截断：已移除空间和只剩归档的空间也要能查看。
+   * 恢复时才把对应空间显式加回，不会让归档本身把空间重新塞回侧栏。
    */
-  ipcMain.handle('work:adopt-session', async (_event, payload: { projectId?: unknown; sessionId?: unknown; title?: unknown }) => {
+  function archiveProjects(): Project[] {
+    const projects = new Map<string, Project>();
+    for (const project of [...state.projects, scratchProject()]) projects.set(project.id, project);
+    for (const entry of readWorkspaceRegistry()) {
+      const id = path.resolve(entry.root).toLowerCase();
+      if (projects.has(id) || !existsSync(entry.root) || isNoiseWorkspace(entry.root)) continue;
+      projects.set(id, {
+        id,
+        root: path.resolve(entry.root),
+        name: entry.name || path.basename(entry.root),
+        branch: '',
+        auto: true,
+      });
+    }
+    return [...projects.values()];
+  }
+  function archiveTarget(payload: { projectId?: unknown; sessionId?: unknown }): { project: Project; projectId: string; sessionId: string } | null {
     const projectId = typeof payload?.projectId === 'string' ? payload.projectId : '';
     const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
-    const project = state.projects.find((item) => item.id === projectId);
+    const project = archiveProjects().find((item) => item.id === projectId);
+    return project && SESSION_DIR_RE.test(sessionId) ? { project, projectId, sessionId } : null;
+  }
+
+  /**
+   * 接管一条终端历史会话：在对应空间里建一个绑定该 sessionId 的任务。
+   * 归档恢复也走这里，确保恢复后就是可打开、可继续对话的同一条会话。
+   */
+  const adoptSession = async (payload: { projectId?: unknown; sessionId?: unknown; title?: unknown; createdAt?: string; updatedAt?: string }) => {
+    const projectId = typeof payload?.projectId === 'string' ? payload.projectId : '';
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+    const project = projectId === '__scratch__' ? scratchProject() : state.projects.find((item) => item.id === projectId);
     if (!project || !SESSION_DIR_RE.test(sessionId)) return { ok: false, message: tMain('main.task.projectNotExist') };
-    const existing = state.tasks.find((task) => task.projectId === projectId && task.sessionId === sessionId);
+    const taskProjectId = projectId === '__scratch__' ? '' : projectId;
+    const existing = state.tasks.find((task) => task.projectId === taskProjectId && task.sessionId === sessionId);
     if (existing) {
       // 接管一条已有会话 = 离开当前那个空草稿，把它收走。
       discardEmptyDrafts(existing.id);
@@ -3111,20 +3169,61 @@ function installIpc(): void {
       ? payload.title.trim().slice(0, 160)
       : (meta?.firstUser?.replace(/\s+/g, ' ').trim().slice(0, 60) || sessionId);
     const task: TaskRecord = {
-      id: randomUUID(), projectId, title, status: 'completed',
+      id: randomUUID(), projectId: taskProjectId, title, status: 'completed',
       // 排序键沿用该会话自己的最后活动时间，**不是 now**：接管只是「打开看一眼」，
       // 用 now 会把一条几个月前的旧会话顶到正在跑的任务上面（用户报的就是这个）。
-      createdAt: meta?.createdAt || now,
-      updatedAt: meta?.lastActiveAt || meta?.createdAt || now,
+      createdAt: meta?.createdAt || (typeof payload.createdAt === 'string' ? payload.createdAt : '') || now,
+      updatedAt: meta?.lastActiveAt || (typeof payload.updatedAt === 'string' ? payload.updatedAt : '') || meta?.createdAt || now,
       changedFiles: [], sessionId,
     };
     discardEmptyDrafts(task.id);
     state.tasks.unshift(task);
     state.selectedTaskId = task.id;
-    state.selectedProjectId = projectId;
+    if (taskProjectId) state.selectedProjectId = taskProjectId;
     saveState(); broadcastState();
     // 接管不预热 host：用户可能只是想看历史，敲下第一句话时 ensureAgent 会按该会话恢复。
     return { ok: true, state, task, ...await currentTaskWorkspace(task) };
+  };
+  ipcMain.handle('work:adopt-session', (_event, payload: { projectId?: unknown; sessionId?: unknown; title?: unknown }) => adoptSession(payload));
+
+  ipcMain.handle('work:archived-sessions', () =>
+    archiveProjects().flatMap((project) => listArchivedSessions(project.root).map((session) => ({
+      ...session,
+      projectId: project.id,
+      projectName: project.id === '__scratch__' ? tMain('main.task.standalone') : project.name,
+    }))),
+  );
+  ipcMain.handle('work:read-archive', (_event, payload: { projectId?: unknown; sessionId?: unknown }) => {
+    const target = archiveTarget(payload);
+    if (!target) return { ok: false, message: tMain('archiveSettings.noHistory') };
+    const history = sessionHistory(target.project, target.sessionId);
+    return history.length
+      ? { ok: true, history }
+      : { ok: false, message: tMain('archiveSettings.noHistory') };
+  });
+  ipcMain.handle('work:restore-archive', async (_event, payload: { projectId?: unknown; sessionId?: unknown }) => {
+    const target = archiveTarget(payload);
+    const meta = target ? listArchivedSessions(target.project.root).find((item) => item.id === target.sessionId) : undefined;
+    if (!target || !meta || !restoreArchivedSession(target.project.root, target.sessionId)) {
+      return { ok: false, message: tMain('archiveSettings.restoreFailed') };
+    }
+    if (target.project.id !== '__scratch__' && !state.projects.some((item) => item.id === target.project.id)) {
+      target.project.branch = await branchAt(target.project.root);
+      target.project.sessionCount = countProjectSessions(target.project.root);
+      state.projects.push(target.project);
+      state.hiddenProjects = (state.hiddenProjects ?? []).filter((id) => id !== target.project.id);
+    }
+    const restored = await adoptSession({
+      ...payload,
+      title: meta.firstUser,
+      createdAt: meta.createdAt,
+      updatedAt: meta.lastActiveAt || meta.createdAt,
+    });
+    if (restored.ok && target.project.id !== '__scratch__') {
+      target.project.sessionCount = countProjectSessions(target.project.root);
+      saveState(); broadcastState();
+    }
+    return restored;
   });
   ipcMain.handle('work:project-overview', async () => {
     // 纯任务（无工作空间）没有 git 仓库可概览：返回一份空壳，避免 renderer 拿 scratch 目录
