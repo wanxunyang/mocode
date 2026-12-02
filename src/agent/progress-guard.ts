@@ -19,6 +19,30 @@ const EXPLORATION_REMINDERS_MAX = 1;
 /** 代码探查三件套,与 short-path-metrics 的 READ_ONLY_TOOLS 保持同集合。 */
 const EXPLORATION_TOOLS = new Set(['read_file', 'grep', 'glob']);
 
+/**
+ * #stall 确定性失败:同一组参数重发一次不可能变成成功,只有换参数或换做法才行。
+ * 网络错/进程失败这类 retryable 错误不在其中——重试本身是正当策略。
+ */
+const DETERMINISTIC_CODES = new Set<string>([
+  'INVALID_ARGUMENTS',
+  'INVALID_JSON',
+  'INVALID_TOOL_SCHEMA',
+  'UNKNOWN_TOOL',
+  'TOOL_DISABLED',
+  'MODE_DENIED',
+  'PERMISSION_DENIED',
+  'SANDBOX_DENIED',
+  'CHANGE_CONFLICT',
+  'EDIT_CONFLICT',
+  'PATCH_INVALID',
+  'POSTCONDITION_FAILED',
+]);
+
+export interface StallInfo {
+  tool: string;
+  code: string;
+}
+
 interface StepObservations {
   successes: Set<string>;
   failures: Set<string>;
@@ -35,9 +59,28 @@ export class TurnProgressGuard {
   private remindersSent = 0;
   private explorationStreak = 0;
   private explorationRemindersSent = 0;
+  /** 上一步唯一的那条确定性失败签名;用于「相邻两步发同一无效调用」判定。 */
+  private lastFailureKey?: string;
+  /**
+   * 熔断专用记账:独立于 `current`。`current` 是提醒桶,takeReminder 会在下次模型请求前
+   * 取走并清空;若熔断复用它,提醒一取走就再也看不到重复。这里按批累积,endStep 结算。
+   */
+  private stallKeys = new Set<string>();
+  private stallProgressed = false;
 
   record(tool: string, argsHash: string, outcome: ToolOutcome): void {
-    if (this.remindersSent >= MAX_REMINDERS || outcome.status === 'aborted') return;
+    if (outcome.status === 'aborted') return;
+    // 熔断用的记账不受提醒额度/清空影响:提醒是 advisory,与是否停止重复无关。
+    if (outcome.status !== 'success') {
+      if (!outcome.retryable && DETERMINISTIC_CODES.has(outcome.code)) {
+        this.stallKeys.add(`${tool}\u0000${outcome.code}\u0000${argsHash}`);
+      }
+    } else if (outcome.changeSet?.changedFiles.length || outcome.changedFiles?.length) {
+      this.stallProgressed = true;
+    }
+
+    // 提醒通道:额度用尽后不再观测(与旧语义一致)。熔断记账已在上面独立完成。
+    if (this.remindersSent >= MAX_REMINDERS) return;
     const step = (this.current ??= {
       successes: new Set(),
       failures: new Set(),
@@ -59,6 +102,36 @@ export class TurnProgressGuard {
     }
   }
 
+  /**
+   * #stall 每个工具批结束后调用一次:相邻两步各出现唯一一条**同样的**确定性失败即熔断。
+   * 判据刻意收窄——同一步内并发重复不算(模型还没看到结果),参数变了算换做法,
+   * 本步提交过改动算状态已变化。不结算提醒也不清 current:提醒仍由 takeReminder
+   * 在下次模型请求前取走,两条通道互不干扰。
+   */
+  endStep(): StallInfo | undefined {
+    const keys = [...this.stallKeys];
+    const progressed = this.stallProgressed;
+    // 结算即清空:下一批从零开始,提醒通道完全独立。
+    this.stallKeys.clear();
+    this.stallProgressed = false;
+    if (progressed) {
+      this.lastFailureKey = undefined;
+      return undefined;
+    }
+    if (keys.length !== 1) {
+      this.lastFailureKey = undefined;
+      return undefined;
+    }
+    const key = keys[0];
+    if (this.lastFailureKey !== key) {
+      this.lastFailureKey = key;
+      return undefined;
+    }
+    this.lastFailureKey = undefined;
+    const [tool, code] = key.split('\u0000');
+    return { tool, code };
+  }
+
   /** 下一次模型请求前结算整批。并行工具的完成顺序不影响判断。 */
   takeReminder(): string | undefined {
     const step = this.current;
@@ -67,6 +140,7 @@ export class TurnProgressGuard {
     if (step.committed) {
       this.recent = [];
       this.explorationStreak = 0;
+      this.lastFailureKey = undefined;
       // 提交是真实产出:新一轮漫游是独立事件,提醒额度随之重置(每段连击各一次)。
       this.explorationRemindersSent = 0;
       return;

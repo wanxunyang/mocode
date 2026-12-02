@@ -381,7 +381,7 @@ const removeRecovery = (taskId: string): void => {
 };
 const RECOVERED_EVENTS = new Set([
   'run_started', 'text_delta', 'tool_started', 'tool_output', 'tool_completed',
-  'live_usage', 'no_reply', 'max_steps', 'approval_requested', 'run_aborted',
+  'live_usage', 'no_reply', 'max_steps', 'stalled', 'approval_requested', 'run_aborted',
   'run_completed', 'run_failed', 'host_exit',
   // 本轮改动快照（run_completed 之后由主进程算好追加）：是对话内容的一部分，
   // 每条助手消息尾部的清单都靠它重放。

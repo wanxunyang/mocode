@@ -28,7 +28,7 @@ export type { SuggestionView };
 
 export interface TurnSuggestionFacts {
   finalText: string | null;
-  terminationReason: 'completed' | 'aborted' | 'max_steps';
+  terminationReason: 'completed' | 'aborted' | 'max_steps' | 'stalled';
   editedFiles: string[];
 }
 

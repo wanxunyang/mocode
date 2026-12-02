@@ -17,7 +17,7 @@ export interface Suggestion {
 }
 
 export interface RuleFacts {
-  terminationReason: 'completed' | 'aborted' | 'max_steps';
+  terminationReason: 'completed' | 'aborted' | 'max_steps' | 'stalled';
   /** 本轮显式编辑过的文件(write_file / edit_file),已按触发顺序去重。 */
   editedFiles: string[];
   /** 失败的 run_command(命令原文 + 可选错误码),最近一条在前。 */

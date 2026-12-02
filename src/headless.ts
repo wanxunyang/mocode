@@ -68,7 +68,7 @@ export interface HeadlessOptions {
 }
 
 export interface HeadlessJsonResult {
-  terminationReason: 'completed' | 'aborted' | 'max_steps';
+  terminationReason: 'completed' | 'aborted' | 'max_steps' | 'stalled';
   text: string | null;
   sessionId: string;
   changedFiles: string[];

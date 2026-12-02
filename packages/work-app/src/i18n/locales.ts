@@ -403,6 +403,7 @@ export const zhCN = {
   'status.imageRelief': '正在压缩图片（{n} 张，请求体约 {size}）',
   'status.noReply': '模型没有返回任何内容',
   'status.maxSteps': '达到最大步数，本轮停止',
+  'status.stalled': '同一组无效参数被连续重复提交（{tool} / {code}），本轮已停止，文件未改动',
 
   // ─ 工具名（TOOL_META） ─
   'tool.read_file': '读取文件',
@@ -1785,6 +1786,8 @@ export const enUS: Record<LocaleKey, string> = {
   'status.imageRelief': 'Compressing images ({n}, request body about {size})',
   'status.noReply': 'The model returned no content',
   'status.maxSteps': 'Maximum steps reached; this turn has stopped',
+  'status.stalled':
+    'The same invalid arguments were resubmitted twice in a row ({tool} / {code}); this turn stopped and no file was changed',
 
   // ── Tool names (TOOL_META) ──
   'tool.read_file': 'Read file',

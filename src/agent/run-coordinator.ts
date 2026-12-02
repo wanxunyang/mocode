@@ -1167,6 +1167,22 @@ export async function runAgentCoreLegacy(
             // 到达的引导追加到 history。立即 checkpoint，后续请求被 Ctrl+C 取消也不会丢掉修正。
             acceptUserMessages();
           }
+          // #stall 收口:同一组确定性失效参数在两个相邻模型步里被重发 → 再请求一次模型
+          // 也不会有别的结果。软提醒只能劝,这里直接结束本轮,把已发生的失败如实带回。
+          const stall = progressGuard.endStep();
+          if (stall) {
+            hooks.onStalled?.(stall);
+            turnLifecycle.markStalled();
+            const stalledMutation = ctx.getCurrentTurnMutationState();
+            return {
+              completed: false,
+              terminationReason: 'stalled',
+              finalText: t('agent.stalled', { tool: stall.tool, code: stall.code }),
+              usage: usageMeter.snapshot(),
+              changedFiles: stalledMutation.changedFiles.map((item) => item.path),
+              editedFiles: explicitEditPaths(stalledMutation.changedFiles),
+            };
+          }
           if (shortPath && !shortPath.fallback) {
             if (step === 0 && (!stream.gotText || !result.content?.trim())) shortPath.reject('opening_missing');
             if (hasLiveUserUpdates) shortPath.reject('user_update');

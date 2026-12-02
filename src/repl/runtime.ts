@@ -698,7 +698,7 @@ export async function startRepl(
     /** 本轮最后一条 assistant 正文（外部观察者要在轮末拿它当交接摘要）。 */
     let finalText: string | null = null;
     /** 本轮结束方式与显式编辑文件:轮末「下一步」候选(A 档规则)要用。 */
-    let finalTermination: 'completed' | 'aborted' | 'max_steps' = 'completed';
+    let finalTermination: 'completed' | 'aborted' | 'max_steps' | 'stalled' = 'completed';
     let finalEditedFiles: string[] = [];
     let terminalTurn: TerminalTurnTranscript | undefined;
     const priorTurnId = runtimeContext.getCurrentTurnId();
@@ -775,7 +775,9 @@ export async function startRepl(
       );
       // 撞限 salvage 摘要要在 TUI 落地:runAgent 只把 finalText 带回不渲染,主线撞限的
       // 收尾摘要若不打印,这笔收尾请求的 token 就白花(用户只看到「达到最大步数」一行)。
-      if (result.terminationReason === 'max_steps' && result.finalText) {
+      // 熔断收口与撞限同理:finalText 是 harness 生成的可见原因,不打印用户只会看到
+      // 「莫名其妙停了」;它不属于模型流式输出,必须在这里补一行。
+      if ((result.terminationReason === 'max_steps' || result.terminationReason === 'stalled') && result.finalText) {
         layout.contentWrite(result.finalText.endsWith('\n') ? result.finalText : `${result.finalText}\n`);
         terminalTurn.addText(result.finalText);
       }

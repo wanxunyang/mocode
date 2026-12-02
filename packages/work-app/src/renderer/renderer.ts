@@ -5217,6 +5217,14 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       if (viewing) { if (!resumableTurn()) startAssistantTurn(); showTurnError(message); }
       break;
     }
+    case 'stalled': {
+      // harness 熔断：同一组失效参数被连续重发，本轮已停止。GUI 必须给出可见原因，
+      // 否则用户只看到「跑完但什么都没做」。
+      const message = t('status.stalled', { tool: String(payload.tool ?? ''), code: String(payload.code ?? '') });
+      stream.items.push({ kind: 'error', message });
+      if (viewing) { if (!resumableTurn()) startAssistantTurn(); showTurnError(message); }
+      break;
+    }
     case 'approval_requested': {
       stream.pendingApproval = payload;
       applyStatus(stream, viewing, settledStatus('waiting', 'status.waitingLabel', 'warn'));

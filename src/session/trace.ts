@@ -43,7 +43,7 @@ export interface AgentTurnTrace {
   ts: string;
   sessionId?: string;
   turnId?: number;
-  status: 'completed' | 'aborted' | 'max_steps' | 'error';
+  status: 'completed' | 'aborted' | 'max_steps' | 'stalled' | 'error';
   durationMs: number;
   toolCalls: number;
   changedFiles: string[];

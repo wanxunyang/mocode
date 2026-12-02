@@ -35,6 +35,20 @@ function conflict(path: string, details: string, evidence?: { excerpts: string; 
   };
 }
 
+/**
+ * 参数本身不成立(没有任何编辑内容),与「内容冲突」是两件事:文件没被读过也不该被标
+ * stale,更不该让模型以为重读一遍就能解决。必须换成明确的参数错误码,并说明缺什么。
+ */
+function invalidArguments(path: string, details: string): ToolOutcome {
+  return {
+    status: 'error',
+    code: 'INVALID_ARGUMENTS',
+    retryable: false,
+    changedFiles: [],
+    output: `INVALID_ARGUMENTS: ${path} was not changed. ${details}`,
+  };
+}
+
 function findOccurrences(text: string, needle: string): number[] {
   const hits: number[] = [];
   let from = 0;
@@ -157,7 +171,15 @@ export const editFileTool: Tool = {
     else if (hasReplacements) mode = 'multi';
     else if (hasLineStart && hasLineEnd) mode = 'line';
     else {
-      return conflict(file, '必须提供 old_string、replacements[] 或同时提供 line_start 和 line_end 三者之一。');
+      // 只传 path(和 hash)是最常见的空编辑:模型想改但没把改法带进参数。
+      // 这不是文件内容冲突,重读同一个文件也不会让它变对——必须说清缺的是编辑内容本身。
+      return invalidArguments(
+        file,
+        '没有提供任何编辑内容,本次调用什么也没做。edit_file 必须带三种模式之一:' +
+          'old_string + new_string(单段替换)、replacements[]({old_string,new_string} 数组,一次多段)、' +
+          '或 line_start + line_end + new_string(按行替换)。' +
+          '只传 path 和 expected_hash 不构成编辑;重复提交同一组参数一定再次失败,请先把要改的原文与改写文本写进参数。',
+      );
     }
     if ((mode === 'single' || mode === 'line') && typeof args.new_string !== 'string') {
       return conflict(file, '必须提供字符串 new_string(要删除该段时传空串 "")。');

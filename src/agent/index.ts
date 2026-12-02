@@ -539,6 +539,12 @@ export async function runAgent(
         `  ${ui.accent}●${ui.reset} ${ui.yellow}${t('agent.maxSteps', { count: config.maxSteps })}${ui.reset}\n`,
       );
     },
+    onStalled: (info) => {
+      flushToolBatch();
+      layout.contentWrite(
+        `  ${ui.accent}●${ui.reset} ${ui.yellow}${t('agent.stalled', { tool: info.tool, code: info.code })}${ui.reset}\n`,
+      );
+    },
     onAbort: () => {
       spinner.stop();
       flushHandoffBlock(); // 中断时流末未必走到 onTextEnd，这里也要收场（否则扣住的内容永远不上屏）

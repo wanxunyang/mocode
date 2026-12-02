@@ -201,6 +201,18 @@ test('edit_file: 二进制文件拒绝按文本编辑', async () => {
   assert.match(out.output, /二进制/);
 });
 
+test('edit_file: 只传 path 和 hash(没有任何编辑内容)报参数错误,不报内容冲突', async () => {
+  const content = 'keep\n';
+  const f = seed('empty-edit.txt', content);
+  const out = await edit({ path: f, expected_hash: contentHash(content) });
+  assert.equal(out.status, 'error');
+  assert.equal(out.code, 'INVALID_ARGUMENTS');
+  // 文件没被读脏:不能把「模型没给编辑内容」说成文件内容变了。
+  assert.equal(out.staleFiles, undefined);
+  assert.match(out.output, /没有提供任何编辑内容/);
+  assert.equal(read(f), content);
+});
+
 test('edit_file: old_string 与 line 参数互斥仍然生效', async () => {
   const f = seed('m.txt', 'q\n');
   const out = await edit({ path: f, old_string: 'q', line_start: 1, line_end: 1, new_string: 'r' });

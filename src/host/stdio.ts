@@ -502,6 +502,7 @@ function hooksFor(runId: string): AgentHooks {
     onImageRelief: (info) => emit('image_relief', { ...info }, runId),
     onNoReply: () => emit('no_reply', {}, runId),
     onMaxSteps: () => emit('max_steps', {}, runId),
+    onStalled: (info) => emit('stalled', { tool: info.tool, code: info.code }, runId),
     onAbort: () => emit('run_aborted', {}, runId),
     onDone: (elapsedMs, usage) => emit('run_finished', { elapsedMs, usage }, runId),
   };
@@ -748,7 +749,7 @@ function offerHostSuggestions(
   runId: string,
   userText: string,
   finalText: string | null,
-  terminationReason: 'completed' | 'aborted' | 'max_steps',
+  terminationReason: 'completed' | 'aborted' | 'max_steps' | 'stalled',
   editedFiles: string[],
 ): void {
   setSuggestionListener((outcome) => {

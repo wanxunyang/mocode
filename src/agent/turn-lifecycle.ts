@@ -31,6 +31,7 @@ export interface TurnLifecycle {
   markCompleted(): void;
   markAborted(): void;
   markMaxSteps(): void;
+  markStalled(): void;
   createCancellation(
     historyManager: HistoryManager,
     rebuildHistoryIndexes: () => void,
@@ -105,6 +106,10 @@ export function createTurnLifecycle(
     markMaxSteps: () => {
       done = true;
       traceStatus = 'max_steps';
+    },
+    markStalled: () => {
+      done = true;
+      traceStatus = 'stalled';
     },
     createCancellation: (historyManager, rebuildHistoryIndexes) => {
       const init = {

@@ -45,7 +45,7 @@ export interface SuggestionRequest {
   activeTools?: readonly ChatTool[];
   finalText: string | null;
   userText: string;
-  terminationReason: 'completed' | 'aborted' | 'max_steps';
+  terminationReason: 'completed' | 'aborted' | 'max_steps' | 'stalled';
   editedFiles?: readonly string[];
   failedCommands?: readonly { command: string; code?: string }[];
   openPlanSteps?: readonly { no: number; label: string }[];
