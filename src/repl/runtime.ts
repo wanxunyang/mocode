@@ -889,9 +889,8 @@ export async function startRepl(
       layout.drawStatusBar();
     }
     if (!routedCancel) layout.contentWrite('\n'); // 轮次之间空行(进入 agent 前撤回由主循环 rewindContent 擦除,不补空行)
-    // 「下一步」候选:轮末在内容区尾部写一段可点击候选(A 档规则零 token 先出,
-    // LLM 档结果异步到达后原地重写)。失败/中止的轮次同样有价值(「修一下刚才的报错」),
-    // 故不按 ok 过滤;路由撤回的轮次什么都没发生,跳过。
+    // 「下一步」候选完全交给 LLM 判断，有有效结果才在内容区尾部显示。
+    // 失败/中止轮次也交给模型结合事实判断；路由撤回的轮次什么都没发生，跳过。
     if (!routedCancel) {
       offerNextSteps(input, history, {
         finalText,

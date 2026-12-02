@@ -43,3 +43,17 @@ test('buildOpeningSection: initial 不得退回条件句（开场白整体消失
   assert.match(initial, /you MUST output exactly one short visible sentence/);
   assert.doesNotMatch(initial, /only when/i);
 });
+
+test('buildOpeningSection: 首步按请求产物和实际未知点走最短路径', () => {
+  const initial = buildOpeningSection('initial');
+  // 删除 initialOpening 的范围控制时本测试必须失败；不是只测现有 shortest-path 总纲。
+  assert.match(initial, /requested deliverables/);
+  assert.match(initial, /unknown.*next action/);
+  assert.match(initial, /as soon as the target and effect are clear/);
+  assert.match(initial, /Do not survey the repository/);
+  assert.match(initial, /Multiple requested artifacts for one logical change/);
+  assert.match(initial, /does not justify broader exploration/);
+  assert.match(initial, /no new plan/);
+  // steering 的既有语义不被首轮控界规则污染。
+  assert.doesNotMatch(buildOpeningSection('steering'), /Do not survey the repository/);
+});

@@ -20,9 +20,11 @@ const EXPLORATION_REMINDERS_MAX = 1;
 const EXPLORATION_TOOLS = new Set(['read_file', 'grep', 'glob']);
 
 /**
- * #stall 确定性失败:同一组参数重发一次不可能变成成功,只有换参数或换做法才行。
+ * #stall 同一组确定性失败连续出现 5 次才停止；前 4 次仍让模型有机会修正。
  * 网络错/进程失败这类 retryable 错误不在其中——重试本身是正当策略。
  */
+const DETERMINISTIC_FAILURE_STEPS = 5;
+
 const DETERMINISTIC_CODES = new Set<string>([
   'INVALID_ARGUMENTS',
   'INVALID_JSON',
@@ -59,8 +61,9 @@ export class TurnProgressGuard {
   private remindersSent = 0;
   private explorationStreak = 0;
   private explorationRemindersSent = 0;
-  /** 上一步唯一的那条确定性失败签名;用于「相邻两步发同一无效调用」判定。 */
+  /** 上一批唯一的那条确定性失败签名及其连续批次数；只统计相邻模型步。 */
   private lastFailureKey?: string;
+  private lastFailureCount = 0;
   /**
    * 熔断专用记账:独立于 `current`。`current` 是提醒桶,takeReminder 会在下次模型请求前
    * 取走并清空;若熔断复用它,提醒一取走就再也看不到重复。这里按批累积,endStep 结算。
@@ -103,31 +106,32 @@ export class TurnProgressGuard {
   }
 
   /**
-   * #stall 每个工具批结束后调用一次:相邻两步各出现唯一一条**同样的**确定性失败即熔断。
-   * 判据刻意收窄——同一步内并发重复不算(模型还没看到结果),参数变了算换做法,
-   * 本步提交过改动算状态已变化。不结算提醒也不清 current:提醒仍由 takeReminder
-   * 在下次模型请求前取走,两条通道互不干扰。
+   * #stall 每个工具批结束后调用一次：同一工具、同一参数、同一确定性错误码在相邻模型步
+   * 连续出现 5 次才熔断。判据刻意收窄——同一步内并发重复不算（模型还没看到结果），
+   * 参数或错误码变了算换做法，本步提交过改动算状态已变化。不结算提醒也不清 current：
+   * 提醒仍由 takeReminder 在下次模型请求前取走，两条通道互不干扰。
    */
   endStep(): StallInfo | undefined {
     const keys = [...this.stallKeys];
     const progressed = this.stallProgressed;
-    // 结算即清空:下一批从零开始,提醒通道完全独立。
+    // 结算即清空：下一批从零开始，提醒通道完全独立。
     this.stallKeys.clear();
     this.stallProgressed = false;
-    if (progressed) {
+    if (progressed || keys.length !== 1) {
       this.lastFailureKey = undefined;
-      return undefined;
-    }
-    if (keys.length !== 1) {
-      this.lastFailureKey = undefined;
+      this.lastFailureCount = 0;
       return undefined;
     }
     const key = keys[0];
     if (this.lastFailureKey !== key) {
       this.lastFailureKey = key;
+      this.lastFailureCount = 1;
       return undefined;
     }
+    this.lastFailureCount += 1;
+    if (this.lastFailureCount < DETERMINISTIC_FAILURE_STEPS) return undefined;
     this.lastFailureKey = undefined;
+    this.lastFailureCount = 0;
     const [tool, code] = key.split('\u0000');
     return { tool, code };
   }
@@ -141,6 +145,7 @@ export class TurnProgressGuard {
       this.recent = [];
       this.explorationStreak = 0;
       this.lastFailureKey = undefined;
+      this.lastFailureCount = 0;
       // 提交是真实产出:新一轮漫游是独立事件,提醒额度随之重置(每段连击各一次)。
       this.explorationRemindersSent = 0;
       return;

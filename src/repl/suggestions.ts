@@ -1,5 +1,5 @@
-// TUI 侧的「下一步候选」接线:轮末收集本轮事实 → 触发引擎 → 把候选块写进内容区;
-// LLM 档结果异步到达时原地重写那一块。
+// TUI 侧的「下一步候选」接线：轮末收集事实，由 LLM 判断是否值得建议。
+// 只有模型返回有效候选时才写内容区；没有规则占位块，也没有候选替换动画。
 //
 // 为什么重写要「回读行文本」而不是记绝对行号:候选块写完之后,用户可能又发了一轮、
 // 终端也可能重排。行号会漂,行文本不会 —— 定位失败就保留规则档,不冒险插删。
@@ -51,13 +51,16 @@ function writeBlock(items: SuggestionView[], enhanced: boolean): void {
   beginSuggestionBlock(items, plain, enhanced);
 }
 
-/** 异步到达:只有在候选块还在、且视口没被滚走时才原地重写。 */
+/** LLM 候选到达：首次写入；若已有块则原地重写，但视口被滚走时不打扰用户。 */
 function installListenerOnce(): void {
   if (listenerInstalled) return;
   listenerInstalled = true;
   setSuggestionListener((outcome: SuggestionOutcome) => {
     const previous = currentSuggestionBlock();
-    if (!previous) return;
+    if (!previous) {
+      if (outcome.items.length > 0) writeBlock(outcome.items, true);
+      return;
+    }
     if (layout.isScrolled()) return;
     const abs = locateSuggestionBlock(layout.lineTextAt, layout.totalRows(), previous);
     if (abs === null) return;
@@ -72,13 +75,10 @@ function installListenerOnce(): void {
   });
 }
 
-/**
- * 轮末入口:先出规则档(0 token,立刻可见),再让引擎在后台补强。
- * 返回是否真的写出了候选块。
- */
-export function offerNextSteps(userText: string, history: ChatMessage[], facts: TurnSuggestionFacts): boolean {
+/** 轮末入口：交给 LLM 后台判断；空结果或失败都不产生候选块。 */
+export function offerNextSteps(userText: string, history: ChatMessage[], facts: TurnSuggestionFacts): void {
   installListenerOnce();
-  const outcome = kickoffSuggestions({
+  void kickoffSuggestions({
     history,
     activeTools: contextState.activeTools,
     finalText: facts.finalText,
@@ -88,7 +88,4 @@ export function offerNextSteps(userText: string, history: ChatMessage[], facts: 
     failedCommands: drainFailedCommands(),
     openPlanSteps: readOpenPlanSteps(),
   });
-  if (!outcome || outcome.items.length === 0) return false;
-  writeBlock(outcome.items, outcome.tier !== 'rules');
-  return true;
 }

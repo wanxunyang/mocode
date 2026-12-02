@@ -342,6 +342,16 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       opts.memoryTail ?? '',
       input.liveUpdateReminder ?? '',
       input.noProgressReminder ?? '',
+      // 范围不由首轮预判固定：每批工具结果都可能揭示真正的直接依赖。
+      // 只重估下一步所需信息，不要求模型另发状态或写一份任务规模报告。
+      step > 0
+        ? '## Scope calibration\n' +
+          'Re-estimate the remaining change surface from the actual dependencies revealed by the latest tool results. ' +
+          'If the evidence is enough to implement, edit now; otherwise the next read must resolve a named unknown ' +
+          'that can change the next action. Broaden the scope solely when newly confirmed cross-component dependencies ' +
+          'increase the remaining work; then add or refine the existing short plan. Stop investigating once the ' +
+          'requested outcomes are delivered and the relevant risk has evidence.'
+        : '',
       // Silent work 必须**排在最后**。本段内容是定长几行,而 sessionState(notes/计划/GUI 动作)、
       // 记忆召回、尾注都会随会话变长——排在它们之前时,长上下文里它会被几千字动态内容
       // 挤成背景噪声,表现为「前两轮守规矩、十几轮后开始逐条汇报」(段文本见 output-discipline.ts)。

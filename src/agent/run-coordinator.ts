@@ -1167,8 +1167,8 @@ export async function runAgentCoreLegacy(
             // 到达的引导追加到 history。立即 checkpoint，后续请求被 Ctrl+C 取消也不会丢掉修正。
             acceptUserMessages();
           }
-          // #stall 收口:同一组确定性失效参数在两个相邻模型步里被重发 → 再请求一次模型
-          // 也不会有别的结果。软提醒只能劝,这里直接结束本轮,把已发生的失败如实带回。
+          // #stall 收口：同一工具、同一参数、同一确定性错误码连续出现五次才结束本轮。
+          // 前四次保留模型修正机会，参数/错误码变化或已提交改动都会重新计数。
           const stall = progressGuard.endStep();
           if (stall) {
             hooks.onStalled?.(stall);

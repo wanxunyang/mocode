@@ -652,7 +652,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       },
       command.id,
     );
-    // 「下一步」候选:规则档(A 档,零 token)立刻推给 GUI,LLM 档到达后再推一条覆盖。
+    // 「下一步」候选完全由 LLM 生成；空结果或失败都不推给 GUI。
     offerHostSuggestions(
       command.id,
       command.prompt,
@@ -731,10 +731,10 @@ function contextUsageSnapshot() {
 }
 
 /**
- * 「下一步」候选:规则档同步推,LLM 档异步到达后再推一条覆盖。
+ * 「下一步」候选由 LLM 异步判断，只有有效结果才推给客户端。
  *
- * 为什么走事件而不是让客户端自己算:三档的取舍(A 规则 / B 尾段 / C 前缀复用)与
- * 「本轮到底改了什么、哪条命令失败了」都只有 host 知道;客户端拿到的候选只能是文本。
+ * 为什么走事件而不是让客户端自己算：完整对话、本轮改动与失败命令都只有 host 知道；
+ * 客户端拿到的只是经过解析的候选文本。
  * payload 里带 tier,客户端据此决定要不要把「已结合本轮结果」这层标注画出来。
  */
 function emitSuggestions(runId: string, items: SuggestionOutcome['items'], tier: SuggestionOutcome['tier']): void {
@@ -757,7 +757,7 @@ function offerHostSuggestions(
     // 仍然推给 GUI —— 它的 requestId 绑在产生它的那一轮上,客户端按任务记账不会串。
     emitSuggestions(runId, outcome.items, outcome.tier);
   });
-  const outcome = kickoffSuggestions({
+  void kickoffSuggestions({
     history,
     activeTools: contextState.activeTools,
     finalText,
@@ -767,8 +767,6 @@ function offerHostSuggestions(
     failedCommands: drainFailedCommands(),
     openPlanSteps: readOpenPlanSteps(),
   });
-  if (!outcome || outcome.items.length === 0) return;
-  emitSuggestions(runId, outcome.items, outcome.tier);
 }
 
 async function compact(command: Extract<HostCommand, { type: 'compact' }>): Promise<void> {

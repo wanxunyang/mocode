@@ -74,7 +74,7 @@ export interface AgentHooks {
   onCheckpoint?: (history: ChatMessage[]) => void;
   onNoReply?: () => void;
   onMaxSteps?: () => void;
-  /** 相邻两步重发同一失效参数,harness 熔断收口;宿主据此显示可见原因。 */
+  /** 同一失效参数连续五次出现在相邻模型步，harness 熔断收口；宿主据此显示可见原因。 */
   onStalled?: (info: { tool: string; code: string }) => void;
   onAbort?: () => void;
   onDone?: (elapsedMs: number, usage?: ChatUsage) => void;
@@ -86,7 +86,7 @@ export type ContentPart =
   | { type: 'image_url'; name?: string; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
 
 /**
- * 'stalled':同一组确定失效的工具参数在两个相邻模型步里被重发,harness 主动收口。
+ * 'stalled':同一组确定失效的工具参数连续五次出现在相邻模型步，harness 主动收口。
  * 它既不是完成也不是用户中断——本轮没推进,但也不能再花钱重试。
  */
 export type AgentTerminationReason = 'completed' | 'aborted' | 'max_steps' | 'stalled';

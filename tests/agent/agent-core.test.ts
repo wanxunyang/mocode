@@ -1284,6 +1284,13 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
     assert.match(silentWork, /Forbidden during tool work: progress reports/);
     assert.match(silentWork, /this section wins/, '必须显式裁决与 Output discipline 的冲突');
     assert.ok(!second.includes('## Opening analysis'), 'Opening analysis 只该在 step 0 出现');
+    // ④ 范围不是首轮猜一次就固定:每次工具结果后按真实依赖重估剩余改动面。
+    const calibration = second.slice(second.indexOf('## Scope calibration'), second.indexOf('## Silent work'));
+    assert.match(calibration, /actual dependencies revealed by the latest tool results/);
+    assert.match(calibration, /enough to implement/);
+    assert.match(calibration, /next read must resolve a named unknown/);
+    assert.match(calibration, /cross-component dependencies/);
+    assert.doesNotMatch(first, /## Scope calibration/, 'step 0 尚无新证据，不做重估');
     // 静默纪律排在 ephemeral 段最末:会话变长后它仍紧贴生成点,不被 notes/召回/尾注淹没。
     assert.ok(
       second.lastIndexOf('## Silent work') > second.indexOf('## Output discipline'),

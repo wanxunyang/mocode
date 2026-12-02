@@ -35,7 +35,13 @@ function initialOpening(): string {
       'telling the user what you will check or change first and what it will help you establish.',
     'Use plain language and put the sentence first in the SAME assistant response as the tool calls. ' +
       'If no tools are needed, answer directly.',
-    'If the task already warrants a new plan and `plan_update` is available, make it your first tool call.',
+    'Before choosing tools, identify the requested deliverables and the unknown that could change your next action; ' +
+      'use the shortest lookup that resolves it. For a focused change, read the owning code and only concrete dependencies, ' +
+      'and edit as soon as the target and effect are clear. Do not survey the repository by default. ' +
+      'Multiple requested artifacts for one logical change remain one focused change; their number does not justify broader exploration. ' +
+      'Broaden the scope solely in response to a concrete dependency that changes the implementation. ' +
+      'A focused change needs no new plan. If the task already warrants a new plan and `plan_update` is available, ' +
+      'make it your first tool call.',
     QUIET_TAG,
   ].join(' ');
 }

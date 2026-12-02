@@ -359,7 +359,7 @@ const zhCN = {
   'agent.noReply': '(无回复)',
   'agent.maxSteps': '达到最大步数({count})，本轮停止。',
   'agent.stalled':
-    '检测到同一组无效参数被连续重复提交（{tool} / {code}），本轮已停止，避免继续无效重试。' +
+    '检测到同一组无效参数连续 5 次重复提交（{tool} / {code}），本轮已停止，避免继续无效重试。' +
     '文件没有被改动。可以指出要改的具体位置，或直接编辑后让我复查。',
   'agent.aborted': '(已中断)',
   'agent.workedFor': '耗时 {elapsed}',
@@ -900,7 +900,7 @@ const en: Record<TranslationKey, string> = {
   'agent.noReply': '(no reply)',
   'agent.maxSteps': 'Maximum steps reached ({count}); this turn has stopped.',
   'agent.stalled':
-    'The same invalid arguments were resubmitted twice in a row ({tool} / {code}); this turn stopped to avoid more pointless retries. ' +
+    'The same invalid arguments were resubmitted in five consecutive model steps ({tool} / {code}); this turn stopped to avoid more pointless retries. ' +
     'No file was changed.',
   'agent.aborted': '(aborted)',
   'agent.workedFor': 'Worked for {elapsed}',
