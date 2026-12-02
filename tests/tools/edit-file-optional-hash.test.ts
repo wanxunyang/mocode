@@ -201,7 +201,7 @@ test('edit_file: 二进制文件拒绝按文本编辑', async () => {
   assert.match(out.output, /二进制/);
 });
 
-test('edit_file: 只传 path 和 hash(没有任何编辑内容)报参数错误,不报内容冲突', async () => {
+test('edit_file: 只传 path 和 hash(没有任何编辑内容)在校验层被拒,不报内容冲突', async () => {
   const content = 'keep\n';
   const f = seed('empty-edit.txt', content);
   const out = await edit({ path: f, expected_hash: contentHash(content) });
@@ -209,7 +209,10 @@ test('edit_file: 只传 path 和 hash(没有任何编辑内容)报参数错误,�
   assert.equal(out.code, 'INVALID_ARGUMENTS');
   // 文件没被读脏:不能把「模型没给编辑内容」说成文件内容变了。
   assert.equal(out.staleFiles, undefined);
-  assert.match(out.output, /没有提供任何编辑内容/);
+  // 拒绝发生在 schema 校验层(anyOf),报错必须点名三种可用的编辑方式。
+  assert.match(out.output, /old_string \+ new_string/);
+  assert.match(out.output, /replacements/);
+  assert.match(out.output, /line_start \+ line_end \+ new_string/);
   assert.equal(read(f), content);
 });
 

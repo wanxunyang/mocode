@@ -85,7 +85,20 @@ function formatErrors(errors: ErrorObject[] | null | undefined, schema?: Record<
   const missing = errors
     .filter((e) => e.keyword === 'required')
     .map((e) => String((e.params as { missingProperty?: unknown }).missingProperty ?? '?'));
+  const branchError = errors.find((error) => error.keyword === 'anyOf' || error.keyword === 'oneOf');
+  const topRequired = new Set((schema?.required as string[] | undefined) ?? []);
   const body = errors
+    // anyOf/oneOf 失败时,AJV 会把每个分支内部的 required 缺失也一并报出来(如
+    // edit_file 的 old_string/new_string/replacements/line_start/line_end 五条)。
+    // 那只是分支细节,下面会按分支列出;这里保留顶层真实缺字段,避免 5 行噪声盖住重点。
+    .filter(
+      (error) =>
+        !(
+          branchError &&
+          error.keyword === 'required' &&
+          !topRequired.has(String((error.params as { missingProperty?: unknown }).missingProperty ?? ''))
+        ),
+    )
     .slice(0, 5)
     .map((error) => {
       const location = error.instancePath || '/';
@@ -101,6 +114,21 @@ function formatErrors(errors: ErrorObject[] | null | undefined, schema?: Record<
     })
     .join('; ');
 
+  // anyOf / oneOf 是「多组参数任选一组」的约束(如 edit_file 的三种编辑模式)。AJV 只会
+  // 报一句泛化的 "must match a schema in anyOf",模型据此不知道该补哪一组,于是反复重发
+  // 同一份缺内容的参数。这里把每组必需的字段名列出来。
+  let branchHint = '';
+  if (branchError) {
+    const keyword = branchError.keyword as 'anyOf' | 'oneOf';
+    const declared = (schema?.[keyword] as Array<{ required?: string[] }> | undefined) ?? [];
+    const lines = declared
+      .map((branch, index) => ({ index, names: branch.required ?? [] }))
+      .filter((branch) => branch.names.length > 0)
+      .map((branch) => `- 方式 ${branch.index + 1}: ${branch.names.join(' + ')}`)
+      .join('\n');
+    if (lines) branchHint = `。以下参数组必须至少满足一组(一次只用一种):\n${lines}`;
+  }
+
   let hint = '';
   const required = (schema?.required as string[] | undefined) ?? [];
   const properties = (schema?.properties as Record<string, { description?: string }> | undefined) ?? {};
@@ -108,7 +136,7 @@ function formatErrors(errors: ErrorObject[] | null | undefined, schema?: Record<
     const lines = required.map((k) => `- ${k}: ${properties[k]?.description ?? '(无描述)'}`).join('\n');
     hint = `。请一次性补齐全部必填参数,不要在重试时只补其中一部分:\n${lines}`;
   }
-  return body + hint;
+  return body + branchHint + hint;
 }
 
 /** 弱模型/中转网关对嵌套结构不稳定的序列化产物:array/object 被整体 JSON.stringify

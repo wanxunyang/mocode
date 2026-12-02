@@ -144,11 +144,59 @@ export const editFileTool: Tool = {
           'Latest sha256:<64 hex> from read_file or [edit_context ...]. Always pass it with grep edit evidence or line-range edits.',
       },
     },
-    // 注意:expected_hash 与模式专属字段(new_string / replacements / line_*)都不放进 schema required。
-    // 原因:三模式互斥,必填字段取决于所选模式;AJV 只能表达「静态必填」,在 schema 层拦下只会得到
-    // 泛化的「缺少必填字段 X」,模型据此只补该字段、反而丢掉 path,形成乒乓失败。故只在 execute 内
-    // 按模式校验,缺失/互斥时返回富指导信息。
+    // path 常驻必填;编辑内容用 anyOf 表达「三种模式至少满足一种」。
+    //
+    // 早期只在 execute 内校验,理由是「AJV 只能静态必填,模式专属字段无法表达」。后果是
+    // 空调用(只传 path + expected_hash)能通过 schema,全靠 description 劝说;弱模型不看
+    // 描述,真实会话里连续多步重发同一份空参数。anyOf 让校验层直接拒绝,配合
+    // validation.ts 的分支提示列出三种模式,dashscope/OpenAI 兼容后端实测接受该关键字。
+    // 三种模式仍互斥,由 execute 拦 modeCount > 1。
     required: ['path'],
+    anyOf: [
+      { required: ['old_string', 'new_string'] },
+      { required: ['replacements'] },
+      { required: ['line_start', 'line_end', 'new_string'] },
+    ],
+  },
+  /**
+   * 各模型对同一个概念的命名习惯不同,这些差异都是无损映射:
+   * - Anthropic text-editor 风格:file_path / old_str / new_str
+   * - 驼峰:filePath / oldString / newString / lineStart / lineEnd / expectedHash
+   * - 多段替换换个名字:edits,项内用 old / new
+   * 只补空缺、不覆盖已有值,也不放宽互斥与必填——改名不等于放宽规则。
+   */
+  normalizeArguments(args) {
+    const fill = (canonical: string, aliases: readonly string[]): void => {
+      if (args[canonical] !== undefined) return;
+      for (const alias of aliases) {
+        if (args[alias] === undefined) continue;
+        args[canonical] = args[alias];
+        delete args[alias];
+        return;
+      }
+    };
+    fill('path', ['file_path', 'filePath', 'filepath', 'file']);
+    fill('old_string', ['old_str', 'oldString']);
+    fill('new_string', ['new_str', 'newString']);
+    fill('line_start', ['lineStart']);
+    fill('line_end', ['lineEnd']);
+    fill('expected_hash', ['expectedHash', 'hash']);
+    fill('replacements', ['edits']);
+    const items = args.replacements;
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const entry = item as Record<string, unknown>;
+        if (entry.old_string === undefined && entry.old !== undefined) {
+          entry.old_string = entry.old;
+          delete entry.old;
+        }
+        if (entry.new_string === undefined && entry.new !== undefined) {
+          entry.new_string = entry.new;
+          delete entry.new;
+        }
+      }
+    }
   },
   async execute(args, ctx) {
     const file = String(args.path);
