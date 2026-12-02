@@ -10,7 +10,7 @@ export type ModelPresetDetail = WorkPresetFile;
 
 type AgentEnvelope = { type: string; event?: string; requestId?: string; payload?: Record<string, unknown>; error?: string };
 type Project = { id: string; name: string; root: string; branch: string; auto?: boolean; sessionCount?: number };
-type Task = { id: string; projectId: string; title: string; status: string; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: { title: string; done: number; total: number; allDone: boolean } };
+type Task = { id: string; projectId: string; title: string; status: string; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: { title: string; done: number; total: number; allDone: boolean }; executionMode?: 'single' | 'supervisor'; runId?: string };
 type ProjectState = { version: 1; projects: Project[]; selectedProjectId: string; tasks: Task[]; selectedTaskId?: string };
 type GitTarget = { taskId?: string; projectId?: string; repoRoot?: string; force?: boolean };
 /** 历史视图一行：字段与 git.ts 的 GitCommitSummary 对齐。 */
@@ -271,6 +271,24 @@ contextBridge.exposeInMainWorld('mocode', {
     const listener = (_event: IpcRendererEvent, payload: AgentEnvelope) => callback(payload);
     ipcRenderer.on('work:agent-event', listener);
     return () => ipcRenderer.removeListener('work:agent-event', listener);
+  },
+  /**
+   * Super Agent 控制面命令（lane_turn / prepare_integration / integrate_apply …）。
+   * 回合消息仍走 send()，这里只承载「控制 Run」这一层。
+   */
+  supervisorControl: (value: Record<string, unknown>): Promise<{ ok: boolean; message?: string }> =>
+    ipcRenderer.invoke('work:supervisor-control', value),
+  /**
+   * Super Agent 的编排投影（总控卡 / 协作 Inspector 只读这一份）。
+   *
+   * 为什么另开一个通道而不是塞进 agent-event：这条通道只有「整个 Run 的现状」，
+   * 与逐条流式事件无关；混进 agent-event 会让 handleAgentEvent 的穷举分派多出一堆
+   * 与当前轮次无关的分支。
+   */
+  onSupervisorState: (callback: (panel: unknown) => void): (() => void) => {
+    const listener = (_event: IpcRendererEvent, payload: unknown) => callback(payload);
+    ipcRenderer.on('work:supervisor-state', listener);
+    return () => ipcRenderer.removeListener('work:supervisor-state', listener);
   },
   scheduleList: (): Promise<unknown[]> => ipcRenderer.invoke('work:schedule-list'),
   scheduleSave: (payload: Record<string, unknown>): Promise<unknown> => ipcRenderer.invoke('work:schedule-save', payload),

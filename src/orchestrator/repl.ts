@@ -7,8 +7,9 @@
 //     鼠标滚轮、边看输出边打下一句（Enter 入队）、Ctrl+G 多行面板、Ctrl+C 中断；
 //   - 状态行：`setStatusBase` + `enterRunningMode` 的 spinner/走时心跳。
 //
-// 早期版本把运行态交互自己写了一遍（只认 Ctrl+C），结果是模型在跑的那几十秒里输出区
-// **完全没法滚动**——恰恰是最需要翻看的时候。复用而不是重写，是这里唯一正确的选择。
+// 本文件现在只是**终端适配器**：会话内核（history、回合串行、唤醒、保存）在
+// `./conversation.ts`，App 的 `mocode-supervisor-host` 用同一份。这里只负责
+// 输入框、流式渲染与状态行——不碰「什么算一轮」这类语义。
 //
 // 为什么不复用 repl/runtime.ts 的主循环：那条路径绑定了斜杠命令树、工具路由、回滚轮次、
 // 记忆反思、MCP 加载等一大堆为「编码会话」服务的东西。这里需要的是「一个受约束的对话 +
@@ -16,8 +17,6 @@
 
 import { stdin, stdout } from 'node:process';
 import { config } from '../config/index.js';
-import { createAgentRuntimeContext } from '../agent/runtime-context.js';
-import { createRuntime, type Runtime } from '../runtime/index.js';
 import { ui } from '../ui/theme.js';
 import * as layout from '../ui/layout.js';
 import { padEndDisplay, summarizeToolCall, truncateDisplay } from '../ui/render.js';
@@ -30,13 +29,10 @@ import {
   waitForRunningComposer,
 } from '../repl/running-input.js';
 import { collectQueryHistory } from '../session/query-history.js';
-import { SupervisorRuntime, type SupervisorNotice } from './supervisor.js';
+import { SupervisorConversation } from './conversation.js';
 import { terminalAutoOpenEnabled } from './terminal.js';
-import { createSupervisorTools } from './tools.js';
-import { buildSupervisorPrompt } from './supervisor-prompt.js';
-import type { ChatMessage } from '../llm/index.js';
+import type { SupervisorNotice, SupervisorRuntime } from './supervisor.js';
 import type { AgentHooks } from '../agent/run-contracts.js';
-import type { Tool } from '../tools/types.js';
 
 export interface SupervisorChatOptions {
   /** Supervisor cwd：默认工作区与 `supervise` 的 --sandbox-root。 */
@@ -139,21 +135,6 @@ export function handleLocalCommand(line: string, supervisor: SupervisorRuntime):
   }
 }
 
-/** 把 `tools` 转成 OpenAI schema 列表（与 run-coordinator 里同一套映射）。 */
-function schemasOf(tools: readonly Tool[]): Array<{
-  type: 'function';
-  function: { name: string; description: string; parameters: Record<string, unknown> };
-}> {
-  return tools.map((tool) => ({
-    type: 'function' as const,
-    function: {
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    },
-  }));
-}
-
 function echoUser(lines: readonly string[]): void {
   const cols = layout.getGeo().cols;
   const text = lines
@@ -189,57 +170,6 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
     return 1;
   }
 
-  const supervisor = new SupervisorRuntime({
-    root: options.root,
-    scanRoots: options.scanRoots,
-    onNotice: writeNotice,
-    /**
-     * 静默唤醒：后台一波活落定（队列跑空 / Run 终态 / 有人等审批）时，控制面把一条
-     * **真实用户消息**推给我们。它不进输入框让人按 Enter，而是排队等输入框空着时自动发出
-     * ——见下面 promptWithSlashMenu 的 takeExternalTurn。
-     *
-     * 为什么不让控制面替模型做决定：唤醒只是一次真实回合，读快照、汇报、问人还是继续派活
-     * 全由模型判断；去重（同一份状态只叫一次）在 SupervisorRuntime 里做。
-     */
-    onWake: (wake) => {
-      wakeQueue.push(wake.prompt);
-      // 底栏立刻反映「有后台话等我接手」——否则用户只看到任务完成，不知道谁会动。
-      latestActivity = { taskId: wake.runId, text: `后台唤醒 · ${wake.reason}` };
-      refreshStatusBase();
-      layout.drawStatusBar();
-    },
-    worker: options.worker,
-    // 默认开窗（可用 --no-terminal / MOCODE_SUPERVISE_NO_TERMINAL=1 关）：
-    // 「执行画面进独立终端」是入口的默认体验，库对象自己不做这个决定。
-    watchTerminals: options.watchTerminals ?? terminalAutoOpenEnabled(),
-    ...(options.openTerminal ? { openTerminal: options.openTerminal } : {}),
-  });
-  const tools = createSupervisorTools(supervisor);
-  const toolSchemas = schemasOf(tools);
-  const allowed = new Set(tools.map((tool) => tool.name));
-
-  // 独立 Runtime：自己的工具表（只有控制面工具）、自己的会话目录（supervisor cwd 下）。
-  const context = createAgentRuntimeContext({
-    tools,
-    sandboxRoot: options.root,
-    initialMode: 'auto',
-  });
-  const runtime: Runtime = createRuntime({ context });
-  await runtime.start();
-  const sessionId = runtime.session.create();
-
-  const workspaces = supervisor.workspaces({ includeSessions: false });
-  const history: ChatMessage[] = [
-    {
-      role: 'system',
-      content: buildSupervisorPrompt({ root: options.root, workspaceCount: workspaces.length }),
-    },
-  ];
-  /** Ctrl+R / Ctrl+P 历史搜索候选：当前对话发过的句子（不进模型）。 */
-  const queryHistory: string[] = [];
-
-  let lastUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
-
   /**
    * 最近一条执行态消息（`activity` 通道）。只占底栏一行，**不进正文**——
    * Worker 每几百毫秒来一条 `tool: read_file`，写进正文就是刷屏。
@@ -247,7 +177,7 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
   let latestActivity: { taskId: string; text: string } | undefined;
 
   /**
-   * 后台唤醒排的队（`SupervisorRuntime.onWake` 推入）。
+   * 后台唤醒排的队（内核的 `onWake` 推入）。
    *
    * 为什么不立刻跑一轮：唤醒到达时可能正有一轮在跑，也可能人正在打字。输入框那条
    * 第二输入源（`takeExternalTurn`）只在**空输入框**里取，所以这里的语义天然是
@@ -257,6 +187,43 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
    * 多条同时到达时合并成一条：五个 Run 同时跑完，合成一次查收比五次更清楚。
    */
   const wakeQueue: string[] = [];
+  /** 唤醒登记：只用于回显样式（唤醒不是人打的字）。 */
+  let wakeText: string | null = null;
+
+  let refreshStatusBase = (): void => undefined;
+
+  const conversation = await SupervisorConversation.create({
+    root: options.root,
+    ...(options.scanRoots ? { scanRoots: options.scanRoots } : {}),
+    ...(options.worker ? { worker: options.worker } : {}),
+    // 默认开窗（可用 --no-terminal / MOCODE_SUPERVISE_NO_TERMINAL=1 关）：
+    // 「执行画面进独立终端」是入口的默认体验，库对象自己不做这个决定。
+    watchTerminals: options.watchTerminals ?? terminalAutoOpenEnabled(),
+    ...(options.openTerminal ? { openTerminal: options.openTerminal } : {}),
+    onNotice: writeNotice,
+    /**
+     * 静默唤醒：后台一波活落定（队列跑空 / Run 终态 / 有人等审批）时，内核把一条
+     * **真实用户消息**交过来。它不进输入框让人按 Enter，而是排队等输入框空着时自动发出
+     * ——见下面 promptWithSlashMenu 的 takeExternalTurn。
+     *
+     * 为什么不替模型做决定：唤醒只是一次真实回合，读快照、汇报、问人还是继续派活
+     * 全由模型判断；去重（同一份状态只叫一次）在内核里做。
+     */
+    onWake: (wake) => {
+      wakeQueue.push(wake.prompt);
+      // 底栏立刻反映「有后台话等我接手」——否则用户只看到任务完成，不知道谁会动。
+      latestActivity = { taskId: wake.runId, text: `后台唤醒 · ${wake.reason}` };
+      refreshStatusBase();
+      layout.drawStatusBar();
+    },
+  });
+
+  const supervisor = conversation.supervisor;
+  const workspaces = supervisor.workspaces({ includeSessions: false });
+  /** Ctrl+R / Ctrl+P 历史搜索候选：当前对话发过的句子（不进模型）。 */
+  const queryHistory: string[] = [];
+
+  let lastUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
 
   /**
    * 状态行右段：在跑的 Run 数 + 待决审批数 + 最近一条执行态。
@@ -271,13 +238,14 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
     const runChip = `${ui.dim}${runs} run${runs === 1 ? '' : 's'}${ui.reset}`;
     const approvalChip =
       approvals > 0 ? ` ${ui.yellow}? ${approvals} approval${approvals === 1 ? '' : 's'}${ui.reset}` : '';
+    const queued = conversation.queuedTurns > 0 ? ` ${ui.dim}${conversation.queuedTurns} queued${ui.reset}` : '';
     const activityChip = latestActivity
       ? ` ${ui.dim}◐ ${latestActivity.taskId} ${truncateDisplay(latestActivity.text, 36)}${ui.reset}`
       : '';
-    return `${runChip}${approvalChip}${activityChip}`;
+    return `${runChip}${approvalChip}${queued}${activityChip}`;
   };
 
-  const refreshStatusBase = (): void => {
+  refreshStatusBase = (): void => {
     layout.setStatusBase({
       model: config.model,
       contextBar: statusChips(),
@@ -327,7 +295,6 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
    * 读的时候走一次函数调用：这个变量只在输入框闭包里被赋值，直接读会让控制流分析
    * 把它窄化成 `null`（closure 赋值不算数），于是 `!== null` 分支成了 `never`。
    */
-  let wakeText: string | null = null;
   const pendingWake = (): string | null => wakeText;
   try {
     for (;;) {
@@ -422,45 +389,25 @@ export async function runSupervisorChat(options: SupervisorChatOptions): Promise
       };
 
       try {
-        const result = await runtime.run({
-          turn: 'new',
-          turnLabel: line.split('\n')[0]?.slice(0, 40),
-          history,
-          userInput: line,
-          hooks,
-          signal,
-          toolsOverride: toolSchemas,
-          runtimeAllowedToolNames: allowed,
-          // 编排快照走 ephemeral 段：每轮重新生成、不写回 history，历史里不留过期快照。
-          memoryRecall: supervisor.snapshot(),
-          suppressSessionState: true,
-        });
-        lastUsage = result.usage;
-      } catch (error) {
-        if (signal.aborted) {
+        const outcome = await conversation.turn(line, hooks, signal);
+        if (outcome.usage) lastUsage = outcome.usage;
+        if (outcome.aborted) {
           layout.contentWrite(`${ui.dim}  (interrupted)${ui.reset}\n`);
-        } else {
-          const message = error instanceof Error ? error.message : String(error);
-          layout.contentWrite(`${ui.red}supervisor error${ui.reset} ${message}\n`);
+        } else if (!outcome.ok) {
+          layout.contentWrite(`${ui.red}supervisor error${ui.reset} ${outcome.error ?? 'unknown error'}\n`);
         }
       } finally {
         stopRunningListener();
         layout.setLiveUsage(undefined);
       }
 
-      try {
-        runtime.session.save(history, sessionId, queryHistory);
-      } catch {
-        // 落盘失败不阻断对话
-      }
       refreshStatusBase();
       layout.drawStatusBar();
       layout.contentWrite('\n');
     }
   } finally {
     // 只交还控制器租约：在跑的 Run 留在盘上，`mocode supervise resume <id>` 可续。
-    supervisor.shutdown();
-    await runtime.close();
+    await conversation.close();
   }
   return 0;
 }

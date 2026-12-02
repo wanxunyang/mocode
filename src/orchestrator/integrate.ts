@@ -342,7 +342,7 @@ export function integrateRun(
  * （reducer 会拒绝任何追加）。落在 `artifacts/integration.jsonl`，一合一行，便于事后追溯。
  */
 export function appendIntegrationLog(file: string, result: IntegrateResult): void {
-  const record = {
+  const record: IntegrationLogRecord = {
     at: new Date().toISOString(),
     runId: result.plan.runId,
     applied: result.applied,
@@ -356,10 +356,49 @@ export function appendIntegrationLog(file: string, result: IntegrateResult): voi
         error: lane.error,
       })),
     })),
+    // warnings 必须落盘：App 的验收视图只在「这一版计划还有哪些提醒」里判断要不要拦人，
+    // 只把结论写进日志而不写提醒，事后就再也无法解释为什么当时没合。
+    warnings: result.plan.warnings,
     results: result.results,
   };
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8');
+}
+
+/** 一次集成记录的持久形态；`warnings` 是后加字段，旧记录没有时按空数组读。 */
+export interface IntegrationLogRecord {
+  at: string;
+  runId: string;
+  applied: boolean;
+  targets: Array<{
+    workspaceRoot: string;
+    lanes: Array<{ laneId: string; mode: string; status: string; files: string[]; error?: string }>;
+  }>;
+  warnings?: string[];
+  results: Array<{ workspaceRoot: string; status: string; files: string[]; error?: string }>;
+}
+
+/**
+ * 读 `integration.jsonl` 的最后一条记录。文件缺失/尾部损坏都返回 undefined：
+ * 它是事后追溯，不该让「读不到历史」阻断当前验收。
+ */
+export function readLastIntegration(file: string): IntegrationLogRecord | undefined {
+  let content: string;
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const lines = content.split('\n').filter((line) => line.trim());
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    try {
+      const parsed = JSON.parse(lines[index]) as IntegrationLogRecord;
+      if (parsed && typeof parsed.runId === 'string') return parsed;
+    } catch {
+      // 尾部半行（写入中崩溃）：继续往前找，找不到就当作没有记录。
+    }
+  }
+  return undefined;
 }
 
 const STATUS_LABEL: Record<IntegrateLaneStatus, string> = {

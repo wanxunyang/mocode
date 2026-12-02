@@ -824,6 +824,8 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  * 白字落在浅底上就直接消失（实测壁纸态下按钮文字读不出来）。 */
 :root[data-wallpaper="on"] .changes-bar-card,
 :root[data-wallpaper="on"] .plan-card,
+:root[data-wallpaper="on"] .sv-card,
+:root[data-wallpaper="on"] .sv-detail,
 :root[data-wallpaper="on"] .jump-to-latest,
 :root[data-wallpaper="on"] .empty-chip,
 :root[data-wallpaper="on"] .message-editor-actions button {
@@ -1018,7 +1020,12 @@ textarea::placeholder { color: var(--text-subtle); }
 .permission-button.is-auto { background: var(--color-accent-soft); color: var(--color-accent-ink); }
 .permission-button.is-auto .icon { color: inherit; }
 .permission-button:disabled { opacity: 0.65; cursor: default; }
-.permission-label, .mode-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 执行方式按钮：选中 Super Agent 时用主题色强调 —— 这一条决定整件事怎么干，
+ * 比「默认权限」重要得多，不能和它长得一模一样。 */
+.agent-mode-button.is-super { background: var(--color-accent-soft); color: var(--color-accent-ink); border-color: transparent; }
+.agent-mode-button.is-super .icon { color: inherit; }
+.agent-mode-button:disabled.is-super { opacity: 1; cursor: default; }
+.permission-label, .mode-label, .agent-mode-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-button { max-width: 220px; }
 @container (max-width: 380px) {
   .permission-button { max-width: 112px; }
@@ -3250,3 +3257,127 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 :root[data-wallpaper="on"] .schedule-seg {
   background-color: color-mix(in oklab, var(--surface-raised) 40%, transparent);
 }
+/* ── Super Agent 固定总控卡 ─────────────────────────────────────
+ * 位置：`.thread` 顶部、#conversation 之外 —— 整件事的推进状态不随会话滚走。
+ *
+ * 为什么头部只有一行：它常驻在会话上方，每多一行就永久少掉一行正文的高度。
+ * 于是信息严格按「现在在干什么」→「几个任务、几个在等」→「最该点的那一个」排列，
+ * 任务清单默认只露 3 条，完整列表进右侧「协作」。
+ *
+ * 动效纪律（与设计文档 §3 一致）：只有 running 的相位点做低频呼吸；
+ * pending / waiting 一律静止 —— 让「在等」看起来像「在跑」是最容易骗到用户的错。 */
+.supervisor-card { flex: 0 0 auto; width: 100%; margin-top: var(--space-sm); padding: 0 max(0px, calc(var(--gutter-x) - 10px)) 0 var(--gutter-x); }
+.supervisor-card.hidden { display: none; }
+.workspace:has(> #empty-state:not(.hidden)) .supervisor-card { display: none; }
+.supervisor-card.is-entering .sv-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
+
+.sv-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
+
+/* 头部：一行。相位点 / 一句话现状 / 计数 / 最该做的动作 / 详情 / 展开 / 关闭。 */
+.sv-head { display: flex; align-items: center; gap: var(--space-xs); min-height: 34px; padding: 5px var(--space-2xs) 5px var(--space-sm); }
+.sv-phase-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--color-accent); }
+.sv-card[data-tone="waiting"] .sv-phase-dot { background: var(--color-warn); }
+.sv-card[data-tone="ready"] .sv-phase-dot { background: var(--color-success); }
+.sv-card[data-tone="done"] .sv-phase-dot { background: var(--color-success); }
+.sv-card[data-tone="failed"] .sv-phase-dot { background: var(--color-warn); }
+.sv-card[data-tone="thinking"] .sv-phase-dot { background: var(--color-accent); animation: sv-breathe 1.9s var(--ease-out) infinite; }
+/* 只有「真的有任务在跑」才呼吸：pending / awaiting_user 不得装成正在工作。 */
+.sv-card[data-tone="running"] .sv-phase-dot { animation: sv-breathe 2.4s var(--ease-out) infinite; }
+@keyframes sv-breathe {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklch, currentColor 42%, transparent); opacity: 1; }
+  70% { box-shadow: 0 0 0 5px transparent; opacity: 0.55; }
+  100% { box-shadow: 0 0 0 0 transparent; opacity: 1; }
+}
+.sv-phase { flex: 0 0 auto; color: var(--color-ink); font-size: var(--text-xs); font-weight: 500; }
+.sv-counts { flex: 0 0 auto; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
+.sv-now { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-subtle); font-size: var(--text-2xs); }
+.sv-now::before { content: "▸"; margin-right: 4px; color: var(--text-subtle); }
+/* 主动作：整张卡唯一的高饱和元素。它是「现在最该点的那一下」，不是一排并列按钮。 */
+.sv-primary { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 9px; border-radius: var(--radius-full); background: var(--color-accent); color: var(--text-on-accent); font-size: var(--text-2xs); font-weight: 500; white-space: nowrap; transition: background var(--dur-micro) var(--ease-out); }
+.sv-primary:hover { background: var(--color-accent-hover); }
+.sv-primary .icon { width: 12px; height: 12px; }
+/* waiting / ready / failed 的主动作换 warn / success 色：颜色本身就是「为什么现在该点它」。 */
+.sv-card[data-tone="waiting"] .sv-primary { background: var(--color-warn); color: var(--text-on-accent); }
+.sv-card[data-tone="ready"] .sv-primary { background: var(--color-success); color: var(--text-on-accent); }
+.sv-card[data-tone="failed"] .sv-primary { background: color-mix(in oklch, var(--color-warn) 88%, #b4472f); color: var(--text-on-accent); }
+.sv-more { flex: 0 0 auto; height: 22px; padding: 0 8px; border-radius: var(--radius-sm); color: var(--text-muted); font-size: var(--text-2xs); }
+.sv-more:hover { background: var(--surface-hover); color: var(--text-strong); }
+.sv-toggle, .sv-dismiss { flex: 0 0 auto; width: 22px; height: 22px; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-subtle); }
+.sv-toggle .icon, .sv-dismiss .icon { width: 13px; height: 13px; }
+.sv-toggle:hover, .sv-dismiss:hover { background: var(--surface-press); color: var(--text-strong); }
+.sv-toggle .icon { transition: transform var(--dur-micro) var(--ease-out); }
+.sv-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+
+/* 任务清单：每行 = 轨道 / 状态点 / 标题+一行现状 / 详情入口。
+ * 轨道段只画在「这一项依赖上一项」的行上（sv-rail.is-chained），这就是全部的依赖表达 ——
+ * 不画 DAG、不做箭头动画，用户读到的是「这一项在等上面那一项」。 */
+.sv-tasks { padding: 0 var(--space-2xs) var(--space-2xs); }
+.sv-tasks.hidden { display: none; }
+.sv-task { position: relative; display: flex; align-items: center; gap: var(--space-xs); padding: 3px var(--space-2xs) 3px 0; }
+.sv-rail { position: absolute; left: 5px; top: -6px; width: 1px; height: 8px; background: transparent; }
+.sv-rail.is-chained { background: var(--border-strong); }
+.sv-dot { flex: 0 0 8px; width: 8px; height: 8px; margin-left: 1px; border-radius: var(--radius-full); background: var(--border-strong); }
+.sv-task[data-tone="running"] .sv-dot { background: var(--color-accent); }
+.sv-task[data-tone="waiting"] .sv-dot { background: var(--color-warn); }
+.sv-task[data-tone="done"] .sv-dot { background: var(--color-success); }
+.sv-task[data-tone="failed"] .sv-dot { background: var(--color-warn); }
+.sv-task[data-tone="pending"] .sv-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+.sv-task-body { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: var(--space-xs); }
+.sv-task-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); font-size: var(--text-xs); }
+.sv-task[data-tone="done"] .sv-task-title { color: var(--color-subtle); }
+.sv-task-line { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-subtle); font-size: var(--text-2xs); }
+.sv-task[data-tone="waiting"] .sv-task-line { color: var(--color-warn); }
+.sv-task[data-tone="failed"] .sv-task-line { color: var(--color-warn); }
+.sv-handoff { display: inline-grid; place-items: center; width: 12px; height: 12px; margin-left: 4px; color: var(--color-success); }
+.sv-handoff .icon { width: 11px; height: 11px; }
+.sv-task-open { flex: 0 0 auto; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--text-subtle); opacity: 0; transition: opacity var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out); }
+.sv-task:hover .sv-task-open, .sv-task-open:focus-visible { opacity: 1; }
+.sv-task-open:hover { background: var(--surface-press); color: var(--text-strong); }
+.sv-task-open .icon { width: 12px; height: 12px; }
+
+/* 底部一行：只在「可合入 / 已合入 / 有冲突」时出现。逐 lane 列出是硬要求 ——
+ * integrateRun 顶层成功不代表每个 lane 都成功，只写一句「合入成功」等于撒谎。 */
+.sv-foot { display: flex; align-items: center; gap: var(--space-2xs); padding: 4px var(--space-sm) 5px; border-top: var(--rule-soft); color: var(--color-subtle); font-size: var(--text-2xs); }
+.sv-foot[data-tone="ready"] { color: var(--color-success); }
+.sv-foot[data-tone="done"] { color: var(--color-subtle); }
+.sv-foot[data-tone="failed"] { color: var(--color-warn); }
+.sv-lanes { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.sv-lane { padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-sunken); color: var(--text-muted); font-family: var(--font-outlier); }
+.sv-lane.is-bad { background: color-mix(in oklch, var(--color-warn) 18%, transparent); color: var(--color-warn); }
+.sv-foot-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Inspector「协作」视图 ────────────────────────────────────
+ * 与计划面板的分工：这里是**完整清单 + 单个任务的交付详情**，卡片那边只露最该看的三条。 */
+.sv-board { display: flex; flex-direction: column; gap: var(--space-sm); }
+.sv-board-group h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; color: var(--color-subtle); font-size: var(--text-2xs); font-weight: 500; letter-spacing: 0.02em; }
+.sv-board-group h4 b { color: var(--text-muted); font-family: var(--font-outlier); font-weight: 500; }
+.sv-board-group ul { display: flex; flex-direction: column; }
+.sv-board-task { display: flex; align-items: center; gap: var(--space-xs); padding: 5px var(--space-2xs); border-radius: var(--radius-sm); cursor: pointer; }
+.sv-board-task:hover { background: var(--surface-hover); }
+.sv-board-task.is-selected { background: var(--color-accent-soft); }
+.sv-board-task[data-tone="running"] .sv-dot { background: var(--color-accent); }
+.sv-board-task[data-tone="waiting"] .sv-dot { background: var(--color-warn); }
+.sv-board-task[data-tone="done"] .sv-dot { background: var(--color-success); }
+.sv-board-task[data-tone="failed"] .sv-dot { background: var(--color-warn); }
+.sv-board-task[data-tone="pending"] .sv-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--border-strong); }
+
+.sv-detail { display: flex; flex-direction: column; gap: var(--space-2xs); margin-top: var(--space-xs); padding: var(--space-xs); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); }
+.sv-detail header { display: flex; align-items: center; gap: var(--space-xs); }
+.sv-detail header b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-ink); font-size: var(--text-xs); font-weight: 500; }
+.sv-detail-lane { margin-left: auto; flex: 0 0 auto; padding: 0 6px; border-radius: var(--radius-full); background: var(--surface-sunken); color: var(--text-muted); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+.sv-detail-objective, .sv-detail-summary { margin: 0; color: var(--text-default); font-size: var(--text-xs); line-height: 1.55; }
+.sv-detail-wait { margin: 0; color: var(--color-warn); font-size: var(--text-2xs); }
+.sv-detail-error { margin: 0; color: var(--color-warn); font-size: var(--text-2xs); }
+.sv-detail-files { display: flex; flex-wrap: wrap; gap: 4px; }
+.sv-file { padding: 1px 7px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+.sv-file:hover { background: var(--surface-hover); color: var(--text-strong); }
+.sv-detail-checks { display: flex; flex-direction: column; gap: 2px; }
+.sv-detail-checks li { display: flex; align-items: baseline; gap: var(--space-xs); font-size: var(--text-2xs); }
+.sv-detail-checks li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-family: var(--font-outlier); }
+.sv-detail-checks li b { flex: 0 0 auto; color: var(--color-success); font-weight: 500; }
+.sv-detail-checks li[data-status="failed"] b { color: var(--color-warn); }
+.sv-detail-checks li[data-status="not_reported"] b { color: var(--color-subtle); }
+.sv-detail-risks { display: flex; flex-direction: column; gap: 2px; padding-left: 14px; list-style: disc; color: var(--color-warn); font-size: var(--text-2xs); }
+.sv-detail footer { display: flex; gap: var(--space-2xs); margin-top: var(--space-2xs); }
+.sv-secondary { height: 24px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--text-default); font-size: var(--text-2xs); }
+.sv-secondary:hover { background: var(--surface-hover); color: var(--text-strong); }

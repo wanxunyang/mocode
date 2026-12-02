@@ -5,7 +5,8 @@
   "type": "module",
   "bin": {
     "mocode": "bin/mocode.js",
-    "mocode-agent-host": "bin/mocode-agent-host.js"
+    "mocode-agent-host": "bin/mocode-agent-host.js",
+    "mocode-supervisor-host": "bin/mocode-supervisor-host.js"
   },
   "files": [
     "dist",

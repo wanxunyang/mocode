@@ -103,6 +103,21 @@ export interface SupervisorOptions {
   watchTerminals?: boolean;
   /** 注入开窗（测试用）：默认走 `openTerminalWindow`。 */
   openTerminal?: (options: { title: string; args: string[]; cwd?: string }) => TerminalLaunchResult;
+  /**
+   * 每次派活后回调「落在了哪个 Run」。
+   *
+   * 为什么需要：`dispatch()` 的返回值是给人看的文本，App 要把自己的 taskId 绑到**结构化**
+   * 的 runId 上。让调用方解析文本是脆弱做法（改一句话就断），所以在这里明确回报。
+   * `created` 区分「新建了 Run」还是「追加到已有 Run」——重连与去重都靠这个标志。
+   */
+  onDispatch?: (info: { runId: string; workspaceRoot: string; taskId?: string; created: boolean }) => void;
+  /**
+   * 结构化的账本事件出口（App 宿主用）。
+   *
+   * 与 `onNotice` 并列而不是替代：`onNotice` 是给人读的一行字，状态机不能靠解析文案；
+   * 这里给的是**已落账**的事件与整份 Run，消费方自己投影。
+   */
+  onOrchestrationEvent?: (event: NewOrchestrationEvent, run: OrchestrationRun, workspaceRoot: string) => void;
 }
 
 export interface DispatchInput {
@@ -235,6 +250,8 @@ export class SupervisorRuntime {
   private readonly onWake: (wake: SupervisorWake) => void;
   private readonly workerFactory: () => WorkerExecutor;
   private readonly reviewFn?: (run: OrchestrationRun) => Promise<RunReview>;
+  private readonly onDispatch?: SupervisorOptions['onDispatch'];
+  private readonly onOrchestrationEvent?: SupervisorOptions['onOrchestrationEvent'];
   private workerInstance: WorkerExecutor | null = null;
   private readonly managed = new Map<string, ManagedRun>();
   /** runId → 最近一次进度消息时刻（节流用）。 */
@@ -276,6 +293,8 @@ export class SupervisorRuntime {
           ? new LaneReplExecutor(options.openTerminal ? { openTerminal: options.openTerminal } : {})
           : new HostWorkerExecutor());
     this.reviewFn = options.review;
+    this.onDispatch = options.onDispatch;
+    this.onOrchestrationEvent = options.onOrchestrationEvent;
   }
 
   private worker(): WorkerExecutor {
@@ -535,7 +554,9 @@ export class SupervisorRuntime {
         allow: input.allow,
         deny: input.deny,
       });
-      return this.enqueue(store, workspaceRoot, task);
+      const note = this.enqueue(store, workspaceRoot, task);
+      this.onDispatch?.({ runId: store.current.id, workspaceRoot, taskId: task.id, created: false });
+      return note;
     }
 
     const live = listOrchestrations(workspace).find((run) => isRunLive(run));
@@ -554,6 +575,7 @@ export class SupervisorRuntime {
         deny: input.deny,
       });
       const note = this.enqueue(store, workspace, task);
+      this.onDispatch?.({ runId: store.current.id, workspaceRoot: workspace, taskId: task.id, created: false });
       return `Reused the live run in ${workspace} instead of starting a new one.\n${note}`;
     }
 
@@ -573,6 +595,7 @@ export class SupervisorRuntime {
     const runId = store.current.id;
     this.start(store, workspace);
     const lane = Object.values(store.current.lanes)[0];
+    this.onDispatch?.({ runId, workspaceRoot: workspace, taskId: definition.tasks[0]?.id, created: true });
     return (
       `Started run ${runId} in ${workspace}.\n` +
       `${laneLine(store.current, lane.id)}\n` +
@@ -736,7 +759,12 @@ export class SupervisorRuntime {
       store,
       this.worker(),
       {
-        onEvent: (event, run) => this.notify(event, run, workspaceRoot),
+        onEvent: (event, run) => {
+          this.notify(event, run, workspaceRoot);
+          // 先驱动人话出口，再给结构化出口：两者都是「已落账之后」的观察者，
+          // 顺序固定才不会出现「界面先收到快照、后收到通知」这类倒挂。
+          this.onOrchestrationEvent?.(event, run, workspaceRoot);
+        },
       },
       { pollMs: 300, ...(this.reviewFn ? { review: this.reviewFn } : {}) },
     );

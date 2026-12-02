@@ -190,6 +190,16 @@ export interface OrchestrationTask {
   error?: string;
   output?: TaskHandoff;
   /**
+   * 确定性的「为什么在等」：`task.deferred` 写入槽位/租约/冲突原因，任务开始或结束时清除。
+   *
+   * 与 `lastEvent` 分开是因为 `lastEvent` 会被进度消息覆盖，而「被谁挡住」必须
+   * 在重启与刷新之后仍然读得到——否则界面只能显示一句笼统的「在等」。
+   */
+  waiting?: {
+    reason: 'lane_busy' | 'workspace_lease' | 'scope_overlap';
+    blockedBy?: string;
+  };
+  /**
    * 这条任务的「人工介入」请求（工具审批 / ask_human），按 approvalId 索引。
    * 存在的意义是在 Worker 卡住等人时，控制面（status / 工作台 / 对话）能看见「它在问什么」，
    * 并把人的回答送回同一个 Host 进程。`resolved` 一旦落定就只读留档，供事后审计。

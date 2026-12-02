@@ -34,6 +34,21 @@ import type { EmbeddingAction, EmbeddingOperation, EmbeddingSettingsResult, Embe
 import { parsePlan, planForRestore, type PlanSnapshot } from '../plan.js';
 import { pendingByProject, pendingTasks } from '../attention.js';
 import { planPanelHtml } from './plan-panel.js';
+import {
+  applySupervisorPanel,
+  approvalPayloadFor,
+  dismissSupervisorCard,
+  dropSupervisorPanel,
+  executionModeOf,
+  reviveSupervisorCard,
+  supervisorDismissed,
+  supervisorExpanded,
+  supervisorPanel,
+  toggleSupervisorExpanded,
+  type SupervisorPanelState,
+} from './supervisor-state.js';
+import { supervisorBoardHtml, supervisorCardHtml, type SupervisorViewLabels } from './supervisor-view.js';
+import type { RunView } from '@mocode/protocol/supervisor';
 // 一轮跑完后摆在会话下方的「本轮改动」长条列表（结构纯函数，事件与语言由本文件提供）。
 import { changesBarHtml, type ChangesBarFile, type ChangesBarLabels } from './changes-bar.js';
 // 「检查」面板把 `pm run x` 拼成命令行：与主进程用同一份纯函数，避免两处拼法漂移。
@@ -141,6 +156,8 @@ function applyLanguage(): void {
   refreshBrowserPanelLabels();
   refreshTerminalLabels();
   refreshDocViewLabels();
+  // 总控卡的文字全部是按当时语言写死的，换语言必须整张重画（与计划面板同一处理）。
+  syncSupervisorUi();
   if (!inspector.classList.contains('hidden')) {
     if (activeInspectorTab === 'source') reopenSourceControl(inspectorContent);
     // 历史视图要原地重绘：refreshInspector 会从仓库列表重来，把用户正在看的
@@ -161,7 +178,7 @@ type Project = { id: string; name: string; root: string; branch: string; auto?: 
 type ProjectSession = { id: string; createdAt: string; model: string; firstUser: string; lastActiveAt?: string };
 /** 各空间最近会话的批量快照（work:space-recent-sessions 的返回项）。 */
 type SpaceRecentSessions = Array<{ projectId: string; sessions: ProjectSession[] }>;
-type Task = { id: string; projectId: string; title: string; status: TaskStatus; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: TaskPlanProgress };
+type Task = { id: string; projectId: string; title: string; status: TaskStatus; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: TaskPlanProgress; executionMode?: 'single' | 'supervisor'; runId?: string };
 /** 侧栏任务行显示的计划进度（主进程写入，见 updateTaskFromAgent）。 */
 type TaskPlanProgress = { title: string; done: number; total: number; allDone: boolean };
 type WorkState = { version: 1; projects: Project[]; selectedProjectId: string; tasks: Task[]; selectedTaskId?: string };
@@ -352,6 +369,10 @@ declare global {
       /** 面板命令（会话/回滚/改动/用量/记忆/设置）；id 由渲染层生成，回执经 onAgentEvent 同 id 返回。 */
       panel: (value: Record<string, unknown>) => Promise<{ ok: boolean; id?: string; message?: string }>;
       onAgentEvent: (callback: (event: AgentEnvelope) => void) => () => void;
+      /** Super Agent 控制面（attach / lane_turn / prepare_integration / integrate_apply）。 */
+      supervisorControl: (value: Record<string, unknown>) => Promise<{ ok: boolean; message?: string }>;
+      /** 编排投影（总控卡与协作 Inspector 的唯一数据源）。 */
+      onSupervisorState: (callback: (panel: SupervisorPanelState) => void) => () => void;
       onState: (callback: (state: WorkState) => void) => () => void;
       /** ── 浏览器面板（页面是主进程的 WebContentsView，这里只送 bounds 与命令）── */
       browserShow: (payload: { projectId?: string; bounds: { x: number; y: number; width: number; height: number } }) => Promise<{ ok: boolean; message?: string }>;
@@ -389,6 +410,10 @@ const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
 const composerQueue = $('#composer-queue');
 const permissionButton = $('#permission-button') as HTMLButtonElement;
+const executionModeButton = $('#execution-mode-button') as HTMLButtonElement;
+const executionModeMenu = $('#execution-mode-menu') as HTMLElement;
+const executionModeLabel = executionModeButton.querySelector('.agent-mode-label') as HTMLElement;
+const executionModeItems = Array.from(executionModeMenu.querySelectorAll<HTMLButtonElement>('[data-execution-mode]'));
 const permissionLabel = $('.permission-label');
 const permissionMenu = $('#permission-menu');
 const permissionItems = Array.from(permissionMenu.querySelectorAll<HTMLButtonElement>('[data-auto-approve]'));
@@ -414,7 +439,7 @@ let activeAssistant: HTMLElement | null = null;
 let activeTextBlock: HTMLElement | null = null;
 let attachments: Attachment[] = [];
 /** 检查器视图：一个视图只承载一个工具，由工具箱菜单切换（不再有页签条）。 */
-type InspectorTab = 'files' | 'source' | 'history' | 'browser' | 'terminal' | 'changes' | 'checks' | 'file';
+type InspectorTab = 'files' | 'source' | 'history' | 'browser' | 'terminal' | 'changes' | 'checks' | 'board' | 'file';
 let activeInspectorTab: InspectorTab = 'files';
 /**
  * 当前预览的文件路径（activeInspectorTab === 'file' 时的事实源）。
@@ -422,8 +447,8 @@ let activeInspectorTab: InspectorTab = 'files';
  * 没有它就没法复原用户正在看的那份文档。
  */
 let previewFilePath: string | null = null;
-type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
-const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false };
+type ComposerPreferences = { mode: HostMode; autoApprove: boolean; executionMode: 'single' | 'supervisor' };
+const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false, executionMode: 'single' };
 const composerPreferences = new Map<string, ComposerPreferences>();
 let submittingPrompt = false;
 
@@ -767,6 +792,213 @@ function planFromHistory(history: HistoryItem[] | undefined): PlanSnapshot | nul
  * 依据可判，只能无条件收起 —— 漏了这一步，上一条会话的计划长条会留在新会话的输入卡上方
  * （数据是对的，纯 DOM 残留，切一次会话才消失）。
  */
+/* ── Super Agent：固定总控卡 + 协作 Inspector ─────────────────
+ * 分工（为什么这样切）：
+ *   · supervisor-state.ts 只做状态归并与展示偏好，不碰 DOM；
+ *   · supervisor-view.ts 只做 markup，不读全局；
+ *   · 这里只负责「什么时候显示、按钮点了发什么命令」。
+ *
+ * 与计划面板的区别：计划面板是「这一轮做到第几步」，总控卡是「整件事推进到哪」。
+ * 两者可以同时存在（Supervisor 回合自己也调 plan_update）。
+ */
+const supervisorCard = $('#supervisor-card') as HTMLElement;
+/** 当前由 RunView 摆出来的审批 id：用来判断「该不该收起」而不重建整张卡。 */
+let supervisorApprovalShown: { taskId: string; approvalId: string } | null = null;
+
+function supervisorLabels(): SupervisorViewLabels {
+  return {
+    phase: {
+      coordinating: t('supervisor.phase.coordinating'),
+      executing: t('supervisor.phase.executing'),
+      attention: t('supervisor.phase.attention'),
+      waiting_user: t('supervisor.phase.waiting_user'),
+      ready: t('supervisor.phase.ready'),
+      previewing: t('supervisor.phase.previewing'),
+      integrated: t('supervisor.phase.integrated'),
+      failed: t('supervisor.phase.failed'),
+      stopped: t('supervisor.phase.stopped'),
+    },
+    counts: t('supervisor.counts'),
+    waitingOn: t('supervisor.waitingOn'),
+    idleLine: t('supervisor.idleLine'),
+    attention: t('supervisor.phase.attention'),
+    turnRunning: t('supervisor.turnRunning'),
+    actionAnswer: t('supervisor.action.answer'),
+    actionReview: t('supervisor.action.review'),
+    actionPreview: t('supervisor.action.preview'),
+    actionApply: t('supervisor.action.apply'),
+    actionDetail: t('supervisor.action.detail'),
+    actionRetry: t('supervisor.action.retry'),
+    actionAsk: t('supervisor.action.ask'),
+    actionTell: t('supervisor.action.tell'),
+    pendingMerge: t('supervisor.pendingMerge'),
+    merged: t('supervisor.merged'),
+    conflict: t('supervisor.conflict'),
+    expand: t('supervisor.expand'),
+    collapse: t('supervisor.collapse'),
+    dismiss: t('supervisor.dismiss'),
+    empty: t('supervisor.empty'),
+    activity: t('supervisor.action.detail'),
+  };
+}
+
+function viewingSupervisorTask(): Task | undefined {
+  const task = selectedTask();
+  return task && executionModeOf(task) === 'supervisor' ? task : undefined;
+}
+
+function hideSupervisorCard(): void {
+  supervisorCard.classList.add('hidden');
+  supervisorCard.innerHTML = '';
+}
+
+/**
+ * 总控卡与审批卡的唯一刷新点。
+ *
+ * 为什么审批也从这里摆：Supervisor 宿主不推 `approval_requested`（等待中的审批本来就在
+ * RunView 里），所以 App 侧必须从投影反推审批卡 —— 两套来源共用 `showApproval`，
+ * 不多写一份渲染。
+ */
+function syncSupervisorUi(): void {
+  const task = viewingSupervisorTask();
+  if (!task) {
+    hideSupervisorCard();
+    return;
+  }
+  const panel = supervisorPanel(task.id);
+  const view = panel?.view ?? null;
+  // 还没有投影、总控也没在跑 = 刚建出来还没派活：不占位置。
+  if (!view && !panel?.runningTurn) {
+    hideSupervisorCard();
+    return;
+  }
+  reviveSupervisorCard(task.id, view);
+  if (!view || supervisorDismissed(task.id)) {
+    hideSupervisorCard();
+  } else {
+    const entering = supervisorCard.classList.contains('hidden');
+    supervisorCard.innerHTML = supervisorCardHtml({
+      view,
+      labels: supervisorLabels(),
+      turnRunning: panel?.runningTurn === true,
+      expanded: supervisorExpanded(task.id),
+      dismissed: false,
+      maxRows: 3,
+    });
+    supervisorCard.classList.remove('hidden');
+    supervisorCard.classList.toggle('is-entering', entering);
+    bindSupervisorCard(task.id);
+  }
+  syncSupervisorApproval(task.id, view);
+  if (activeInspectorTab === 'board' && !inspector.classList.contains('hidden')) renderSupervisorBoard();
+}
+
+/** 卡片上的按钮：一个主行动 + 展开/收起/关闭 + 详情入口。 */
+function bindSupervisorCard(taskId: string): void {
+  for (const button of Array.from(supervisorCard.querySelectorAll<HTMLButtonElement>('[data-sv-action]'))) {
+    button.addEventListener('click', () => {
+      const action = button.dataset.svAction ?? '';
+      if (action === 'toggle') { toggleSupervisorExpanded(taskId); syncSupervisorUi(); return; }
+      if (action === 'dismiss') { dismissSupervisorCard(taskId); syncSupervisorUi(); return; }
+      if (action === 'detail') { openInspector('board'); return; }
+      runSupervisorAction(action, button.dataset.task);
+    });
+  }
+  for (const row of Array.from(supervisorCard.querySelectorAll<HTMLButtonElement>('[data-task-open]'))) {
+    row.addEventListener('click', () => openInspector('board'));
+  }
+}
+
+/**
+ * 卡片上的主动作。
+ *
+ * `preview` 有副作用（归档并关 lane），所以先弹一次确认，把「会关掉哪些 lane」说清楚；
+ * `apply` 带回预览凭证，凭证过期时宿主会返回 INTEGRATION_STALE，界面提示重新预览。
+ */
+function runSupervisorAction(action: string, taskId?: string): void {
+  const viewing = viewingTaskId();
+  if (!viewing) return;
+  const panel = supervisorPanel(viewing);
+  const runId = panel?.view?.runId;
+  if (action === 'answer') {
+    const payload = approvalPayloadFor(panel?.view ?? null);
+    if (payload) showApproval(viewing, payload, { expand: true });
+    return;
+  }
+  if (!runId) return;
+  if (action === 'review') { openInspector('board'); return; }
+  if (action === 'retry') { openInspector('board'); return; }
+  if (action === 'preview') {
+    const lanes = panel?.view?.lanes.filter((lane) => lane.state === 'open').length ?? 0;
+    if (!window.confirm(t('supervisor.previewConfirm', { n: lanes }))) return;
+    void window.mocode.supervisorControl({ type: 'supervisor_prepare_integration', runId });
+    return;
+  }
+  if (action === 'apply') {
+    const token = panel?.view?.integration?.previewToken;
+    if (!token) { void window.mocode.supervisorControl({ type: 'supervisor_prepare_integration', runId }); return; }
+    void window.mocode.supervisorControl({ type: 'supervisor_integrate_apply', runId, previewToken: token });
+  }
+}
+
+/**
+ * 投影里的待决审批 → 审批卡。
+ *
+ * 只在 `approvalId` 变了才重建：同一张卡被每个快照重画一次会让用户正在输入的答复丢字。
+ */
+function syncSupervisorApproval(taskId: string, view: RunView | null): void {
+  const payload = approvalPayloadFor(view);
+  const stream = streamFor(taskId);
+  const shown = supervisorApprovalShown;
+  if (!payload) {
+    stream.pendingApproval = null;
+    if (shown?.taskId === taskId) {
+      supervisorApprovalShown = null;
+      approvalPanel.classList.add('hidden');
+      approvalPanel.classList.remove('is-collapsed');
+      syncAttention();
+    }
+    return;
+  }
+  stream.pendingApproval = payload;
+  const approvalId = String(payload.approvalId ?? '');
+  if (shown?.taskId === taskId && shown.approvalId === approvalId) { syncAttention(); return; }
+  supervisorApprovalShown = { taskId, approvalId };
+  showApproval(taskId, payload);
+  syncAttention();
+}
+
+/** Inspector 的「协作」视图：整份任务清单 + 选中任务详情。 */
+function renderSupervisorBoard(): void {
+  const task = viewingSupervisorTask();
+  const panel = task ? supervisorPanel(task.id) : null;
+  inspectorTitle.textContent = t('supervisor.board');
+  inspectorContent.innerHTML = supervisorBoardHtml(panel?.view ?? null, supervisorLabels(), selectedBoardTask);
+  for (const row of Array.from(inspectorContent.querySelectorAll<HTMLElement>('.sv-board-task'))) {
+    row.addEventListener('click', () => {
+      selectedBoardTask = row.dataset.task ?? null;
+      renderSupervisorBoard();
+    });
+  }
+  for (const button of Array.from(inspectorContent.querySelectorAll<HTMLButtonElement>('[data-sv-file]'))) {
+    button.addEventListener('click', () => { const path = button.dataset.svFile; if (path) void previewFile(path); });
+  }
+  for (const button of Array.from(inspectorContent.querySelectorAll<HTMLButtonElement>('[data-sv-lane]'))) {
+    button.addEventListener('click', () => {
+      const lane = panel?.view?.tasks.find((item) => item.id === button.dataset.task)?.lane;
+      if (!lane || !panel?.view) return;
+      const kind = button.dataset.svLane === 'ask' ? 'ask' : 'tell';
+      // 定点纠偏必须带原文，否则宿主会拒绝空消息；这里从输入框取，用户看得见自己发的是什么。
+      const text = promptInput.value.trim();
+      if (!text) { showToast('info', t('supervisor.tellHint')); promptInput.focus(); return; }
+      void window.mocode.supervisorControl({ type: 'supervisor_lane_turn', runId: panel.view.runId, lane, kind, text });
+      showToast('info', t('supervisor.phase.executing'));
+    });
+  }
+}
+
+let selectedBoardTask: string | null = null;
+
 function hidePlanPanel(): void {
   planPanel.classList.add('hidden');
   planPanel.innerHTML = '';
@@ -2049,6 +2281,9 @@ function updateState(next: WorkState): void {
     && sourceControlKey() !== previousSourceControlKey) {
     void refreshSourceControl(inspectorContent);
   }
+  // 任务记录变了（首次落成 Super Agent、状态被投影改写）→ 总控卡与「执行方式」按钮跟着变。
+  syncSupervisorUi();
+  renderComposerPreferences();
 }
 
 /** 源代码管理面板的归属键：任务 + 空间。只有它变了才值得重拉仓库清单。 */
@@ -2079,6 +2314,8 @@ function clearWorkspace(): void {
   // 新建任务（startNewTask）只走 updateState + clearWorkspace、不经过 switchToTask，
   // 所以少了这一句，上一条会话的计划进度会残留到新会话上，切一次会话才消失。
   hidePlanPanel();
+  // 总控卡同理：它挂在 .thread 里，清 conversation 清不到；不收起就会残留上一条会话的编排状态。
+  hideSupervisorCard();
   updateContextUsage(null);
   refreshTokenUsage();
 }
@@ -3080,6 +3317,8 @@ async function openTask(taskId: string): Promise<void> {
 function dropTaskRuntime(taskId: string): void {
   streams.delete(taskId);
   composerPreferences.delete(taskId);
+  // 任务没了，编排投影与本地的展开/收起偏好也一起清：同 id 复用时不带上一张卡的 dismissed 状态。
+  dropSupervisorPanel(taskId);
   clearRunWatchdog(taskId);
   // 草稿跟着任务一起消失：留着的话，同 id 复用的任务会凭空冒出一段旧输入。
   drafts.delete(taskId);
@@ -4838,9 +5077,14 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
 }
 
 function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
+  const prefs = composerPreferencesFor(task.id);
   window.mocode.send({
     type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
-    ...composerPreferencesFor(task.id),
+    ...prefs,
+    // 执行方式只在「首次发送」时能选：主进程据此把任务记录钉死在 supervisor 上，
+    // 之后的每条命令都由任务记录路由（见 main.ts 的 wantsSupervisor）。
+    // 任务已经落成 supervisor 时以任务记录为准 —— 重开应用后本地选择是空的。
+    executionMode: executionModeOf(task) === 'supervisor' ? 'supervisor' : prefs.executionMode,
   });
 }
 
@@ -5524,6 +5768,9 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
     if (recovered) streamFor(taskId).plan = recovered;
   }
   syncPlanPanel(taskId);
+  // 总控卡属于「正在看的这个任务」：切过来就要把它的编排现状摆上去（含重开应用后的首次）。
+  syncSupervisorUi();
+  renderComposerPreferences();
   syncAttention();
   renderStatus(stream?.status ?? cached?.status ?? statusFromTask(selectedTask()), { replay: true });
   smartScrollToBottom(true);
@@ -5694,6 +5941,10 @@ async function refreshInspector(): Promise<void> {
   if (activeInspectorTab === 'checks') {
     inspectorTitle.textContent = t('tools.checks');
     await renderChecksPanel();
+    return;
+  }
+  if (activeInspectorTab === 'board') {
+    renderSupervisorBoard();
     return;
   }
   // 单文件预览：没有记录下路径（例如刚被清空）就退回文件树，而不是留一块空白。
@@ -6270,11 +6521,16 @@ $('#add-attachment').addEventListener('click', async () => {
 });
 
 function composerPreferencesFor(taskId = viewingTaskId()): ComposerPreferences {
-  return composerPreferences.get(taskId ?? '') ?? defaultComposerPreferences;
+  const stored = composerPreferences.get(taskId ?? '');
+  if (stored) return stored;
+  // 没有本地偏好时以任务记录为准：重开应用后渲染层的 Map 是空的，
+  // 而「这个任务就是 Super Agent」这件事只存在主进程的任务记录里。
+  const task = taskId ? state?.tasks.find((item) => item.id === taskId) : undefined;
+  return { ...defaultComposerPreferences, executionMode: executionModeOf(task) };
 }
 
 function renderComposerPreferences(): void {
-  const { mode, autoApprove } = composerPreferencesFor();
+  const { mode, autoApprove, executionMode } = composerPreferencesFor();
   composerPlan.classList.toggle('hidden', mode !== 'plan');
   const label = t(autoApprove ? 'composer.permissionAuto' : 'composer.permissionDefault');
   permissionLabel.textContent = label;
@@ -6284,6 +6540,21 @@ function renderComposerPreferences(): void {
   for (const item of permissionItems) {
     item.setAttribute('aria-checked', String((item.dataset.autoApprove === 'true') === autoApprove));
   }
+  // 执行方式：一旦这个任务用过 Super Agent（或已经在跑）就锁死 ——
+  // 中途改模式等于把同一份会话换一整套执行内核，历史与回滚都对不上。
+  // 还没有任务（空草稿）时可以随便选：提交那一刻才把选择钉到任务上。
+  const task = selectedTask();
+  const locked = !!task && (isRunning(task.id) || executionModeOf(task) === 'supervisor');
+  executionModeLabel.textContent = t(executionMode === 'supervisor' ? 'supervisor.mode.supervisor' : 'supervisor.mode.single');
+  executionModeButton.classList.toggle('is-super', executionMode === 'supervisor');
+  executionModeButton.disabled = locked && executionMode !== 'supervisor';
+  executionModeButton.title = locked ? t('supervisor.locked', { mode: t('supervisor.mode.supervisor') }) : t('supervisor.switchMode');
+  for (const item of executionModeItems) {
+    item.setAttribute('aria-checked', String(item.dataset.executionMode === executionMode));
+    item.disabled = locked && item.dataset.executionMode !== executionMode;
+  }
+  // 输入框里的提示语跟着模式变：同一块输入卡，两套心智模型。
+  promptInput.placeholder = executionMode === 'supervisor' ? t('supervisor.placeholder') : t('composer.placeholder');
 }
 
 function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
@@ -6539,6 +6810,7 @@ function positionComposerPopover(panel: HTMLElement, anchor = composerCard, alig
 function positionComposerPopovers(): void {
   positionComposerPopover(slashPanel);
   positionComposerPopover(permissionMenu, permissionButton);
+  positionComposerPopover(executionModeMenu, executionModeButton);
   positionComposerPopover(contextUsagePopover, contextUsageEl, 'end');
 }
 
@@ -6606,9 +6878,55 @@ for (const item of permissionItems) {
 document.addEventListener('pointerdown', (event) => {
   const target = event.target as Node;
   if (!permissionMenu.contains(target) && !permissionButton.contains(target)) hidePermissionMenu();
+  if (!executionModeMenu.contains(target) && !executionModeButton.contains(target)) hideExecutionModeMenu();
   if (!contextUsagePopover.contains(target) && !contextUsageEl.contains(target)) hideContextUsageDetails();
 });
 renderComposerPreferences();
+
+/* 执行方式菜单：与权限菜单同构（同一个定位器、同一套键盘行为）。
+ * 单独建一组函数而不是把两项塞进同一个菜单：它们回答的是两个正交问题
+ * （「这活怎么干」vs「工具能不能不问我就用」），塞在一起会互相误点。 */
+function hideExecutionModeMenu(): void {
+  executionModeMenu.classList.add('hidden');
+  executionModeButton.setAttribute('aria-expanded', 'false');
+}
+function showExecutionModeMenu(): void {
+  hideModelPicker();
+  hideWorkspacePicker();
+  hideContextUsageDetails();
+  hidePermissionMenu();
+  executionModeMenu.classList.remove('hidden');
+  executionModeButton.setAttribute('aria-expanded', 'true');
+  positionComposerPopover(executionModeMenu, executionModeButton);
+  executionModeItems.find((item) => item.getAttribute('aria-checked') === 'true')?.focus();
+}
+executionModeButton.addEventListener('click', () => {
+  if (executionModeMenu.classList.contains('hidden')) showExecutionModeMenu();
+  else hideExecutionModeMenu();
+});
+executionModeButton.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  showExecutionModeMenu();
+});
+executionModeMenu.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault();
+  const here = executionModeItems.indexOf(document.activeElement as HTMLButtonElement);
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  executionModeItems[(here + step + executionModeItems.length) % executionModeItems.length]?.focus();
+});
+executionModeMenu.addEventListener('focusout', (event) => {
+  if (event.relatedTarget !== executionModeButton && !executionModeMenu.contains(event.relatedTarget as Node | null)) hideExecutionModeMenu();
+});
+for (const item of executionModeItems) {
+  item.tabIndex = -1;
+  item.addEventListener('click', () => {
+    updateComposerPreferences({ executionMode: item.dataset.executionMode === 'supervisor' ? 'supervisor' : 'single' });
+    hideExecutionModeMenu();
+    executionModeButton.focus();
+  });
+}
 
 /** 右上角工具箱：菜单只负责选工具，文件与源代码管理仍复用同一个右侧 inspector。 */
 const toolsMenu = $('#tools-menu');
@@ -10269,6 +10587,7 @@ window.addEventListener('keydown', (event) => {
     if (cheatsheetEl && !cheatsheetEl.classList.contains('hidden')) { hideCheatsheet(); return; }
     if (searchOverlay && !searchOverlay.classList.contains('hidden')) { closeConvSearch(); return; }
     if (!permissionMenu.classList.contains('hidden')) { hidePermissionMenu(); permissionButton.focus(); return; }
+    if (!executionModeMenu.classList.contains('hidden')) { hideExecutionModeMenu(); executionModeButton.focus(); return; }
     if (!contextUsagePopover.classList.contains('hidden')) { hideContextUsageDetails(); contextUsageEl.focus(); return; }
     if (modelPickerEl && !modelPickerEl.classList.contains('hidden')) { hideModelPicker(); return; }
     const toolsMenu = $('#tools-menu');
@@ -10318,6 +10637,15 @@ window.addEventListener('keydown', (event) => {
 });
 
 window.mocode.onAgentEvent(handleAgentEvent);
+// Super Agent 的编排投影：与逐条流式事件分两条通道（低频、整份快照，换任务即回放）。
+window.mocode.onSupervisorState((panel) => {
+  // 只接受当前正在看的那个任务：切走后主子进程还会推旧任务的快照，
+  // 直接 apply 会让「别的任务的编排状态」盖到当前屏幕上。
+  const typed = panel as SupervisorPanelState | null;
+  if (!typed?.taskId) return;
+  applySupervisorPanel(typed);
+  if (typed.taskId === viewingTaskId()) syncSupervisorUi();
+});
 window.mocode.onState((next) => updateState(next));
 // 标题栏徽章 → 跳到「最久等待」的那个任务并把审批卡摆出来。
 // 主进程的系统通知被点击时也走同一条路径（见 handleAgentEvent 的 attention_open）。

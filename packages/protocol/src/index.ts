@@ -30,3 +30,18 @@ export type {
   ThreadId,
   TurnId,
 } from './runtime.js';
+export { SUPERVISOR_PROTOCOL_VERSION } from './supervisor.js';
+export type {
+  RunView,
+  RunViewApproval,
+  RunViewIntegration,
+  RunViewLane,
+  RunViewReview,
+  RunViewTask,
+  SupervisorCommand,
+  SupervisorCommandType,
+  SupervisorDelivery,
+  SupervisorEnvelope,
+  SupervisorPhase,
+  SupervisorRuntimeReadyPayload,
+} from './supervisor.js';

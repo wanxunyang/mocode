@@ -31,6 +31,7 @@ import {
   type RawSessionRecord,
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
+import { SupervisorAgent, type SupervisorPanelState } from './supervisor-controller.js';
 import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
 import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
@@ -188,6 +189,13 @@ interface TaskRecord {
   id: string; projectId: string; title: string; status: TaskStatus; createdAt: string; updatedAt: string;
   sessionId?: string; changedFiles: string[]; lastError?: string;
   /**
+   * 执行方式：`single`（默认）= 一个编码会话；`supervisor` = Super Agent 总控，派活给隔离 lane。
+   * 首次发送后固定（见 work:agent-send）：两套 Host 不共享 history，交替续写会让会话错位。
+   */
+  executionMode?: 'single' | 'supervisor';
+  /** Super Agent 绑定的 Run：首次派活由宿主回报，重开后用它 attach。 */
+  runId?: string;
+  /**
    * 最新一份执行计划的进度（由 plan_update 事件写入，见 updateTaskFromAgent）。
    * 只存侧栏一行需要的数字：完整步骤清单在会话区顶部的计划面板里，不进状态文件
    * （否则每步更新都要重写并广播整个 state）。
@@ -291,6 +299,15 @@ let state: StoredState;
  */
 const agents = new Map<string, LocalAgent>();
 /**
+ * Super Agent 实例：与 `agents` 并列而不是塞进去。
+ *
+ * 两边的 `send` 语义不同（一个收 HostCommand，一个收编排/控制命令），
+ * 强行合成一个联合类型会让每个调用点都要窄化。任务用 `executionMode` 选边，互不混用。
+ */
+const superAgents = new Map<string, SupervisorAgent>();
+/** 每个 Super Agent 任务最新的面板快照：打开任务时直接回放，不必等宿主再推一次。 */
+const supervisorPanels = new Map<string, SupervisorPanelState>();
+/**
  * 每个 host 的最后使用时刻 + 空闲回收参数。
  *
  * 为什么必须有回收：`agents` 只增不减 —— 只有删任务 / 回滚 / 切空间才会 stop（见各处
@@ -309,23 +326,30 @@ const AGENT_REAP_INTERVAL_MS = 60_000;
 /** 停掉一个任务实例并清掉所有跟踪表。当前选中的任务绝不回收（否则用户眼前的会话被重启）。 */
 function reapAgent(taskId: string): void {
   const agent = agents.get(taskId);
-  if (!agent) return;
+  const supervisor = superAgents.get(taskId);
+  if (!agent && !supervisor) return;
   agents.delete(taskId);
+  superAgents.delete(taskId);
   agentLastUsed.delete(taskId);
   pendingPlanArgs.delete(taskId);
-  void agent.stop();
+  void agent?.stop();
+  void supervisor?.stop();
 }
 
 function reapIdleAgents(): void {
   const selected = state?.selectedTaskId;
   const now = Date.now();
-  const idle = [...agents.keys()].filter((id) => id !== selected && !agents.get(id)?.isBusy);
+  const idle = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(
+    (id) => id !== selected && !agents.get(id)?.isBusy && !superAgents.get(id)?.isBusy,
+  );
   // 先按空闲超时收，再按常驻上限从最久未用开始收。
   for (const id of idle) {
     const used = agentLastUsed.get(id) ?? 0;
     if (now - used >= AGENT_IDLE_TIMEOUT_MS) reapAgent(id);
   }
-  const live = [...agents.keys()].filter((id) => id !== selected && !agents.get(id)?.isBusy);
+  const live = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(
+    (id) => id !== selected && !agents.get(id)?.isBusy && !superAgents.get(id)?.isBusy,
+  );
   if (live.length <= AGENT_MAX_LIVE) return;
   live.sort((a, b) => (agentLastUsed.get(a) ?? 0) - (agentLastUsed.get(b) ?? 0));
   for (const id of live.slice(0, live.length - AGENT_MAX_LIVE)) reapAgent(id);
@@ -383,6 +407,10 @@ const RECOVERED_EVENTS = new Set([
   'run_started', 'text_delta', 'tool_started', 'tool_output', 'tool_completed',
   'live_usage', 'no_reply', 'max_steps', 'stalled', 'approval_requested', 'run_aborted',
   'run_completed', 'run_failed', 'host_exit',
+  // Super Agent 的编排事件：总控这一轮的正文与工具已经在通用事件里，
+  // 这里只补「派了哪些活、谁在等人、什么时候可以验收」这类投影信息，
+  // 不落盘就等于切走再回来面板变空白。
+  'orchestration_snapshot', 'orchestration_activity', 'supervisor_notice', 'integration_report',
   // 本轮改动快照（run_completed 之后由主进程算好追加）：是对话内容的一部分，
   // 每条助手消息尾部的清单都靠它重放。
   'run_changed_files',
@@ -787,6 +815,8 @@ function restartAllAgents(): void {
     }
     agent.restart();
   }
+  // Super Agent 实例不参与配置换代：它的宿主握着一个或多个隔离工作树里的 Run，
+  // 重启就切断控制通道（Run 还在跑，但 App 再也管不着）。下次冷启动自然读到新配置。
 }
 
 /**
@@ -796,6 +826,7 @@ function restartAllAgents(): void {
 function anyTaskBusy(): boolean {
   if (state.tasks.some((task) => task.status === 'running' || task.status === 'waiting')) return true;
   for (const agent of agents.values()) if (agent.isBusy) return true;
+  for (const agent of superAgents.values()) if (agent.isBusy) return true;
   return false;
 }
 
@@ -1080,6 +1111,9 @@ function discardEmptyDrafts(keepId?: string): boolean {
   for (const id of ids) {
     const agent = agents.get(id);
     if (agent) { agent.stop(); agents.delete(id); }
+    const supervisor = superAgents.get(id);
+    if (supervisor) { void supervisor.stop(); superAgents.delete(id); }
+    supervisorPanels.delete(id);
     removeRecovery(id);
   }
   const doomed = new Set(ids);
@@ -1576,6 +1610,14 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   if (event === 'run_aborted') task.status = 'cancelled';
   if (event === 'run_failed') { task.status = 'failed'; task.lastError = String(payload.message ?? RUN_FAILED_MARKER); finalizeDesktopScheduleRun(task.id, 'failed', task.lastError); }
   if (event === 'run_completed') {
+    // Super Agent 任务不能在这里标记完成：总控这一轮说完不代表 Worker 干完了。
+    // 它的状态由 supervisor-controller 按 Run 投影（phase）写入。
+    if (task.executionMode === 'supervisor') {
+      task.changedFiles = Array.isArray(payload.editedFiles) ? payload.editedFiles.filter((item): item is string => typeof item === 'string') : [];
+      saveState();
+      broadcastState();
+      return;
+    }
     // 「本轮改动」只认显式编辑（write_file/edit_file）。payload.changedFiles 还含 run_command
     // 的工作区差量 —— 打一次包就是几千个产物，它们不属于「这轮改了什么」。
     task.changedFiles = Array.isArray(payload.editedFiles) ? payload.editedFiles.filter((item): item is string => typeof item === 'string') : [];
@@ -2354,6 +2396,126 @@ function ensureAgent(task: TaskRecord, quietStartup = false): LocalAgent {
 }
 
 /**
+ * 执行方式为 Super Agent 的任务实例：懒创建、创建即预热宿主。
+ *
+ * 与 `ensureAgent` 的分工是**任务记录**而不是调用点：同一个任务只会有一条路径，
+ * 否则同一个任务会同时挂两个子进程，事件也分不清归谁。
+ */
+function ensureSupervisorAgent(task: TaskRecord, quietStartup = false): SupervisorAgent {
+  const workspace = workspaceForTask(task);
+  agentLastUsed.set(task.id, Date.now());
+  const existing = superAgents.get(task.id);
+  if (existing?.isStopped) superAgents.delete(task.id);
+  const current = superAgents.get(task.id);
+  if (current) {
+    if (!current.projectId && workspace) void current.start(workspace);
+    return current;
+  }
+  const created = new SupervisorAgent({
+    taskId: task.id,
+    emit: (envelope) => {
+      // Super Agent 的正文与工具事件和单 Agent 同形，走同一个通道；
+      // 恢复日志也照旧写，切走再回来会话仍然完整。
+      recordRecoveryEvent(task.id, envelope as RecoveryEnvelope);
+      pushRenderer('work:agent-event', envelope);
+    },
+    pushPanel: (panel) => {
+      supervisorPanels.set(task.id, panel);
+      if (state?.selectedTaskId === task.id) pushRenderer('work:supervisor-state', panel);
+    },
+    env: () => ({
+      ...process.env,
+      NODE_NO_WARNINGS: '1',
+      ...(browserCdpUrl ? { MOCODE_BROWSER_CDP_URL: browserCdpUrl } : {}),
+    }),
+    patchTask: (patch) => {
+      const record = taskById(task.id);
+      if (!record) return;
+      let changed = false;
+      if (patch.status && record.status !== patch.status) {
+        // 已经合入/失败的任务不再被投影改回 running：那是旧快照的迟到回调。
+        const terminal = record.status === 'completed' || record.status === 'cancelled';
+        if (!(terminal && patch.status === 'running')) {
+          record.status = patch.status;
+          changed = true;
+          if (patch.status === 'running') record.lastError = undefined;
+        }
+      }
+      if (patch.runId && record.runId !== patch.runId) {
+        record.runId = patch.runId;
+        changed = true;
+      }
+      if (!changed) return;
+      saveState();
+      broadcastState();
+    },
+    notifyAttention: (detail) => {
+      const record = taskById(task.id);
+      if (record) notifyNeedsAttention(record, detail);
+    },
+    fail: (message) => reportTaskError(task.id, message),
+  });
+  superAgents.set(task.id, created);
+  if (workspace && !quietStartup) void created.start(workspace);
+  return created;
+}
+
+/**
+ * Super Agent 任务的指令分发。返回 true 表示已处理（调用方不再走单 Agent 路径）。
+ *
+ * 这里只做 App 层的路由与状态收敛；真正的命令语义在宿主里。
+ */
+function handleSupervisorCommand(task: TaskRecord, value: Record<string, unknown>): boolean {
+  const id = task.id;
+  const type = typeof value.type === 'string' ? value.type : '';
+  // 首次发送即固定执行方式：两套 Host 不共享会话历史，交替续写会让上下文错位。
+  if (task.executionMode !== 'supervisor') {
+    task.executionMode = 'supervisor';
+    saveState();
+    broadcastState();
+  }
+  if (type === 'user_message') {
+    task.updatedAt = new Date().toISOString();
+    saveState();
+    broadcastState();
+    return true;
+  }
+  if (type === 'run') {
+    const prompt = typeof value.prompt === 'string' ? value.prompt : '';
+    if (!prompt.trim()) return true;
+    const attachments = Array.isArray(value.attachments)
+      ? value.attachments.filter(
+          (item): item is RecoveryAttachment =>
+            !!item && typeof item.name === 'string' && (typeof item.dataUrl === 'string' || typeof item.text === 'string'),
+        )
+      : [];
+    taskRecovery(id).user(prompt, attachments);
+    task.status = 'running';
+    task.lastError = undefined;
+    saveState();
+    broadcastState();
+  }
+  if (type === 'cancel' && !superAgents.has(id)) {
+    // 没有实例 = 没有在跑的总控回合：收敛成已停止，但**不动 Run**（Worker 可能还在跑）。
+    task.status = 'cancelled';
+    saveState();
+    broadcastState();
+    const aborted = { type: 'event', event: 'run_aborted', requestId: id, payload: {} };
+    recordRecoveryEvent(id, aborted);
+    pushRenderer('work:agent-event', aborted);
+    return true;
+  }
+  const supervisor = superAgents.get(id) ?? ensureSupervisorAgent(task);
+  const { executionMode: _mode, ...rest } = value;
+  void supervisor.send({ ...rest, id }).then((ok) => {
+    if (ok) return;
+    // 不认识的命令（面板类）在 Super Agent 下没有落点：给一条明确的提示，别静默吞掉。
+    if (type !== 'drop_next_turn') reportTaskError(id, `Super Agent 不支持该操作：${type || '(unknown)'}`);
+  });
+  return true;
+}
+
+/**
  * 没有任务时，源代码管理仍可使用当前空间。辅助 host 以工作空间为键，
  * 只处理独立面板请求，没有用户任务记录，也不会创建或写入任何会话。
  */
@@ -2626,6 +2788,8 @@ function installIpc(): void {
     const agent = agents.get(task.id);
     // cwd 变了 → 旧 host（按旧目录启动）作废，下次 send 按新目录重启。
     if (agent) { agent.stop(); agents.delete(task.id); }
+    const supervisor = superAgents.get(task.id);
+    if (supervisor) { void supervisor.stop(); superAgents.delete(task.id); }
     task.projectId = target;
     if (target) state.selectedProjectId = target;
     saveState(); broadcastState();
@@ -2645,7 +2809,14 @@ function installIpc(): void {
     saveState(); broadcastState();
     // 打开任务（含应用重启后恢复出来的旧任务）就预热 host：不然用户敲下第一条指令时才开始
     // 冷启动（实测 ~8s，开 MCP 更久），且没有实例时指令会被丢掉。
-    ensureAgent(task);
+    if (task.executionMode === 'supervisor') {
+      ensureSupervisorAgent(task);
+      // 面板数据是进程内缓存：切回来先回放上次的投影，不必等宿主再推一次。
+      const cached = supervisorPanels.get(task.id);
+      if (cached) pushRenderer('work:supervisor-state', cached);
+    } else {
+      ensureAgent(task);
+    }
     return { state, ...await currentTaskWorkspace(task) };
   });
   // 回滚对话:截断会话到指定用户消息之前。
@@ -2662,6 +2833,8 @@ function installIpc(): void {
     // stop() 直接杀进程,内存态作废,截断才能保住。(在飞的 send 被 stop 顶掉也不会报错,见 LocalAgent.stopped)
     const agent = agents.get(taskId);
     if (agent) { agent.stop(); agents.delete(taskId); }
+    const supervisor = superAgents.get(taskId);
+    if (supervisor) { void supervisor.stop(); superAgents.delete(taskId); }
     if (task.status === 'running' || task.status === 'waiting') task.status = 'cancelled';
     task.lastError = undefined;
     taskRecovery(taskId).truncate(userIndex);
@@ -2742,6 +2915,9 @@ function installIpc(): void {
     // 任务整个删除,host 直接杀(发 cancel 毫无收益:进程反正要死,还可能与 stop 竞态炸假故障)。
     const agent = agents.get(taskId);
     if (agent) { agent.stop(); agents.delete(taskId); }
+    const supervisor = superAgents.get(taskId);
+    if (supervisor) { void supervisor.stop(); superAgents.delete(taskId); }
+    supervisorPanels.delete(taskId);
     state.tasks = state.tasks.filter((item) => item.id !== taskId);
     removeRecovery(taskId);
     if (state.selectedTaskId === taskId) state.selectedTaskId = undefined;
@@ -2754,6 +2930,9 @@ function installIpc(): void {
     for (const task of removed) {
       const agent = agents.get(task.id);
       if (agent) { agent.stop(); agents.delete(task.id); }
+      const supervisor = superAgents.get(task.id);
+      if (supervisor) { void supervisor.stop(); superAgents.delete(task.id); }
+      supervisorPanels.delete(task.id);
       removeRecovery(task.id);
     }
     const removedIds = new Set(removed.map((task) => task.id));
@@ -2867,6 +3046,9 @@ function installIpc(): void {
     for (const task of state.tasks.filter((task) => task.projectId === projectId)) {
       const agent = agents.get(task.id);
       if (agent) { agent.stop(); agents.delete(task.id); }
+      const supervisor = superAgents.get(task.id);
+      if (supervisor) { void supervisor.stop(); superAgents.delete(task.id); }
+      supervisorPanels.delete(task.id);
       removeRecovery(task.id);
     }
     state.tasks = state.tasks.filter((task) => task.projectId !== projectId);
@@ -3493,6 +3675,10 @@ function installIpc(): void {
     const id = typeof value.id === 'string' ? value.id : randomUUID();
     const task = taskById(id);
     if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
+    // Super Agent 任务走自己的实例。识别依据是任务记录，不是渲染层临时传的字段：
+    // 重开应用后渲染层早就忘了上次选过什么，而任务记录里的 executionMode 一直在。
+    const wantsSupervisor = task.executionMode === 'supervisor' || value.executionMode === 'supervisor';
+    if (wantsSupervisor && !handleSupervisorCommand(task, value)) return;
     // 停止指令落到「还没有 agent 实例」的任务上：就地收敛成已停止并回一条 run_aborted，
     // 不为一条「停止」冷启动一个 host，也不能什么都不做（界面会一直停在运行态）。
     if (value.type === 'cancel' && !agents.has(id)) {
@@ -3709,6 +3895,22 @@ function installIpc(): void {
     if (text.length > 1_000_000) return { ok: false };
     clipboard.writeText(text);
     return { ok: true };
+  });
+  /**
+   * Super Agent 控制面：attach / lane_turn / cancel_run / prepare_integration / integrate_apply。
+   *
+   * 与 `work:panel` 分开的理由：panel 是「读」请求（会话列表 / diff / 用量），回执走
+   * `work:agent-event` 的 `*_report`；这里每条命令都会改变 Run 或工作区，必须走
+   * `SupervisorHostClient` 的 typed 命令，且只有执行中的任务才有实例。
+   */
+  ipcMain.handle('work:supervisor-control', async (_event, value: Record<string, unknown>) => {
+    const taskId = typeof value.taskId === 'string' && value.taskId ? value.taskId : state.selectedTaskId;
+    const task = taskById(taskId);
+    if (!task) return { ok: false, message: tMain('main.task.projectNotExist') };
+    if (task.executionMode !== 'supervisor') return { ok: false, message: tMain('main.task.notExist') };
+    const agent = ensureSupervisorAgent(task, true);
+    const ok = await agent.send(value).catch(() => false);
+    return ok ? { ok: true } : { ok: false, message: tMain('main.host.sendFail', { raw: String(value.type ?? '') }) };
   });
   ipcMain.handle('work:panel', async (_event, value: Record<string, unknown>) => {
     const id = typeof value.id === 'string' && value.id ? value.id : randomUUID();

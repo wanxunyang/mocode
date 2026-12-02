@@ -403,10 +403,15 @@ export function reduceEvent(current: OrchestrationRun | undefined, event: Orches
       task.finishedAt = undefined;
     } else if (event.type === 'task.deferred') {
       // 被槽位/租约/冲突挡住：任务保持 ready，只把「为什么在等」记进 lastEvent，供 status 展示。
+      // `waiting` 与 lastEvent 并存：前者是确定性原因（重启后仍可读），后者可能被后续进度覆盖。
       if (task.status !== 'ready') throw new Error(`Task ${task.id} cannot defer from ${task.status}.`);
       task.lastEvent = event.data.blockedBy
         ? `deferred (${event.data.reason}) by ${event.data.blockedBy}`
         : `deferred (${event.data.reason})`;
+      task.waiting = {
+        reason: event.data.reason,
+        ...(event.data.blockedBy ? { blockedBy: event.data.blockedBy } : {}),
+      };
     } else if (event.type === 'task.dispatching') {
       if (task.status !== 'ready') throw new Error(`Task ${task.id} cannot dispatch from ${task.status}.`);
       if (event.data.attempt !== task.attempts + 1 || event.data.attempt > task.maxAttempts) {
@@ -424,6 +429,8 @@ export function reduceEvent(current: OrchestrationRun | undefined, event: Orches
       // 新 attempt 的 Worker 是全新进程：上一轮的挂起审批不可能再被回答，清掉以免控制面显示幽灵请求。
       task.approvals = undefined;
       task.lastEvent = undefined;
+      // 已经派出去 = 不再"在等槽位/租约/冲突"；留着会在界面上显示一个已经过期的阻塞原因。
+      task.waiting = undefined;
       task.startedAt = undefined;
       task.finishedAt = undefined;
     } else if (event.type === 'task.started') {
@@ -448,6 +455,7 @@ export function reduceEvent(current: OrchestrationRun | undefined, event: Orches
         throw new Error(`Task ${task.id} received a mismatched completion handoff.`);
       }
       task.status = 'completed';
+      task.waiting = undefined;
       task.output = event.data.handoff;
       task.sessionId = event.data.sessionId ?? task.sessionId;
       task.workspacePath = event.data.workspacePath ?? task.workspacePath;
@@ -475,6 +483,7 @@ export function reduceEvent(current: OrchestrationRun | undefined, event: Orches
         throw new Error(`Task ${task.id} received a mismatched ${expectedOutcome} handoff.`);
       }
       task.status = expectedOutcome;
+      task.waiting = undefined;
       task.error = event.data.error;
       task.output = event.data.handoff;
       task.sessionId = event.data.sessionId ?? task.sessionId;
@@ -485,6 +494,7 @@ export function reduceEvent(current: OrchestrationRun | undefined, event: Orches
     } else if (event.type === 'task.cancelled') {
       if (TERMINAL_TASKS.has(task.status)) throw new Error(`Task ${task.id} is already terminal.`);
       task.status = 'cancelled';
+      task.waiting = undefined;
       task.error = event.data.reason;
       task.finishedAt = event.timestamp;
     }

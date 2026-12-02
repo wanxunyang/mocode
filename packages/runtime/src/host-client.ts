@@ -93,21 +93,21 @@ function readPackageManifest(manifestPath: string): MocodePackageManifest | null
   }
 }
 
-function hostFromManifest(manifestPath: string): string | null {
+function hostFromManifest(manifestPath: string, binName = 'mocode-agent-host'): string | null {
   const manifest = readPackageManifest(manifestPath);
   if (manifest?.name !== 'mocode-ai') return null;
-  const relative = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.['mocode-agent-host'];
+  const relative = typeof manifest.bin === 'string' ? manifest.bin : manifest.bin?.[binName];
   if (!relative) return null;
   const candidate = path.resolve(path.dirname(manifestPath), relative);
   return existsSync(candidate) ? candidate : null;
 }
 
-function findSourceWorkspaceHost(): string | null {
+function findSourceWorkspaceHost(binName = 'mocode-agent-host'): string | null {
   let current = runtimeModuleDirectory;
   while (true) {
     const runtimeManifest = readPackageManifest(path.join(current, 'packages', 'runtime', 'package.json'));
     if (runtimeManifest?.name === '@mocode/runtime') {
-      const found = hostFromManifest(path.join(current, 'package.json'));
+      const found = hostFromManifest(path.join(current, 'package.json'), binName);
       if (found) return found;
     }
     const parent = path.dirname(current);
@@ -121,14 +121,14 @@ function findSourceWorkspaceHost(): string | null {
  * require.resolve 必然落空。只在 process.resourcesPath 存在（Electron 注入，纯 Node 下 undefined）
  * 时探测这一个确定性位置，不放宽成任意路径搜索。
  */
-function hostFromElectronResources(): string | null {
+function hostFromElectronResources(binName = 'mocode-agent-host'): string | null {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (!resourcesPath) return null;
-  const candidate = path.join(resourcesPath, 'mocode-ai', 'bin', 'mocode-agent-host.js');
+  const candidate = path.join(resourcesPath, 'mocode-ai', 'bin', `${binName}.js`);
   return existsSync(candidate) ? candidate : null;
 }
 
-function resolveHostPath(options: MocodeHostLaunchOptions): string {
+function resolveHostPath(options: MocodeHostLaunchOptions, binName = 'mocode-agent-host'): string {
   const explicit = options.hostPath ?? options.env?.MOCODE_HOST_PATH ?? process.env.MOCODE_HOST_PATH;
   if (explicit) {
     const resolved = path.resolve(explicit);
@@ -136,23 +136,37 @@ function resolveHostPath(options: MocodeHostLaunchOptions): string {
     return resolved;
   }
   try {
-    const installed = require.resolve('mocode-ai/bin/mocode-agent-host.js');
+    const installed = require.resolve(`mocode-ai/bin/${binName}.js`);
     if (existsSync(installed)) return installed;
   } catch {
     // Source workspaces use the package manifest fallback below.
   }
-  const packaged = hostFromElectronResources();
+  const packaged = hostFromElectronResources(binName);
   if (packaged) return packaged;
-  const workspace = findSourceWorkspaceHost();
+  const workspace = findSourceWorkspaceHost(binName);
   if (workspace) return workspace;
   throw new Error(
-    'Cannot locate mocode-agent-host. Install mocode-ai or set MOCODE_HOST_PATH to its public bin entry.',
+    `Cannot locate ${binName}. Install mocode-ai or set MOCODE_HOST_PATH to its public bin entry.`,
   );
 }
 
 /** Resolve the public mocode-ai host bin without depending on src/ or dist/ layout. */
 export function resolveMocodeHostLaunchSpec(options: MocodeHostLaunchOptions = {}): HostLaunchSpec {
-  const hostPath = resolveHostPath(options);
+  return buildLaunchSpec(options, 'mocode-agent-host');
+}
+
+/**
+ * Supervisor 宿主的启动描述。
+ *
+ * 与普通宿主走同一套定位逻辑（安装包 / Electron resources / 源码 workspace），
+ * 只是 bin 名不同：Super Agent 的编排会话由一个独立入口提供。
+ */
+export function resolveSupervisorHostLaunchSpec(options: MocodeHostLaunchOptions = {}): HostLaunchSpec {
+  return buildLaunchSpec(options, 'mocode-supervisor-host');
+}
+
+function buildLaunchSpec(options: MocodeHostLaunchOptions, binName: string): HostLaunchSpec {
+  const hostPath = resolveHostPath(options, binName);
   const node = resolveNodeExecutable(options.nodePath);
   const env: NodeJS.ProcessEnv = { ...options.env };
   if (node.usesElectronNode) env.ELECTRON_RUN_AS_NODE = '1';
@@ -169,7 +183,7 @@ export function resolveMocodeHostLaunchSpec(options: MocodeHostLaunchOptions = {
  * Process and NDJSON lifecycle client for the public mocode-agent-host entry.
  * Applications own restart policy; this class owns one child and its stream framing.
  */
-export class AgentHostClient {
+export class AgentHostClient<C = HostCommand> {
   private child: ChildProcessWithoutNullStreams | null = null;
   private readyState: ReadyState | null = null;
   private generation = 0;
@@ -285,7 +299,7 @@ export class AgentHostClient {
     await this.getReadyState();
   }
 
-  async send(command: HostCommand): Promise<void> {
+  async send(command: C): Promise<void> {
     const state = this.readyState;
     if (!state) throw new Error('MoCode Agent Host has not been started.');
     await state.promise;

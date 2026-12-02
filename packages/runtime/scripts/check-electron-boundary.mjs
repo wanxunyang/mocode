@@ -162,6 +162,7 @@ function packageImportViolation(specifier) {
     '@mocode/protocol/host',
     '@mocode/protocol/persistence',
     '@mocode/protocol/runtime',
+    '@mocode/protocol/supervisor',
   ]);
   if (protocolExports.has(specifier)) return null;
   if (specifier.startsWith('@mocode/protocol/')) return 'non-exported @mocode/protocol subpath';
