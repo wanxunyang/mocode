@@ -244,7 +244,10 @@ export function runRipgrep(params: RgParams, signal?: AbortSignal): Promise<RgRe
         const message = stderr.trim();
         // 过滤器把所有文件排除(典型:glob 指向 .gitignore 内的 .mocode 却没放开 ignore)
         // 不是正则错误——按无匹配处理,避免误导模型去改 pattern。
-        if (/No files were searched/i.test(message)) {
+        //
+        // 搜索根不存在/不可读也是 exit 2,但同样不是正则问题:报 regex_error 会让模型去改
+        // pattern,而不是改 path —— 与「path 被静默丢弃」一样是误导方向。按无命中收尾。
+        if (/No files were searched/i.test(message) || /IO error|No such file|os error 2|os error 3/i.test(message)) {
           finish(pathsOnly ? { status: 'paths', paths: [], truncated } : { status: 'no-match', scanned, truncated });
           return;
         }

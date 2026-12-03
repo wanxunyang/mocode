@@ -1,5 +1,6 @@
+import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { posix, win32 } from 'node:path';
+import { posix, relative, win32 } from 'node:path';
 import { loadFastGlob } from '../fast-glob-lazy.js';
 import { IGNORE, MAX_RESULTS } from '../constants.js';
 import { isProbablyBinary } from '../../attachments/image.js';
@@ -282,6 +283,7 @@ export const grepTool: Tool = {
   name: 'grep',
   description:
     'Search file contents by regex (recursive; powered by ripgrep: respects .gitignore, skips binaries).\n' +
+    'Pass `path` to search one file or directory: it becomes the search root, which is far faster than scanning the whole workspace.\n' +
     'Output: per-file header "<path>: N matches, lines [l1, l2, ...]" plus rendered lines with ORIGINAL INDENTATION kept.\n' +
     'For tasks that only need to know which files contain a match, use mode="files" to list paths once per file.\n' +
     'Pass context=2..5 for neighbouring lines. For an edit in an unknown file, use edit_context=true with a narrow pattern. Use max_edit_candidates=3 when definitions, tests or other versions may share the same match. An [edit_context ...] block gives exact text; use the chosen block’s path and hash as expected_hash in edit_file. Searches over budget return locations only. Hard wall 120s.\n' +
@@ -290,6 +292,11 @@ export const grepTool: Tool = {
     type: 'object',
     properties: {
       pattern: { type: 'string', description: 'Regular expression (ripgrep/Rust regex syntax)' },
+      path: {
+        type: 'string',
+        description:
+          'Optional file or directory to search (relative to workspace root). Use this instead of stuffing a directory into `glob`.',
+      },
       glob: { type: 'string', description: 'Optional, restrict to a file glob, e.g. *.ts' },
       mode: {
         type: 'string',
@@ -359,8 +366,31 @@ export const grepTool: Tool = {
     }, GREP_TIMEOUT_MS);
 
     try {
-      // glob 显式限定到 .mocode(gitignore 内)时放开 VCS ignore,否则 rg 零文件退出。
-      const noIgnoreVcs = glob === '.mocode/**' || glob.startsWith('.mocode/');
+      // path 是模型最自然的位置参数。曾经 schema 里没有它,ajv 又不开 additionalProperties 拦截,
+      // 于是「只搜这个文件」被静默丢弃退化成全仓扫描——实测单文件 0.03s 的命令跑了 65.9s。
+      const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : '';
+      const rootDir = getSandboxRoot() ?? process.cwd();
+      let searchRootPath = '';
+      let fallbackGlob = glob;
+      if (rawPath) {
+        const abs = jailResolve(rawPath);
+        // 工作区内传相对路径:cwd 就是沙箱根,传绝对路径会让 rg 把结果渲染成整条绝对路径,
+        // 与既有 glob/read_file 的输出口径不一致。
+        searchRootPath = isInsideRoot(abs) ? relative(rootDir, abs) || '.' : abs;
+        const prefix = searchRootPath.replace(/\\/g, '/');
+        if (prefix !== '.') {
+          let isDir = false;
+          try {
+            isDir = statSync(abs).isDirectory();
+          } catch {
+            // 路径不存在:按文件处理,兜底自然零命中。
+          }
+          fallbackGlob = isDir ? `${prefix}/**/*` : prefix;
+        }
+      }
+      const pathInMocode = searchRootPath === '.mocode' || searchRootPath.startsWith('.mocode/');
+      // glob/path 显式限定到 .mocode(gitignore 内)时放开 VCS ignore,否则 rg 零文件退出。
+      const noIgnoreVcs = pathInMocode || glob === '.mocode/**' || glob.startsWith('.mocode/');
       // 绝对 glob(搜工作区外)必须拆成「搜索根 + 相对 glob」,否则 rg 的 -g 零命中。
       const absolute = splitAbsoluteGlob(glob);
       const result = await runRipgrep(
@@ -369,7 +399,7 @@ export const grepTool: Tool = {
           glob: absolute?.glob ?? glob,
           context: editContext ? 0 : context,
           noIgnoreVcs,
-          ...(absolute ? { searchRoot: absolute.root } : {}),
+          ...(searchRootPath ? { searchRoot: searchRootPath } : absolute ? { searchRoot: absolute.root } : {}),
           maxMatches: editContext ? MAX_EDIT_CANDIDATES : MAX_RESULTS,
           ...(filesOnly ? { maxFiles: MAX_RESULTS } : {}),
         },
@@ -390,7 +420,15 @@ export const grepTool: Tool = {
           return controller.signal.aborted ? abortedResult(timedOut) : output;
         }
         case 'unavailable':
-          return await nodeFallback(pattern, glob, maxPerFile, editContext, filesOnly, controller.signal, external);
+          return await nodeFallback(
+            pattern,
+            fallbackGlob,
+            maxPerFile,
+            editContext,
+            filesOnly,
+            controller.signal,
+            external,
+          );
         case 'aborted':
           return abortedResult(timedOut);
       }

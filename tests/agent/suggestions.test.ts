@@ -14,7 +14,7 @@ import { recordToolOutcome, drainFailedCommands, resetFailedCommands } from '../
 
 const sys = (): ChatMessage => ({ role: 'system', content: 'system' });
 
-test('提示词围绕用户目标续接，允许 0–2 条，不要求机械补测试或凑满候选', () => {
+test('提示词围绕用户目标续接，固定 3 条短指令，不要求机械补测试', () => {
   const out = buildSuggestionRequest({
     history: [sys(), { role: 'user', content: '做一个旅行规划' }, { role: 'assistant', content: '已完成初稿' }],
     finalText: '已完成初稿',
@@ -23,10 +23,10 @@ test('提示词围绕用户目标续接，允许 0–2 条，不要求机械补�
   });
   const prompt = String(out.messages.at(-1)!.content);
   assert.match(prompt, /用户真正想完成的事/);
-  assert.match(prompt, /0-2 条/);
-  assert.match(prompt, /没有值得推荐的下一步/);
+  assert.match(prompt, /固定输出 3 条/);
+  assert.match(prompt, /不超过 20 字/);
   assert.match(prompt, /不得因为改过文件就默认推荐补测试/);
-  assert.doesNotMatch(prompt, /2-3 条/);
+  assert.doesNotMatch(prompt, /0-2 条/);
 });
 
 test('长上下文保留最初目标、后续修正和本轮事实，不只截最后一条请求', () => {
@@ -108,13 +108,20 @@ test('C 档必须原样复用本轮 tools:少传会让整条前缀缓存作废',
   assert.equal(out.tools, tools);
 });
 
-test('解析:接受空建议，容忍围栏与逐行兜底，最多 2 条且去重', () => {
+test('解析:接受空建议，容忍围栏与逐行兜底，最多 3 条且去重', () => {
   assert.deepEqual(parseSuggestions('{"items":[]}'), []);
   assert.deepEqual(parseSuggestions('{"items":["真实试用","提交代码"]}'), ['真实试用', '提交代码']);
   assert.deepEqual(parseSuggestions('先看结果:\n```json\n{"items":["真实试用"]}\n```'), ['真实试用']);
   assert.deepEqual(parseSuggestions('1. 真实试用\n2. 真实试用\n3. 提交代码'), ['真实试用', '提交代码']);
   assert.deepEqual(parseSuggestions('这不是 JSON'), []);
-  assert.deepEqual(parseSuggestions('{"items":["a1","b2","c3"]}'), ['a1', 'b2']);
+  assert.deepEqual(parseSuggestions('{"items":["a1","b2","c3","d4"]}'), ['a1', 'b2', 'c3']);
+});
+
+test('候选原文不按展示宽度裁剪：它会被原样填进输入框并可能直接发出', () => {
+  const long =
+    '用浏览器登录 https://taskbear.redbearai.com/manage/dashboard，把本周开发任务拉下来，按你之前对菜单改码预检的完整流程逐个核对，最后把结论写进 task.md';
+  assert.ok(long.length > 80, '用例本身要超过旧的 80 字上限');
+  assert.deepEqual(parseSuggestions(JSON.stringify({ items: [long] })), [long]);
 });
 
 test('生成完全由 LLM 结果驱动：无规则首屏，空结果不上屏', async () => {

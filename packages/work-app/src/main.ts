@@ -1348,8 +1348,24 @@ function listFiles(root: string): { files: string[]; truncated: boolean } {
 
 function resolvedProjectFile(project: Project, relativePath: string): string | null {
   const resolved = path.resolve(project.root, relativePath);
-  const relative = path.relative(project.root, resolved);
-  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? resolved : null;
+  return insideProjectRoot(project, resolved) ? resolved : null;
+}
+
+function insideProjectRoot(project: Project, target: string): boolean {
+  const relative = path.relative(project.root, target);
+  return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+/**
+ * 预览读文件的落点。
+ *
+ * 绝对路径原样接受：正文里的文件链接可能指向项目外（例如一份放在别处的总结稿），
+ * 用户点它就是要看，没有理由拦。相对路径仍按项目根解析，并继续挡住 `../` 穿越 ——
+ * 那是「猜错基准」的报错，不是用户本意。
+ */
+function previewTarget(project: Project, filePath: string): string | null {
+  if (path.isAbsolute(filePath)) return path.resolve(filePath);
+  return resolvedProjectFile(project, filePath);
 }
 
 /**
@@ -1835,6 +1851,8 @@ class LocalAgent {
    * 所有失败路径都必须走这里 —— 静默 return 会让界面永远停在「正在启动 agent」。
    */
   private fail(message: string): void {
+    // stop() 可能发生在等待 Host 启动期间。主动停止后，迟到的失败不应写入会话。
+    if (this.stopped) return;
     this.lastStartError = message;
     this.receive({ type: 'error', error: message });
   }
@@ -3233,12 +3251,15 @@ function installIpc(): void {
     return projectOverview(selectedProject());
   });
   ipcMain.handle('work:read-file', (_event, relativePath: string) => {
-    const target = resolvedProjectFile(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };
+    const target = previewTarget(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };
     return readFileBounded(target, relativePath);
   });
   ipcMain.handle('work:file-diff', async (_event, relativePath: string) => {
-    const target = resolvedProjectFile(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };
-    const result = await runCommand(selectedProject().root, 'git', ['diff', '--', relativePath]); return { path: relativePath, content: result.ok ? result.stdout || tMain('main.read.noDiff') : result.stderr };
+    const project = selectedProject();
+    const target = previewTarget(project, relativePath); if (!target) return { error: tMain('main.read.outside') };
+    // 项目外没有仓库可 diff：直接给「没有已跟踪的 diff」，别把 git 的 "outside repository" 塞进预览。
+    if (!insideProjectRoot(project, target)) return { path: relativePath, content: tMain('main.read.noDiff') };
+    const result = await runCommand(project.root, 'git', ['diff', '--', relativePath]); return { path: relativePath, content: result.ok ? result.stdout || tMain('main.read.noDiff') : result.stderr };
   });
   /**
    * 「改动」面板：本任务记录下来的 changedFiles + 每个文件相对 HEAD 的增删行数。

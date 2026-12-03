@@ -1963,7 +1963,7 @@ function renderTasks(): void {
   <div class="sidebar-group-body">${recent.total ? recent.inline.map((task) => taskItemHtml(task, 'recent')).join('') + recentMoreHtml(recent.overflow.length) : `<p class="empty-tasks">${t('sidebar.emptyTasks')}</p>`}</div>
 </div>
 <div class="sidebar-group ${spacesCollapsed ? 'collapsed' : ''}">
-  ${sectionHeading('spaces', t('sidebar.spaces'), spaces.length, spacesCollapsed)}
+  ${sectionHeading('spaces', t('sidebar.spaces'), spaces.length, spacesCollapsed, { kind: 'add-project', title: t('sidebar.addProject'), label: 'plus' })}
   <div class="sidebar-group-body">${spaces.map(({ project, tasks }) => {
     const isSelectedProject = project.id === current.selectedProjectId;
     const projectId = escapeHtml(project.id);
@@ -2030,11 +2030,12 @@ function renderTasks(): void {
     });
   });
 
-  // 分组标题右侧的快捷动作（目前只有「任务」分组的新建无空间任务）：
+  // 分组标题右侧的快捷动作：「任务」分组 = 新建无空间任务，「空间」分组 = 添加项目。
   // 阻止冒泡，否则会连带触发整行的折叠/展开。
   taskList.querySelectorAll<HTMLButtonElement>('[data-group-action]').forEach((button) => button.addEventListener('click', (event) => {
     event.stopPropagation();
     if (button.dataset.groupAction === 'new-task') void startNewTask('');
+    else if (button.dataset.groupAction === 'add-project') void addProject();
   }));
 
   taskList.querySelectorAll<HTMLElement>('[data-toggle-project]').forEach((heading) => {
@@ -6380,7 +6381,11 @@ function refreshSearch(query = ''): void {
   document.querySelectorAll<HTMLButtonElement>('[data-search-task]').forEach((button) => button.addEventListener('click', () => { searchPanel.classList.add('hidden'); void openTask(button.dataset.searchTask!); }));
 }
 
-$('#add-project').addEventListener('click', async () => {
+/**
+ * 选目录添加项目。顶栏「+」与侧栏「空间」分组标题的「+」共用这一个入口，
+ * 免得两处各写一遍选目录 + 失败提示 + 切换成功 toast。
+ */
+async function addProject(): Promise<void> {
   const before = state?.selectedProjectId;
   let next: WorkState | null = null;
   try { next = await window.mocode.pickProject(); }
@@ -6389,7 +6394,8 @@ $('#add-project').addEventListener('click', async () => {
   updateState(next); clearWorkspace();
   const project = selectedProject();
   if (project && project.id !== before) showToast('success', t('toast.switchedProject', { name: project.name }));
-});
+}
+$('#add-project').addEventListener('click', () => void addProject());
 $('#new-task').addEventListener('click', () => void startNewTask());
 /* ── 扩展整页视图（Skills / MCP）：覆盖 agent 输出区，不是弹窗 ──
  * 侧栏「新建任务」下方两个入口切换进来；返回按钮 / 选择任务 / 新建任务时退出。

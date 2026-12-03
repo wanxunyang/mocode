@@ -5,6 +5,7 @@ import {
   readDevServerLogs,
   startDevServer,
   stopDevServer,
+  waitForDevServerLogs,
 } from '../../runtime/dev-server-manager.js';
 import { shellParamDescription, parseShellKind } from '../../runtime/shell.js';
 
@@ -42,6 +43,9 @@ export const devServerTool: Tool = {
     'detached spawns: you lose the logs and the handle).\n' +
     'Actions: start (needs command; optional readyUrl or readyPattern to wait until it actually serves), ' +
     'status (all processes, or one by id), logs (tail output; pass offset for incremental reads), stop (terminate the process tree).\n' +
+    'To wait for a background process to reach a state, use logs with waitFor (regex): it blocks until the pattern ' +
+    'appears, the process exits, or the timeout hits, and reports matched/waitedMs. Use it instead of sleeping ' +
+    'and re-polling — one call instead of a guess plus repeated polls.\n' +
     'Always stop processes you started once you are done verifying.',
   risk: 'dangerous',
   parameters: {
@@ -71,6 +75,16 @@ export const devServerTool: Tool = {
       shell: { type: 'string', enum: ['cmd', 'powershell', 'bash'], description: shellParamDescription() },
       offset: { type: 'integer', description: 'Byte offset for action=logs (default: tail)' },
       limit: { type: 'integer', description: 'Max bytes for action=logs (default 8000, max 64000)' },
+      waitFor: {
+        type: 'string',
+        description:
+          'action=logs only: case-insensitive regex to wait for, e.g. "build succeeded|ready in|listening on". ' +
+          'Returns once it appears (matched=true), the process exits, or the timeout expires (timedOut=true).',
+      },
+      waitForTimeoutMs: {
+        type: 'integer',
+        description: 'action=logs + waitFor only: max wait in ms (default 30000, max 180000)',
+      },
     },
     required: ['action'],
     additionalProperties: false,
@@ -107,6 +121,17 @@ export const devServerTool: Tool = {
       if (action === 'logs') {
         const id = optionalString(args, 'id');
         if (!id) return invalid('action=logs requires the server id.');
+        const waitFor = optionalString(args, 'waitFor');
+        if (waitFor) {
+          const waited = await waitForDevServerLogs(id, {
+            pattern: waitFor,
+            ...(args.waitForTimeoutMs === undefined ? {} : { timeoutMs: Number(args.waitForTimeoutMs) }),
+            ...(args.limit === undefined ? {} : { limit: Number(args.limit) }),
+            ...(ctx?.signal ? { signal: ctx.signal } : {}),
+          });
+          // 超时不是错误:进程可能还在跑,模型据此决定是继续等还是看别的证据。
+          return result('success', 'OK', waited);
+        }
         const logs = await readDevServerLogs(id, {
           ...(args.offset === undefined ? {} : { offset: Number(args.offset) }),
           ...(args.limit === undefined ? {} : { limit: Number(args.limit) }),

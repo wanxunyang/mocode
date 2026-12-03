@@ -79,6 +79,16 @@ export interface StopDevServerResult extends DevServerSnapshot {
   alreadyStopped: boolean;
 }
 
+/** 等待日志出现某段输出(构建完成 / 端口就绪)的结果。 */
+export interface WaitForDevServerLogResult extends ReadDevServerLogsResult {
+  pattern: string;
+  /** 日志里出现了 pattern。 */
+  matched: boolean;
+  /** 等到超时仍未出现。 */
+  timedOut: boolean;
+  waitedMs: number;
+}
+
 interface DevServerRecord extends DevServerSnapshot {
   child: ChildProcess;
   logFd: number | null;
@@ -95,6 +105,11 @@ const PROBE_TIMEOUT_MS = 2_000;
 const STOP_GRACE_MS = 1_500;
 const DEFAULT_LOG_BYTES = 8_000;
 const MAX_LOG_BYTES = 64_000;
+const DEFAULT_LOG_WAIT_MS = 30_000;
+const MAX_LOG_WAIT_MS = 180_000;
+const LOG_POLL_INTERVAL_MS = 250;
+/** 等待期间累计日志上限:只留最近 1MiB 做匹配,内存不随输出线性增长。 */
+const MAX_WAIT_ACCUM_BYTES = 1024 * 1024;
 const RECENT_LOG_CHARS = 4_000;
 const IS_WINDOWS = process.platform === 'win32';
 
@@ -435,6 +450,76 @@ export async function readDevServerLogs(
     size,
     hasMore: start + length < size,
     content,
+  };
+}
+
+/** 读日志尾部最多 maxBytes(解码后可能略少,丢了跨边界的半个字符)。 */
+async function readLogTail(logPath: string, maxBytes: number): Promise<string> {
+  const size = (await stat(logPath).catch(() => null))?.size ?? 0;
+  const start = Math.max(0, size - maxBytes);
+  const length = size - start;
+  if (length <= 0) return '';
+  const handle = await open(logPath, 'r');
+  try {
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, start);
+    return buffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * 阻塞等待日志出现某段输出,替代「sleep 猜时长」。
+ *
+ * 为什么需要:后台构建/服务没有事件回调给模型,模型只能用 `sleep 60` 猜。猜短了要再来一次,
+ * 猜长了纯等待 —— 真实会话里三次 sleep(60/90/120s)共 270s,占整轮工具时间的 72%。
+ *
+ * 为什么每次轮询都重读整个窗口而不是增量追加:增量拼接会在 UTF-8 多字节字符/正则命中处被
+ * 文件写入边界切断,产生假阴性。窗口上限 1MiB,250ms 一次重读完全在页缓存里。
+ */
+export async function waitForDevServerLogs(
+  id: string,
+  opts: { pattern: string; timeoutMs?: number; limit?: number; signal?: AbortSignal },
+): Promise<WaitForDevServerLogResult> {
+  const record = requireRecord(id);
+  let re: RegExp;
+  try {
+    re = new RegExp(opts.pattern, 'i');
+  } catch (error) {
+    throw new DevServerManagerError('INVALID_ARGUMENTS', `Invalid waitFor pattern: ${errorMessage(error)}`);
+  }
+  const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs ?? DEFAULT_LOG_WAIT_MS), 1), MAX_LOG_WAIT_MS);
+  const limit = Math.min(Math.max(Number(opts.limit ?? DEFAULT_LOG_BYTES), 1), MAX_LOG_BYTES);
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+
+  let window = '';
+  let state = reconcile(record).state;
+  let matched = false;
+  for (;;) {
+    // 每次重读整个窗口:既能看到「调用前就已存在」的输出,也不受写入边界切断的影响。
+    window = await readLogTail(record.logPath, MAX_WAIT_ACCUM_BYTES);
+    state = reconcile(record).state;
+    matched = re.test(window);
+    if (matched || state !== 'running' || Date.now() >= deadline) break;
+    await sleep(LOG_POLL_INTERVAL_MS, opts.signal);
+  }
+
+  const size = (await stat(record.logPath).catch(() => null))?.size ?? 0;
+  const content = window.length > limit ? window.slice(-limit) : window;
+  return {
+    id: record.id,
+    state,
+    offset: Math.max(0, size - Buffer.byteLength(content, 'utf8')),
+    nextOffset: size,
+    size,
+    hasMore: false,
+    content,
+    pattern: opts.pattern,
+    matched,
+    timedOut: !matched && state === 'running' && Date.now() >= deadline,
+    waitedMs: Date.now() - startedAt,
   };
 }
 

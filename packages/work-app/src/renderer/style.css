@@ -1301,7 +1301,7 @@ textarea::placeholder { color: var(--text-subtle); }
 .message.assistant > .message-suggestions { grid-area: 3 / 1; justify-self: start; margin-top: var(--space-2xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
 /* 入场动画只播一次：A 档先出、LLM 档随后原地替换时不该再闪一遍。 */
 .message-suggestions.is-entering { animation: plan-in var(--dur-short) var(--ease-out) both; }
-.suggestion-chip { max-width: 100%; padding: 3px 10px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
+.suggestion-chip { max-width: 100%; padding: 3px 10px; border: var(--rule-hair); border-radius: var(--radius-full); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-2xs); line-height: 18px; text-align: left; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out); }
 .suggestion-chip:hover { background: var(--surface-sunken); border-color: var(--border-default); }
 .suggestion-chip:focus-visible { outline-offset: 1px; }
 .changes-bar-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
