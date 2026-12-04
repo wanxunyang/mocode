@@ -1827,6 +1827,23 @@ textarea::placeholder { color: var(--text-subtle); }
    导致它们在集合展开期间永远朝下(无论自身开合)。 */
 .tool-group[open] > summary .tool-chevron { transform: rotate(90deg); }
 
+/* ── 运行过程（一轮收口后折叠的旁白 + 工具行）─────────────
+ * 结构是 .tool-group 的一个变体：summary 复用集合行样式，body 里塞的是原来那些
+ * .text-block / .tool-group / .tool-entry 原节点（见 renderer.ts 的 foldRunProcess）。
+ * 只压掉嵌套一层带来的缩进叠加 —— 里面的集合行本身已经是二级结构了。 */
+.message-process > summary .tool-name { color: var(--text-muted); font-weight: 500; }
+.message-process-body { gap: 2px; }
+.message-process-body > .text-block {
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+}
+.message-process-body > .tool-group { margin: 0; }
+/* 组内工具行已经缩进过一次，这里再叠会在窄窗口下挤成一列竖排。 */
+.message-process-body > .tool-group > .tool-group-body { padding-left: 8px; }
+/* 折起来那一行不参与「正文段间距」：它替代的是整段过程，不是正文的一部分。 */
+.message.assistant .message-content > .message-process + .text-block { margin-top: var(--space-sm); }
+
 /* ── Agent 状态行 ────────────────────────────────────────
  * 语义:agent「正在干什么」的现场指示,追加在 .conversation 的最后一个 block ——
  * 即 **agent 输出内容的最下面**,内容往下长它就被顶下去,跟着一起滚。

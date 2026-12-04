@@ -157,6 +157,10 @@ export const zhCN = {
   'appearance.cleanRunHint': '文件编辑不单独展开 diff，并入工具调用集合，想看再点开',
   'appearance.cleanRunOn': '已开启干净会话：新工具块并入调用集合（切换会话可重画历史）',
   'appearance.cleanRunOff': '已关闭干净会话：文件编辑恢复独立展示并展开 diff',
+  'appearance.foldProcess': '折叠运行过程',
+  'appearance.foldProcessHint': '跑完后把中间的工具调用与旁白收成一行，只留最后的回复，点一下展开全过程',
+  'appearance.foldProcessOn': '已开启折叠运行过程：结束的轮次只留最后一条回复（切换会话可重画历史）',
+  'appearance.foldProcessOff': '已关闭折叠运行过程：每轮的旁白与工具行照旧逐段铺开',
   // ── 主题色(accent):与深浅主题相乘,共 2 × 6 套外观 ──
   'appearance.accent': '主题色',
   'appearance.accentHint': '按钮、选中态与强调元素都跟着变',
@@ -445,6 +449,9 @@ export const zhCN = {
   'tool.diffTruncated': '…（还有 {n} 行未显示）',
   'tool.truncated': '…（输出过长已截断）',
   'tool.groupItems': '{n} 项',
+  // 「折叠运行过程」那一行的标题与副标题：过程跑完收成一行，点开是完整时间线。
+  'tool.process': '运行过程',
+  'tool.processNarration': '{n} 段过程说明',
   'tool.lines': '{n} 行',
   'tool.done': '完成',
   'tool.running': '执行中',
@@ -1599,6 +1606,10 @@ export const enUS: Record<LocaleKey, string> = {
   'appearance.cleanRunHint': 'File edits no longer expand as their own diff block — they fold into the tool-call group, expand on demand',
   'appearance.cleanRunOn': 'Clean session on: new tool blocks join the call group (switch sessions to redraw history)',
   'appearance.cleanRunOff': 'Clean session off: file edits are standalone again and expand their diff',
+  'appearance.foldProcess': 'Fold run process',
+  'appearance.foldProcessHint': 'When a run ends, collapse its tool calls and interim notes into one line and leave only the final reply — click to expand the whole run',
+  'appearance.foldProcessOn': 'Fold run process on: finished turns keep only the final reply (switch sessions to redraw history)',
+  'appearance.foldProcessOff': 'Fold run process off: interim notes and tool rows are laid out in full again',
   // ── Accent: multiplied with light/dark → 12 appearances ──
   'appearance.accent': 'Accent',
   'appearance.accentHint': 'Buttons, selection and highlights all follow it',
@@ -1886,6 +1897,9 @@ export const enUS: Record<LocaleKey, string> = {
   'tool.diffTruncated': '… ({n} more lines not shown)',
   'tool.truncated': '… (output truncated)',
   'tool.groupItems': '{n} items',
+  // The “fold run process” summary row: the run collapses into one line, expand for the full timeline.
+  'tool.process': 'Run process',
+  'tool.processNarration': '{n} interim notes',
   'tool.lines': '{n} lines',
   'tool.done': 'Done',
   'tool.running': 'Running',

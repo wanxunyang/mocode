@@ -1337,6 +1337,9 @@ function sealTurn(): HTMLElement | null {
   message.dataset.sealed = '1';
   // 前半轮不是一次完整的回答:不挂复制 / 重新生成 / 分叉按钮(见 style.css 的 is-sealed)。
   message.classList.add('is-sealed');
+  // 被压缩提示行切断的前半轮同样折叠过程 —— 一次长跑到这里往往已经铺了半屏。
+  // 之后若还有工具补进这一轮（steer 的中断行），mountToolInTurn 会先拆开折叠区。
+  foldRunProcess(message);
   return message;
 }
 
@@ -2412,6 +2415,8 @@ function resumableTurn(): HTMLElement | null {
   if (!last || !last.classList.contains('assistant')) return null;
   // 被压缩提示行切断的轮次同样不续写(见 addNotice):续回去就把提示行又压到最下面了。
   if (last.dataset.sealed === '1') return null;
+  // 已收口的过程折叠区必须拆开:续写的工具行属于这一轮的过程,挂进折叠区就等于没画。
+  unfoldProcess(last);
   activeAssistant = last;
   last.classList.add('is-streaming');
   // 收口时挂上的按钮属于中断点之前的半截正文:换成一个无子节点、无监听器的同款容器,
@@ -2587,6 +2592,98 @@ function setCleanRun(enabled: boolean): void {
   try { localStorage.setItem(CLEAN_RUN_KEY, enabled ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
 }
 
+/**
+ * 「折叠运行过程」：一轮回答收口时，把中间的旁白与工具调用收成一行，只留最后一条回复。
+ *
+ * 运行中照常逐段铺开（用户要看得见它正在干什么），折叠只发生在 finalizeTurn 那一刻 ——
+ * 所以「过程」与「结论」的切换是免费的，不需要额外的流式分支。
+ *
+ * 折叠只是 DOM 搬家（details + 原有的行原样塞进去），不重建节点：工具行的展开状态、
+ * diff 视图、路径链接的监听器全部保持。与「干净会话」同一档偏好，存 localStorage ——
+ * 纯渲染层开关，进 `~/.mocode/config` 会触发 core 的 restartAllAgents。
+ */
+const FOLD_PROCESS_KEY = 'mocode-fold-process';
+let foldProcessMode = ((): boolean => {
+  try { return localStorage.getItem(FOLD_PROCESS_KEY) !== '0'; } catch { return true; }
+})();
+function setFoldProcess(enabled: boolean): void {
+  foldProcessMode = enabled;
+  try { localStorage.setItem(FOLD_PROCESS_KEY, enabled ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
+}
+
+const PROCESS_SELECTOR = '.message-process';
+
+/** host 可以是 .message 也可以是它的 .message-content（续写时手上只有后者）。 */
+function processContainerOf(host: HTMLElement): HTMLElement | null {
+  if (host.classList.contains('message-process')) return host;
+  return host.querySelector<HTMLElement>(`:scope > ${PROCESS_SELECTOR}`)
+    ?? host.querySelector<HTMLElement>(`:scope > .message-content > ${PROCESS_SELECTOR}`);
+}
+
+/**
+ * 把折叠区里的节点按原顺序放回 .message-content。
+ * 续写前必须拆开：否则新到的工具行会挂进折叠区，用户只能看到一个不再增长的过程行。
+ */
+function unfoldProcess(host: HTMLElement): void {
+  const container = processContainerOf(host);
+  const content = container?.parentElement;
+  if (!container || !content) return;
+  const body = container.querySelector('.message-process-body') ?? container;
+  for (const node of Array.from(body.children)) content.insertBefore(node, container);
+  container.remove();
+}
+
+/**
+ * 收口时折叠过程，返回折叠容器（没折则 null）。
+ *
+ * 留最后一条正文在外面 = 用户看到的那句结论；纯工具轮（一句正文都没有）整轮折成一行，
+ * 否则会话里就只剩一串工具行。改动卡片 / 错误行 / 系统提示行不参与折叠 ——
+ * 它们是这一轮的「结果」而不是「过程」。
+ */
+function foldRunProcess(message: HTMLElement): HTMLElement | null {
+  // 收口可能被走到多次（历史重放、迟到事件），先拆再折，绝不嵌套。
+  unfoldProcess(message);
+  if (!foldProcessMode) return null;
+  const content = message.querySelector<HTMLElement>(':scope > .message-content');
+  if (!content) return null;
+  const children = Array.from(content.children) as HTMLElement[];
+  let lastText = -1;
+  for (let i = children.length - 1; i >= 0; i -= 1) {
+    if (children[i].classList.contains('text-block')) { lastText = i; break; }
+  }
+  const isProcess = (node: HTMLElement): boolean =>
+    node.classList.contains('text-block') || node.classList.contains('tool-group') || node.classList.contains('tool-entry');
+  // 只折「最后一条正文之前」那一段：它是连续的，unfold 时按原位放回即可精确复原。
+  // 末段正文之后若还挂着工具行（跑到工具调用就结束的轮次），保持原样 —— 挪到结论上方
+  // 会把「先说的话」和「后做的事」摆反。
+  const end = lastText < 0 ? children.length : lastText;
+  const foldable = children.slice(0, end).filter(isProcess);
+  // 只有一行过程不值得折 —— 折出来和原来一样高，还多一次点击。
+  if (foldable.length < 2) return null;
+  const container = document.createElement('details');
+  container.className = `tool-group ${PROCESS_SELECTOR.slice(1)}`;
+  const body = document.createElement('div');
+  body.className = 'tool-group-body message-process-body';
+  container.append(body);
+  foldable[0].before(container);
+  for (const node of foldable) body.append(node);
+  const tools = container.querySelectorAll('.tool-entry').length;
+  const narrations = foldable.filter((node) => node.classList.contains('text-block')).length;
+  const meta = [tools ? t('status.ranTools', { n: tools }) : null, narrations ? t('tool.processNarration', { n: narrations }) : null]
+    .filter(Boolean).join(' · ');
+  const summary = document.createElement('summary');
+  summary.innerHTML = `<span class="tool-chevron" data-icon="chevron-right"></span>
+  <span class="tool-kind" data-icon="sparkles"></span>
+  <span class="tool-name">${escapeHtml(t('tool.process'))}</span>
+  <span class="tool-meta">${escapeHtml(meta)}</span>`;
+  container.prepend(summary);
+  mountIcons(summary);
+  // 改动卡片是这一轮的收尾：折叠后仍要落在最后一段正文下面，不能夹在过程与结论之间。
+  const card = content.querySelector<HTMLElement>(':scope > .message-changes');
+  if (card) content.append(card);
+  return container;
+}
+
 /** 工具名 → 折叠行上的图标。标签在调用时按当前语言实时翻译（见 toolMeta），保证切语言即时生效。 */
 const TOOL_ICONS: Record<string, string> = {
   read_file: 'files', write_file: 'edit', edit_file: 'edit', run_command: 'terminal',
@@ -2701,6 +2798,9 @@ function ensureToolGroup(content: HTMLElement): HTMLElement {
 }
 /** 批量渲染期间只登记脏集合行，收尾时每个只重算一次（见 batchRender）。 */
 function refreshToolGroup(group: HTMLElement): void {
+  // 运行过程折叠区借用集合行样式，但它那行是固定的「运行过程」标题，不能被工具计数覆盖
+  // （迟到的 tool_completed 会走到 entry.closest('.tool-group')，那时它就是这个容器）。
+  if (group.classList.contains('message-process')) return;
   if (batchRenderDepth > 0) { batchDirtyToolGroups.add(group); return; }
   paintToolGroup(group);
 }
@@ -3079,6 +3179,8 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
  * 旧轮末尾本来就是工具集合时直接续进去——同一批被中断的调用不该拆成两组计数。
  */
 function mountToolInTurn(content: HTMLElement, entry: HTMLDetailsElement, name: string, completed: boolean): void {
+  // 这一轮可能已经收口折过（见 finalizeTurn / sealTurn）：补进来的行属于过程，必须先拆开。
+  unfoldProcess(content);
   if (!cleanRunMode && STANDALONE_TOOLS.has(name)) { content.append(entry); return; }
   const tail = content.lastElementChild;
   const existingGroup = tail instanceof HTMLElement && tail.classList.contains('tool-group') ? tail : null;
@@ -3288,8 +3390,15 @@ function finalizeTurn(message: HTMLElement | null): void {
     if (pinned) smartScrollToBottom(true);
     return;
   }
+  // 收口即折叠：运行中逐段铺开，结束后只留最后一条回复（见 foldRunProcess）。
+  foldRunProcess(message);
   if (pinned) smartScrollToBottom(true);
-  wireMessageActions(message, parts.join('\n\n'));
+  // 折叠后顶层正文就是「看得见的那段结论」—— 复制按钮跟着它走，
+  // 不能把收起来的过程说明一起复制走（那是用户明确收掉的东西）。
+  const visible = Array.from(message.querySelectorAll<HTMLElement>(':scope > .message-content > .text-block'))
+    .map((block) => textBlockRaw.get(block) ?? block.textContent ?? '')
+    .filter((text) => text.trim());
+  wireMessageActions(message, (visible.length ? visible : parts).join('\n\n'));
 }
 
 let openTaskSequence = 0;
@@ -9572,6 +9681,10 @@ function renderSettingsAppearanceSection(): void {
           <span class="settings-row-body"><span class="settings-row-title">${t('appearance.cleanRun')}</span><span class="settings-row-sub">${t('appearance.cleanRunHint')}</span></span>
           <span class="settings-switch" aria-hidden="true"></span>
         </button>
+        <button class="settings-row settings-toggle" data-fold-process role="switch" aria-checked="${foldProcessMode ? 'true' : 'false'}">
+          <span class="settings-row-body"><span class="settings-row-title">${t('appearance.foldProcess')}</span><span class="settings-row-sub">${t('appearance.foldProcessHint')}</span></span>
+          <span class="settings-switch" aria-hidden="true"></span>
+        </button>
       </div>
     </div>
     <div class="settings-block">
@@ -9666,6 +9779,14 @@ function renderSettingsAppearanceSection(): void {
       // 只影响「之后重绘的块」：已经在屏上的历史块保持原样（重排会让视图跳走）。
       // 想让旧块也按新档重画，切一下任务即可 —— 那是显式动作，用户自己按节奏来。
       showToast('success', cleanRunMode ? t('appearance.cleanRunOn') : t('appearance.cleanRunOff'), 2400);
+    });
+  });
+  settingsSection.querySelectorAll<HTMLButtonElement>('[data-fold-process]').forEach((button) => {
+    button.addEventListener('click', () => {
+      setFoldProcess(!foldProcessMode);
+      renderSettingsAppearanceSection();
+      // 与「干净会话」同一条约定：只影响之后收口的轮次；已铺开的旧轮切一下会话即可重画。
+      showToast('success', foldProcessMode ? t('appearance.foldProcessOn') : t('appearance.foldProcessOff'), 2400);
     });
   });
   settingsSection.querySelectorAll<HTMLButtonElement>('.settings-language').forEach((button) => {
