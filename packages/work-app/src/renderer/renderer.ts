@@ -1277,7 +1277,7 @@ function showTurnError(message: string): void {
   block.className = 'message-error';
   block.textContent = message;
   content.append(block);
-  if (isAtBottom()) smartScrollToBottom(true);
+  if (!userScrolled) smartScrollToBottom(true);
 }
 
 /**
@@ -1356,7 +1356,7 @@ function addNotice(notice: StreamNotice): void {
   // 手动压缩可以发生在两轮之间，仍作为独立会话事件展示。
   const target = notice.manual ? conversation : startAssistantTurn().querySelector<HTMLElement>('.message-content')!;
   target.appendChild(block);
-  if (isAtBottom()) smartScrollToBottom(true);
+  if (!userScrolled) smartScrollToBottom(true);
 }
 
 /** 切语言后就地重算会话流里的系统提示行（结构留在 data-notice，不重新落盘）。 */
@@ -2305,6 +2305,10 @@ function clearWorkspace(): void {
   closeDocView();
   hideContextUsageDetails();
   closeConvSearch();
+  // 切走会话：贴底点的残影不能带到下一条会话（新会话内容初始为 0，恰好与旧值相同时会把
+  // 用户第一次滚动当成回声吞掉）。
+  autoScrollTop = -1;
+  autoScrollAt = 0;
   conversation.innerHTML = '';
   userTurnIndex = 0;
   setEmptyStateVisible(true);
@@ -2941,7 +2945,7 @@ conversation.addEventListener('click', (event) => {
 function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?: HTMLElement): void {
   // 工具完成可能直接展开长 diff；必须在内容增高前保存贴底状态，否则会把新增高度误判为用户上滑。
   // 批量回放期间不逐条读 scrollHeight（每次读都是强制布局），用批量入口那一次判定。
-  const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : isAtBottom();
+  const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : !userScrolled;
   setEmptyStateVisible(false);
   // 工具事件可能早于首个文字到达：先确保存在活跃的助手消息，工具行挂在其内容区内部。
   // 走 resumableTurn：本轮运行中被提前收口过的消息要续回去，不能另起一条气泡（见其注释）。
@@ -3171,8 +3175,8 @@ function scheduleMdRender(block: HTMLElement): void {
   mdRenderTimer = setTimeout(() => {
     mdRenderTimer = null;
     // 渲染前记录是否贴底:重渲染会让视口上方的块变高(代码块加头等),把底部推远,
-    // 渲染后再判断 isAtBottom 已经是 false —— 必须用渲染前的状态决定要不要跟上。
-    const pinned = isAtBottom();
+    // 渲染后再判断已经是 false —— 必须用渲染前的状态决定要不要跟上。
+    const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : !userScrolled;
     for (const pending of pendingMdBlocks) {
       if (pending.isConnected) renderMessageBody(pending, closeOpenFence(textBlockRaw.get(pending) ?? ''));
     }
@@ -3267,7 +3271,7 @@ function finalizeTurn(message: HTMLElement | null): void {
   if (mdRenderTimer !== null) { clearTimeout(mdRenderTimer); mdRenderTimer = null; pendingMdBlocks.clear(); }
   const parts: string[] = [];
   // 同理:渲染前的贴底状态才算数(见 scheduleMdRender 注释)。批量回放期间复用入口的判定。
-  const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : isAtBottom();
+  const pinned = batchRenderDepth > 0 ? batchPinnedToBottom : !userScrolled;
   for (const block of Array.from(message.querySelectorAll<HTMLElement>('.message-body'))) {
     // textContent 在 md 渲染后会丢 markdown 语法,原始文本以 WeakMap 为准
     const text = textBlockRaw.get(block) ?? block.textContent ?? '';
@@ -3816,6 +3820,32 @@ function isAtBottom(): boolean {
 }
 
 /**
+ * 上一次**程序**贴底写入的位置（= 写入后的实际 scrollTop）与时刻。
+ *
+ * 必须记：`scrollTop` 赋值同样会派发 scroll 事件，而 scroll 监听器会把「不在底部」读成
+ * 「用户翻上去了」。切到正在运行的会话时，贴底之后内容立刻继续长高 —— 跟随时读到的
+ * `isAtBottom()` 已是 false，于是自动跟随当帧就被自己关掉，表现为「切过去停在半截」。
+ * 带时刻是因为内容增长时 scrollTop 会暂时与我们写入的位置相同：只看位置会把「用户恰好
+ * 停在那一点」也吞掉。窗口取一帧级的短时长，足够盖住自己触发的那次 scroll 回调。
+ */
+let autoScrollTop = -1;
+let autoScrollAt = 0;
+const AUTO_SCROLL_ECHO_MS = 250;
+
+/** 这次 scroll 是不是我们自己贴底触发的回声。 */
+function isAutoScrollEcho(): boolean {
+  return Date.now() - autoScrollAt < AUTO_SCROLL_ECHO_MS && Math.abs(conversation.scrollTop - autoScrollTop) < 1;
+}
+
+/** 程序贴底：写入并记下（写入后的实际值），供 scroll 监听器认出「这次是我自己滚的」。 */
+function pinToBottom(): void {
+  conversation.scrollTop = conversation.scrollHeight - conversation.clientHeight;
+  // 回读而不是用目标值：内容比视口矮时浏览器会夹到 0，记目标值会让监听器误判成用户滚动。
+  autoScrollTop = conversation.scrollTop;
+  autoScrollAt = Date.now();
+}
+
+/**
  * 批量渲染闸：切任务 / 重放历史 / 重启后打开旧会话时，会一次性 append 几百条消息与工具块。
  * 每个节点各自 `smartScrollToBottom()`（读 scrollHeight）+ `refreshToolGroup()`（querySelectorAll +
  * innerHTML）的话，一次切换要触发上百次强制布局 —— 这就是「点会话卡一下」的渲染侧主因。
@@ -3828,7 +3858,9 @@ let batchNeedsFloorScroll = false;
 const batchDirtyToolGroups = new Set<HTMLElement>();
 
 function batchRender<T>(run: () => T): T {
-  if (batchRenderDepth === 0) batchPinnedToBottom = isAtBottom();
+  // 用「用户的贴底意图」而不是此刻的几何位置：切任务时上一个会话的 scrollTop 还在，
+  // isAtBottom() 在清空并重建内容的途中必然读到 false。
+  if (batchRenderDepth === 0) batchPinnedToBottom = !userScrolled;
   batchRenderDepth += 1;
   try {
     return run();
@@ -3837,9 +3869,7 @@ function batchRender<T>(run: () => T): T {
     if (batchRenderDepth === 0) {
       for (const group of batchDirtyToolGroups) paintToolGroup(group);
       batchDirtyToolGroups.clear();
-      if (batchNeedsFloorScroll || batchPinnedToBottom) {
-        conversation.scrollTop = conversation.scrollHeight;
-      }
+      if (batchNeedsFloorScroll || batchPinnedToBottom) pinToBottom();
       batchNeedsFloorScroll = false;
     }
   }
@@ -3848,7 +3878,7 @@ function batchRender<T>(run: () => T): T {
 function smartScrollToBottom(force = false): void {
   // 批量期间不碰布局：批量入口已经读过一次「是否贴底」，末尾统一滚。
   if (batchRenderDepth > 0) { batchNeedsFloorScroll ||= force; return; }
-  if (force || isAtBottom()) conversation.scrollTop = conversation.scrollHeight;
+  if (force || !userScrolled) pinToBottom();
 }
 
 /**
@@ -3884,26 +3914,42 @@ function frameThrottle(run: () => void): () => void {
  * 形成 layout thrash（打字/点按钮就在这个循环里排队）。改成一帧最多跟一次。
  */
 const requestFollowBottom = frameThrottle(() => {
-  if (isAtBottom()) conversation.scrollTop = conversation.scrollHeight;
+  if (!userScrolled) pinToBottom();
 });
 function scheduleFollowBottom(): void {
   if (batchRenderDepth > 0) return;
   requestFollowBottom();
 }
 
-/** 切换任务后补一次贴底：输入区、状态行和字体布局可能在同步渲染后才完成。 */
+/**
+ * 切换任务后的贴底窗口。
+ *
+ * 同步渲染结束只是「大部分」布局定了：输入卡按草稿重算高度、字体就绪、图片解码、
+ * mermaid 在 md 渲染之后异步画图，都会在贴底之后继续把内容撑高。只补微任务 + 一帧
+ * 覆盖不到这些迟到增高，于是正在运行的会话会停在半截（首屏之后还在长，但已经没人再跟）。
+ *
+ * 窗口内每帧检查一次，一旦用户自己滚了（userScrolled）或窗口到期立刻退出，不留常驻 rAF。
+ */
+const TASK_SWITCH_PIN_MS = 1000;
 function scheduleTaskSwitchScroll(): void {
-  queueMicrotask(() => {
-    smartScrollToBottom(true);
-    requestAnimationFrame(() => smartScrollToBottom(true));
-  });
+  const until = Date.now() + TASK_SWITCH_PIN_MS;
+  const tick = (): void => {
+    if (userScrolled || Date.now() > until) return;
+    if (!isAtBottom()) pinToBottom();
+    requestAnimationFrame(tick);
+  };
+  queueMicrotask(tick);
 }
 
 // 用户主动滚动:离开底部超过阈值,直到再次回到底之前都不再跟。
 // 高亮重算要遍历每条用户消息的 offsetTop —— 滚动事件每秒几十次，必须并到一帧一次。
 const requestScrollSync = frameThrottle(() => {
-  userScrolled = !isAtBottom();
-  jumpToLatest.classList.toggle('hidden', !userScrolled);
+  // 位置还停在我们自己刚写入的贴底点上 = 这次是回声：内容刚长高时旧位置也会短暂停在这里，
+  // 据此判成「用户在看历史」会直接关掉后续跟随。
+  if (!isAutoScrollEcho()) {
+    userScrolled = !isAtBottom();
+    jumpToLatest.classList.toggle('hidden', !userScrolled);
+  }
   syncConvRailActive();
 });
 conversation.addEventListener('scroll', () => { requestScrollSync(); }, { passive: true });
@@ -5702,6 +5748,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   // 否则后面的状态行 / 流式输出会被 smartScrollToBottom 视为「用户正在看历史」而留在视口下面。
   userScrolled = false;
   jumpToLatest.classList.add('hidden');
+  autoScrollTop = -1;
+  autoScrollAt = 0;
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
