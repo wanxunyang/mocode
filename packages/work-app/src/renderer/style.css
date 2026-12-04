@@ -505,12 +505,16 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  *     → 内容盒宽恒为 workspace - 2*gutter,与输入卡左右边界逐像素对齐(有/无滚动条都成立)。
  * 想调宽窄只改 --gutter-x 一处:
  *   --space-sm 12px | --space-md 16px | --space-lg 24px | --space-xl 36px,也可以直接写 32px / 2.5rem。
+ * 当前值是「把正文列整体收窄到原来的 3/4」：内容宽 = W - 2g,要 0.75*(W-160px),
+ *   解出 g = 12.5% + 60px(W = .workspace 宽 —— 百分比 padding 的包含块就是它,
+ *   .conversation / .composer-area 的包含块同宽,所以两侧边界仍逐像素对齐)。
+ *   想回到旧宽度就写回 80px。
  *
  * --empty-col-w 是**空状态专属**列宽(空态那一屏 h1 标语 + 输入卡 + chip 行):
  *   共用它,与会话态那条"尽可能宽"的输入卡解耦 —— 空态只有输入框,铺满整宽太散。
  *   想让空态更瘦/更宽只改这一处:660px(固定) / min(660px, 100%)(宽窗固定、窄窗跟着收) 都行。
  *   ⚠ min() 取的是两者中**较小**的那个:若百分比项一直小于像素项,像素值永远不会生效 */
-.workspace { --gutter-x: 80px; --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; border-top: 1px solid transparent; border-radius: var(--workspace-corner-radius) 0 0 var(--workspace-corner-radius); overflow: hidden; display: flex; flex-direction: column; }
+.workspace { --gutter-x: calc(12.5% + 60px); --empty-col-w: min(750px, 100%); --composer-width: 100%; position: relative; flex: 1; min-width: 0; height: 100%; border-top: 1px solid transparent; border-radius: var(--workspace-corner-radius) 0 0 var(--workspace-corner-radius); overflow: hidden; display: flex; flex-direction: column; }
 /* 右上角视图操作:做成实底小按钮(面 + 细边 + 微阴影)。
    以前是"裸图标 hover 才出一块灰",在纸面上像没画完的草稿。 */
 .workspace-actions { position: absolute; z-index: var(--z-raised); top: var(--space-md); right: var(--space-md); display: flex; gap: var(--space-2xs); }
@@ -828,6 +832,8 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .sv-detail,
 :root[data-wallpaper="on"] .jump-to-latest,
 :root[data-wallpaper="on"] .empty-chip,
+/* 每轮回答末尾的「下一步」候选胶囊：与空态胶囊同档，同样是一排浮在壁纸上的小药丸。 */
+:root[data-wallpaper="on"] .suggestion-chip,
 :root[data-wallpaper="on"] .message-editor-actions button {
   background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
@@ -907,7 +913,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .workspace .message-actions button:hover {
   background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
 }
-:root[data-wallpaper="on"] .workspace :is(.jump-to-latest, .plan-head-main, .approval-head, .empty-chip):hover,
+:root[data-wallpaper="on"] .workspace :is(.jump-to-latest, .plan-head-main, .approval-head, .empty-chip, .suggestion-chip):hover,
 :root[data-wallpaper="on"] .workspace :is(.plan-caret, .plan-dismiss):hover {
   background: color-mix(in oklab, var(--surface-hover) 40%, transparent);
 }
@@ -2111,7 +2117,18 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .tree-dir summary:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .tree-file { min-height: 24px; justify-content: flex-start; padding-right: var(--space-xs); border-radius: var(--radius-sm); font-size: var(--text-xs); }
 .tree-file::before { content: ''; flex: 0 0 0; align-self: center; width: 5px; height: 5px; margin-right: 7px; margin-left: 2px; border-radius: 1.5px; background: var(--color-subtle); opacity: 0.6; }
-.file-actions { display: flex; gap: var(--space-2xs); margin-bottom: var(--space-2xs); }
+/* 预览 / diff 的按钮行钉在检查器顶部：md 文档动辄上千行，往回翻找「返回 / 全屏阅读」
+   要滚掉半篇。负边距把这一行铺到 .inspector-content 的 padding 外沿，自身的 padding-top
+   复现原来的 12px 间距，正文从它下面滚过去时不会从缝隙里露出来。
+   top 必须是 0 而不是 -12px：.inspector-content 无边框，padding box 就是可视区上沿，
+   负值会被 overflow 裁掉一截。 */
+.file-actions { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--space-2xs); margin: calc(-1 * var(--space-sm)) calc(-1 * var(--space-sm)) var(--space-2xs); padding: var(--space-sm) var(--space-sm) 0; background: var(--surface-raised); }
+/* 壁纸态：面板本身是半透的，钉住的那条不能是实色（顶部会多出一块不透明的板），
+ * 用与 .inspector 同一档的合成比例 + 磨砂，滚过去的内容才不会透出来。 */
+:root[data-wallpaper="on"] .file-actions {
+  background: color-mix(in oklab, var(--surface-raised) min(100%, calc(var(--wallpaper-alpha, 72%) + 18%)), transparent);
+  backdrop-filter: blur(12px) saturate(1.15);
+}
 /* inline-flex + gap：部分按钮带图标（定位 / 全屏阅读），图标在按钮内部，文字与图标要居中对齐；
    没有图标的按钮（返回 / Git Diff）布局不受影响。图标从默认 16px 收到 12px —— 这一排是 text-2xs 的小按钮。 */
 .file-actions button { display: inline-flex; align-items: center; gap: 4px; padding: var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-2xs); font-family: var(--font-outlier); transition: background var(--dur-micro) var(--ease-out); }

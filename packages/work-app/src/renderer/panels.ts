@@ -776,19 +776,27 @@ function memoryScopeLabel(scope: string): string {
   return need().t(scope === 'global' ? 'memory.scope.global' : 'memory.scope.project');
 }
 
-/** 画像里的一条边（待确认 / 已内化）。确认/撤销按钮走 data 属性，事件在 renderMemory 里绑。 */
-function profileEdgeRow(edge: Record<string, unknown>, action: 'confirm' | 'drop' | null): string {
+/**
+ * 画像里的一条边（待确认 / 已内化）。确认/撤销按钮走 data 属性，事件在 renderMemory 里绑。
+ *
+ * 候选边必须同时给「确认」和「撤销」：只给确认的话，反思推错的那条会永远挂在待确认区，
+ * 用户没有任何出口（终端侧 /memory drop 一直是有的，GUI 漏了这个按钮）。
+ */
+function profileEdgeRow(edge: Record<string, unknown>, actions: Array<'confirm' | 'drop'>): string {
   const api = need();
   const id = str(edge.id);
   const confidence = typeof edge.confidence === 'number' ? edge.confidence.toFixed(2) : '—';
   const evidence = edge.evidence as Record<string, unknown> | undefined;
   const detail = evidence ? ` · ${num(evidence.confirmed)}+/${num(evidence.contradicted)}-` : '';
+  const buttons = actions
+    .map((action) => `<button class="btn-ghost${action === 'drop' ? ' danger' : ''}" data-${action}="${api.escapeHtml(id)}">${api.t(action === 'confirm' ? 'memory.confirm' : 'memory.drop')}</button>`)
+    .join('');
   return `<div class="panel-row">
     <div class="panel-row-body">
       <span class="panel-row-title">${api.escapeHtml(str(edge.text).slice(0, 160))}</span>
       <span class="panel-row-sub">${api.escapeHtml(str(edge.relation))} · ${api.escapeHtml(api.t('memory.confidence'))} ${api.escapeHtml(confidence)}${detail}</span>
     </div>
-    ${action ? `<div class="panel-row-actions"><button class="btn-ghost" data-${action === 'confirm' ? 'confirm' : 'drop'}="${api.escapeHtml(id)}">${api.t(action === 'confirm' ? 'memory.confirm' : 'memory.drop')}</button></div>` : ''}
+    ${buttons ? `<div class="panel-row-actions">${buttons}</div>` : ''}
   </div>`;
 }
 
@@ -1319,10 +1327,10 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       const primary = payload.primary as Record<string, unknown> | null;
       body =
         `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.primary')}</b><span>${api.escapeHtml(primary ? str(primary.name) : api.t('memory.none'))}</span></div>${
-          internalized.length ? internalized.map((edge) => profileEdgeRow(edge, null)).join('') : emptyBlock(api.t('memory.noInternalized'))
+          internalized.length ? internalized.map((edge) => profileEdgeRow(edge, [])).join('') : emptyBlock(api.t('memory.noInternalized'))
         }</div>` +
         `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.candidates')}</b></div>${
-          candidates.length ? candidates.map((edge) => profileEdgeRow(edge, 'confirm')).join('') : emptyBlock(api.t('memory.noCandidates'))
+          candidates.length ? candidates.map((edge) => profileEdgeRow(edge, ['confirm', 'drop'])).join('') : emptyBlock(api.t('memory.noCandidates'))
         }</div>`;
     } else if (tab === 'health') {
       const lines = Array.isArray(payload.lines) ? (payload.lines as string[]) : [];
@@ -1461,8 +1469,20 @@ async function renderMemory(container: HTMLElement): Promise<void> {
         void draw('profile', query);
       }),
     );
+    // 撤销同遗忘一样要点两次：误点一次就把一条画像从待确认区踢掉，用户还得自己找回来。
     container.querySelectorAll<HTMLButtonElement>('[data-drop]').forEach((button) =>
       button.addEventListener('click', async () => {
+        if (button.dataset.armed !== '1') {
+          button.dataset.armed = '1';
+          button.textContent = api.t('memory.dropConfirm');
+          setTimeout(() => {
+            if (button.dataset.armed === '1' && button.isConnected) {
+              button.dataset.armed = '';
+              button.textContent = api.t('memory.drop');
+            }
+          }, 5000);
+          return;
+        }
         const result = await request({ type: 'memory', action: 'drop', entryId: button.dataset.drop ?? '', confirm: true });
         const error = errorOf(result);
         if (error) { api.toast('error', error, 6000); return; }
