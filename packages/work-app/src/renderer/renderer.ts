@@ -7385,13 +7385,13 @@ const SETTING_GROUPS: Array<{ titleKey: LocaleKey; hintKey: LocaleKey; items: Ar
   },
 ];
 const SETTING_ITEMS = SETTING_GROUPS.flatMap((group) => group.items);
-/** 思考强度五档，与 core 的 ReasoningEffort 同集合（/effort 对应的用户面）。 */
-const EFFORT_ITEMS: Array<{ value: EffortValue; labelKey: LocaleKey; hintKey: LocaleKey }> = [
-  { value: 'off', labelKey: 'effort.off', hintKey: 'effort.offHint' },
-  { value: 'low', labelKey: 'effort.low', hintKey: 'effort.lowHint' },
-  { value: 'medium', labelKey: 'effort.medium', hintKey: 'effort.mediumHint' },
-  { value: 'high', labelKey: 'effort.high', hintKey: 'effort.highHint' },
-  { value: 'auto', labelKey: 'effort.auto', hintKey: 'effort.autoHint' },
+/** 思考强度五档，与 core 的 ReasoningEffort 同集合；档位在「模型」表单里按模型配置。 */
+const EFFORT_ITEMS: Array<{ value: EffortValue; labelKey: LocaleKey }> = [
+  { value: 'off', labelKey: 'effort.off' },
+  { value: 'low', labelKey: 'effort.low' },
+  { value: 'medium', labelKey: 'effort.medium' },
+  { value: 'high', labelKey: 'effort.high' },
+  { value: 'auto', labelKey: 'effort.auto' },
 ];
 let settingsState: Record<string, boolean | string> = {};
 
@@ -9110,10 +9110,11 @@ async function submitProviderForm(): Promise<void> {
 }
 
 /**
- * 「行为」分类：mocode 终端的斜杠命令用户面（/effort、/memory_switch、
+ * 「行为」分类：mocode 终端的斜杠命令用户面（/memory_switch、
  * /memory 子开关、/subagent、/fe、/cu、MCP 总开关）。
  *
- * 每一行长成这样：标题 + 一句说明 + 右侧开关（或五档单选）。改动一律写 ~/.mocode/config
+ * 思考强度不在这里 —— 它是每模型属性，只在「模型」表单里配。
+ * 每一行长成这样：标题 + 一句说明 + 右侧开关。改动一律写 ~/.mocode/config
  * 并重启后台 agent —— host 启动期就把 env 固化成 config 快照，只改内存等于「重启就丢」。
  */
 function renderSettingsBehaviorSection(): void {
@@ -9125,17 +9126,6 @@ function renderSettingsBehaviorSection(): void {
     </button>`;
 
   settingsSection.innerHTML = `
-    <div class="settings-block">
-      <div class="settings-block-head"><b>${t('settings.effort')}</b><span>${t('settings.effortHint')}</span></div>
-      <div class="settings-list">
-        ${EFFORT_ITEMS.map((item) => `
-          <button class="settings-row settings-toggle" data-effort="${item.value}" role="radio" aria-checked="${settingsState.effort === item.value ? 'true' : 'false'}">
-            <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t(item.labelKey))}</span><span class="settings-row-sub">${escapeHtml(t(item.hintKey))}</span></span>
-            <span class="settings-radio" aria-hidden="true"></span>
-          </button>
-        `).join('')}
-      </div>
-    </div>
     ${SETTING_GROUPS.map((group) => `
       <div class="settings-block">
         <div class="settings-block-head"><b>${t(group.titleKey)}</b><span>${t(group.hintKey)}</span></div>
@@ -9158,18 +9148,6 @@ function renderSettingsBehaviorSection(): void {
       const label = item ? t(item.labelKey) : key;
       const stateText = next ? t('settings.enableVerb') : t('settings.disableVerb');
       showToast('success', `${t('settings.toggled', { label: label, state: stateText })}${hasRunning() ? t('settings.restartNote') : ''}`);
-    });
-  });
-
-  settingsSection.querySelectorAll<HTMLButtonElement>('[data-effort]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const effort = button.dataset.effort ?? '';
-      if (!effort || settingsState.effort === effort) return;
-      try { settingsState = await window.mocode.setSettings({ effort }); }
-      catch (error) { console.error('[settings]', error); showToast('error', t('toast.settingsSaveFailed')); return; }
-      renderSettingsBehaviorSection();
-      const label = EFFORT_ITEMS.find((entry) => entry.value === effort);
-      showToast('success', `${t('settings.effortApplied', { value: label ? t(label.labelKey) : effort })}${hasRunning() ? t('settings.restartNote') : ''}`);
     });
   });
 }

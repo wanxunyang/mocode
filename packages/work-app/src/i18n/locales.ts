@@ -112,20 +112,12 @@ export const zhCN = {
   'settings.toggled': '{label} 已{state}',
   'settings.restartNote': '，在跑的任务已停止并按新设置重启',
 
-  // ── 设置：思考强度（/effort 的用户面） ──
-  'settings.effort': '思考强度',
-  'settings.effortHint': '推理模型在回答前投入多少思考；auto 交给模型自己决定',
-  'settings.effortApplied': '思考强度已设为 {value}',
+  // ── 模型表单：思考强度档位（每模型独立配置） ──
   'effort.off': '关闭',
-  'effort.offHint': '不下发任何推理参数，最快也最省',
   'effort.low': '低',
-  'effort.lowHint': '少量思考，适合问答与改写',
   'effort.medium': '中',
-  'effort.mediumHint': '常规编码任务的平衡档',
   'effort.high': '高',
-  'effort.highHint': '复杂重构、跨文件改动时用，最慢也最贵',
   'effort.auto': '自动',
-  'effort.autoHint': '按模型能力与请求内容自行决定（默认）',
 
   // ── 设置：行为分组 ──
   'settings.groupContext': '上下文',
@@ -1562,20 +1554,12 @@ export const enUS: Record<LocaleKey, string> = {
   'settings.toggled': '{label} {state}',
   'settings.restartNote': '; running tasks were stopped and restarted with the new setting',
 
-  // ── Settings: reasoning effort (/effort) ──
-  'settings.effort': 'Reasoning effort',
-  'settings.effortHint': 'How much thinking a reasoning model does before answering; auto leaves it to the model',
-  'settings.effortApplied': 'Reasoning effort set to {value}',
+  // ── Model form: reasoning effort (per model) ──
   'effort.off': 'Off',
-  'effort.offHint': 'Send no reasoning parameters at all — fastest and cheapest',
   'effort.low': 'Low',
-  'effort.lowHint': 'A little thinking, good for Q&A and rewrites',
   'effort.medium': 'Medium',
-  'effort.mediumHint': 'Balanced default for everyday coding',
   'effort.high': 'High',
-  'effort.highHint': 'For hard refactors and cross-file changes — slowest and priciest',
   'effort.auto': 'Auto',
-  'effort.autoHint': 'Let the model decide from its capability and the request (default)',
 
   // ── Settings: behavior groups ──
   'settings.groupContext': 'Context',

@@ -463,9 +463,6 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .settings-switch::after { content: ""; position: absolute; top: 1px; left: 1px; width: 13px; height: 13px; border-radius: 50%; background: var(--surface-raised); box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); transition: transform var(--dur-micro) var(--ease-out); }
 .settings-toggle[aria-checked="true"] .settings-switch { background: var(--color-accent); border-color: var(--color-accent); }
 .settings-toggle[aria-checked="true"] .settings-switch::after { transform: translateX(13px); }
-/* 单选点（思考强度五档）：与开关同尺寸同位置，语义上是一组互斥选项而不是开关 */
-.settings-radio { flex: 0 0 auto; margin-left: auto; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--color-rule); background: var(--surface-raised); position: relative; transition: border-color var(--dur-micro) var(--ease-out); }
-.settings-toggle[aria-checked="true"] .settings-radio { border-color: var(--color-accent); border-width: 5px; }
 
 /* ── 主题色色板(设置 · 外观 · 主题色) ───────────────────────
  * 色点颜色由 renderer 传入的 --sw-h / --sw-c 现算,数值与 tokens.css 的 --brand-h / --brand-c

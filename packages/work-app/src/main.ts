@@ -9,7 +9,6 @@ import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import {
-  EFFORT_VALUES,
   normalizeWorkPresetDraft,
   readWorkPreset,
   reasoningCapabilityForPreset,
@@ -879,22 +878,18 @@ const SETTING_TOGGLES = {
 } as const;
 type SettingKey = keyof typeof SETTING_TOGGLES;
 
-/** 思考强度五档由 model-config 与 core 的 ReasoningEffort 同集合。 */
-
-/** 来回读一份配置（env 优先，其次 ~/.mocode/config），开关与 effort 共用。 */
+/** 来回读一份配置（env 优先，其次 ~/.mocode/config）。 */
 const desktopPet = new DesktopPet();
 
 function settingsValue(env: string): string | undefined {
   return process.env[env] ?? readUserConfig()[env];
 }
 
-function readSettings(): Record<SettingKey, boolean> & { effort: EffortValue; desktopPet: boolean; petCharacter: PetCharacterId } {
-  const out = {} as Record<SettingKey, boolean> & { effort: EffortValue };
+function readSettings(): Record<SettingKey, boolean> & { desktopPet: boolean; petCharacter: PetCharacterId } {
+  const out = {} as Record<SettingKey, boolean>;
   for (const [key, def] of Object.entries(SETTING_TOGGLES)) {
     out[key as SettingKey] = def.on(settingsValue(def.env));
   }
-  const raw = (settingsValue('REASONING_EFFORT') ?? '').trim().toLowerCase();
-  out.effort = (EFFORT_VALUES as readonly string[]).includes(raw) ? (raw as EffortValue) : 'auto';
   return Object.assign(out, { desktopPet: settingsValue('MOCODE_DESKTOP_PET') === 'true', petCharacter: normalizePetCharacter(settingsValue('MOCODE_PET_CHARACTER')) });
 }
 
@@ -3602,15 +3597,6 @@ function installIpc(): void {
     }
     const configPatch: Record<string, string> = {};
     for (const [key, value] of Object.entries(patch)) {
-      // 思考强度是字符串键，不走 SETTING_TOGGLES 那张布尔表（它决定的是「默认开还是关」）。
-      if (key === 'effort') {
-        if (typeof value !== 'string') continue;
-        const effort = (EFFORT_VALUES as readonly string[]).includes(value) ? value : null;
-        if (!effort) continue;
-        configPatch.REASONING_EFFORT = effort;
-        process.env.REASONING_EFFORT = effort;
-        continue;
-      }
       const def = SETTING_TOGGLES[key as SettingKey];
       if (!def || typeof value !== 'boolean') continue;
       configPatch[def.env] = value ? 'true' : 'false';
