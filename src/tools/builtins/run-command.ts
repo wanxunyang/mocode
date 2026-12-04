@@ -141,6 +141,12 @@ export async function runCommandRaw(
     const child = spawn(spec.file, spec.args, {
       cwd: executionCwd,
       env: filterEnv(process.env),
+      // stdin 必须接 /dev/null(Node 的 'ignore')。默认的 pipe 是一个永不写入、也永不关闭的
+      // 句柄:任何读 stdin 的进程都等不到 EOF,只能一路挂到超时墙 —— 实测 `cat`/`sort` 挂满
+      // 超时,多行 `tsx -e "..."`(tsx 读 stdin 判定脚本来源)也一样,真实会话里烧掉整整 180s。
+      // 工具本来就没有喂 stdin 的能力,留着 pipe 不会多出任何功能,只会制造假死。
+      // 与 dev-server-manager 的 ['ignore','pipe','pipe'] 保持一致。
+      stdio: ['ignore', 'pipe', 'pipe'],
       // cmd.exe 需要 verbatim:否则 Node 重新引号化参数,`node -e "..."` 会退化成
       // 字符串字面量并 exit 0,造成 Windows 上的假阳性验证。其它 shell 必须关。
       windowsVerbatimArguments: spec.windowsVerbatimArguments,
