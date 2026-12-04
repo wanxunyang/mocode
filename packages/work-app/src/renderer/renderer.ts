@@ -3961,26 +3961,22 @@ jumpToLatest.addEventListener('click', () => {
 });
 
 /* ── 消息导航轨(minimap rail)─────────────────────────────
- * 会话列左侧一排小圆点:一个用户消息一个点,点击滚到那条提问。
+ * 会话列左侧一排小短线:一个用户消息一条,点击滚到那条提问。
  * 长会话里翻历史时靠它一眼看清"聊了几轮、当前在哪一轮"。
  *
- * 三条硬约束(改之前先读):
+ * 四条硬约束(改之前先读):
  *  1. **必须挂在 .thread 上,不能进 #conversation** —— 轨道要固定不随内容滚,
  *     放进滚动容器里就只能靠 position: sticky/fixed 和它较劲。
  *  2. **位置用 transform 而不是 top** —— 小圆点尺寸小、数量多,改 top 会逐帧触发
  *     布局;**transform 走合成层**,与滚动同帧不抖。
  *  3. **只标用户消息** —— 助手消息一轮可能有多个 block(文字/工具交错),
  *     按它打点会得到一排意义不明的点。用户消息才是"轮次"的天然锚点。
+ *  4. **密度固定、绝不抽稀** —— 节距恒为 --rail-dot / --rail-gap(6 / 6px),
+ *     条数再多也不缩点、不合并。排不下时**轨道自己成为滚动容器**(滚轮上下翻),
+ *     每条用户消息永远对应自己那一条线:抽稀后一条线代表十几轮,点下去落到哪轮全凭运气。
  */
-const RAIL_DOT_MAX = 6;
 /** 跳转后让目标消息停在视口顶部往下这么多,给它的这一轮回答留出阅读空间。 */
 const RAIL_ANCHOR_OFFSET = 24;
-/** 轨道自身上下内边距,与 .conv-rail 的 padding 保持一致(算可用高度用)。 */
-const RAIL_PAD_Y = 12;
-/** 点尺寸分档:优先大点,放不下就依次退到更小的一档。 */
-const RAIL_DOT_STEPS = [6, 5, 4, 3, 2];
-/** 每档点尺寸配的间隙 —— 点越小间隙越小,尽量把长会话也一一对应地排下。 */
-const railGapFor = (dot: number): number => (dot >= 6 ? 6 : dot >= 4 ? 4 : 2);
 /** 鼠标所在位置的线段最长,邻近线段按距离渐进缩短;线条只往右伸长(见 style.css 的 transform-origin)。 */
 const RAIL_MAGNIFY_RADIUS = 42;
 const RAIL_MAGNIFY_BOOST = 2.4;
@@ -3988,6 +3984,10 @@ let railDotCenters: number[] = [];
 let railAppliedScales: number[] = [];
 /** 当前悬停到的那条线(点下标);没有指着任何一条时为 -1。 */
 let railHoverIndex = -1;
+/** 指针最后停留的客户端 Y;轨道自己滚动时要靠它就地重算指针下是哪一条。 */
+let railPointerClientY: number | null = null;
+/** 高亮落在哪个点下标上 —— 只在它变化时才把轨道滚过去,不跟用户手里的滚轮抢。 */
+let railCurrentIndex = -1;
 
 /**
  * 上一次建点时**第一条用户消息**的节点引用 + 当时的条数。
@@ -4001,8 +4001,8 @@ let railHoverIndex = -1;
 let railAnchorUser: HTMLElement | null = null;
 let railAnchorCount = -1;
 /**
- * 每个小点对应的**消息下标**。点数与消息数相等时就是 0..n-1;
- * 消息太多排不下时会抽稀(见 syncConvRail),那时点 i 对应的是被抽中的那条消息。
+ * 每个小点对应的**消息下标**。密度固定后点与消息一一对应,恒为 0..n-1;
+ * 仍保留这层映射 —— 下游(高亮折回、气泡、跳转)都按它取消息,不必跟着改。
  */
 let railTargets: number[] = [];
 
@@ -4011,72 +4011,65 @@ function syncConvRail(): void {
   if (!users.length) {
     convRail.classList.add('hidden');
     convRail.innerHTML = '';
+    convRail.scrollTop = 0;
     railAnchorUser = null;
     railAnchorCount = 0;
     railTargets = [];
     railDotCenters = [];
     railAppliedScales = [];
+    railCurrentIndex = -1;
     return;
   }
   convRail.classList.remove('hidden');
-  // 点尺寸自适应:必须保证「m 个点 + 间隙」塞进轨道的**内容盒**。
-  // ⚠ 可用高度取 convRail 自身的 clientHeight(它由 CSS 的 top/bottom 定死,与
-  //   会话可见区等高),**不能**拿 conversation.clientHeight 再减 padding ——
-  //   那会多算 112px(会话上下各 --space-2xl 的 padding),点多时算出的总高
-  //   看着"放得下"、实际却把首尾的点画到输入卡和顶栏上(实测踩过)。
-  // 取不到高度(隐藏中 / 首帧)时按最大档走,等 ResizeObserver 回调再纠。
-  const available = Math.max(0, convRail.clientHeight - RAIL_PAD_Y * 2);
-  const capacity = (dot: number, gap: number): number => Math.floor((available + gap) / (dot + gap));
-  let dot = RAIL_DOT_MAX;
-  let gap = railGapFor(RAIL_DOT_MAX);
-  for (const size of RAIL_DOT_STEPS) {
-    const candidateGap = railGapFor(size);
-    dot = size; gap = candidateGap;
-    // available === 0(还没测量)时容量不可信,先按最大档建,别抽稀。
-    if (available > 0 && users.length <= capacity(size, candidateGap)) break;
-  }
-  // 连最小档都排不下(几百轮的长会话):抽稀成等距的 m 个点。
-  // 保留首尾两条 —— 用户最需要的是"能跳到最开始"和"跳到最新",中间稀疏点无妨。
-  const maxDots = available > 0 ? Math.max(1, capacity(dot, gap)) : users.length;
-  const count = Math.min(users.length, maxDots);
-  railTargets = users.length <= count
-    ? users.map((_, index) => index)
-    : Array.from({ length: count }, (_, i) => Math.round((i * (users.length - 1)) / (count - 1)));
+  // 密度固定:一条用户消息一条线,**不缩点、不抽稀**。排不下由轨道自己滚
+  // (style.css 的 overflow-y + 滚轮 / ensureRailDotVisible)。
+  railTargets = users.map((_, index) => index);
   const tip = (index: number): string => escapeHtml(t('msg.railTip', { n: index + 1 }));
   // 不再写 title:悬停提示改由自绘气泡负责(见下方小点悬停气泡),留着 title 会在
   // 约 1 秒后再叠一个原生提示框。aria-label 保留 —— 无障碍名不能靠视觉气泡承载。
-  convRail.innerHTML = railTargets
-    .map((messageIndex, i) => `<button class="conv-rail-dot" type="button" data-rail="${messageIndex}" aria-label="${tip(messageIndex)}"${count < users.length ? ' data-sampled="1"' : ''}></button>`)
-    .join('');
+  convRail.innerHTML = `<div class="conv-rail-track">${railTargets
+    .map((messageIndex) => `<button class="conv-rail-dot" type="button" data-rail="${messageIndex}" aria-label="${tip(messageIndex)}"></button>`)
+    .join('')}</div>`;
   // 重建后旧的点下标不再对应原来那条消息:悬停缓存必须作废,否则气泡会停在错的那条上
   // (显示的仍是旧消息,而指针下已经是另一条)。下一次 pointermove 会重新命中。
   railHoverIndex = -1;
   hideRailBubble();
-  convRail.style.setProperty('--rail-dot', `${dot}px`);
-  convRail.style.setProperty('--rail-gap', `${gap}px`);
   measureRailDotCenters();
   railAnchorUser = users[0]!;
   railAnchorCount = users.length;
+  // 重建会把轨道 scrollTop 归零,而当前轮次多半在最底下:
+  // 先让高亮算出来,再由 ensureRailDotVisible 把它滚回视野。
+  railCurrentIndex = -1;
   syncConvRailActive();
 }
 
-/**
- * 高亮"当前读到哪一轮":离视口**中线**最近的那条用户消息。
- * 用中线而不是顶边 —— 用户翻历史时目光停在屏幕中央,"我在读哪一轮"就由中间那条决定。
- *
- * 每次都从 DOM 现查消息、**不缓存节点数组**:缓存过一次就会在
- * 「`conversation.innerHTML = ''` 后重建」「重新生成截断尾部」这些路径上留下
- * 指向已脱离文档的旧节点 —— 它们的 offsetTop/offsetHeight 恒为 0,
- * 于是每一条的距离都相等、高亮永远停在第一个点(实测踩过)。
- * 现查的代价只是一次 querySelectorAll,远比"高亮静默失真"划算。
- */
 function measureRailDotCenters(): void {
+  // 缓存的是**轨道内容坐标**(相对内容盒顶 + 轨道自己的 scrollTop),不是客户端坐标:
+  // 轨道现在自己可滚,客户端坐标滚一下就全错位;内容坐标滚多少都不变。
   const railTop = convRail.getBoundingClientRect().top;
+  const scrolled = convRail.scrollTop;
   railDotCenters = Array.from(convRail.querySelectorAll<HTMLElement>('.conv-rail-dot'), (dot) => {
     const rect = dot.getBoundingClientRect();
-    return rect.top - railTop + rect.height / 2;
+    return rect.top - railTop + rect.height / 2 + scrolled;
   });
   railAppliedScales = [];
+}
+
+/** 指针 Y 换算到轨道内容坐标 —— 必须和 railDotCenters 同一坐标系,否则轨道一滚就指错线。 */
+function railContentY(clientY: number): number {
+  return clientY - convRail.getBoundingClientRect().top + convRail.scrollTop;
+}
+
+/** 把某个点滚进轨道视野。只在「读到的轮次变了」时调用,不跟用户手里的滚轮抢。 */
+function ensureRailDotVisible(dot: HTMLElement): void {
+  // 按住拖轨道 = 用户正在用轨道驱赶会话滚动,此时再自动滚轨道会把指针下的线抽走,
+  // 按下与松开之间落到哪一条就全乱了。拖动期间一律不跟随。
+  if (railPressActive) return;
+  const view = convRail.getBoundingClientRect();
+  const rect = dot.getBoundingClientRect();
+  const pad = 8;
+  if (rect.top < view.top + pad) convRail.scrollTop -= view.top + pad - rect.top;
+  else if (rect.bottom > view.bottom - pad) convRail.scrollTop += rect.bottom - (view.bottom - pad);
 }
 
 function resetRailMagnification(): void {
@@ -4122,6 +4115,7 @@ function railNearestIndex(pointerY: number): number {
  * ⚠ **悬停绝不滚动会话** —— 鼠标扫过轨道时正文跟着跳就没法读了;
  *   跳转只在 pointerup(点击)时发生,见 jumpToRailMessage。
  *   拖动滚动也只在**按住**时发生,见 pointermove 里的 railPressActive 门控。
+ * 入参是**轨道内容坐标**(见 railContentY),调用方负责换算。
  */
 function hoverRail(pointerY: number): void {
   updateRailMagnification(pointerY);
@@ -4132,6 +4126,16 @@ function hoverRail(pointerY: number): void {
   if (dot) showRailBubble(dot); else scheduleHideRailBubble();
 }
 
+/**
+ * 高亮"当前读到哪一轮":离视口**中线**最近的那条用户消息。
+ * 用中线而不是顶边 —— 用户翻历史时目光停在屏幕中央,"我在读哪一轮"就由中间那条决定。
+ *
+ * 每次都从 DOM 现查消息、**不缓存节点数组**:缓存过一次就会在
+ * 「`conversation.innerHTML = ''` 后重建」「重新生成截断尾部」这些路径上留下
+ * 指向已脱离文档的旧节点 —— 它们的 offsetTop/offsetHeight 恒为 0,
+ * 于是每一条的距离都相等、高亮永远停在第一个点(实测踩过)。
+ * 现查的代价只是一次 querySelectorAll,远比"高亮静默失真"划算。
+ */
 function syncConvRailActive(): void {
   const dots = convRail.querySelectorAll<HTMLElement>('.conv-rail-dot');
   if (!dots.length) return;
@@ -4140,7 +4144,7 @@ function syncConvRailActive(): void {
   if (!conversation.clientHeight) return;
   const users = conversation.querySelectorAll<HTMLElement>('.message.user');
   const mid = conversation.scrollTop + conversation.clientHeight / 2;
-  // 找离中线最近的**消息**(不是点):抽稀后消息比点多,先定位消息再折回点。
+  // 找离中线最近的**消息**(不是点),再折回点。
   let best = 0;
   let bestDistance = Number.POSITIVE_INFINITY;
   users.forEach((message, index) => {
@@ -4156,7 +4160,12 @@ function syncConvRailActive(): void {
     const distance = Math.abs(messageIndex - best);
     if (distance < dotDistance) { dotDistance = distance; current = i; }
   });
-  dots.forEach((dot, index) => dot.classList.toggle('is-current', index === Math.min(current, dots.length - 1)));
+  current = Math.min(current, dots.length - 1);
+  const changed = current !== railCurrentIndex;
+  railCurrentIndex = current;
+  dots.forEach((dot, index) => dot.classList.toggle('is-current', index === current));
+  // 只有读到的轮次变了才跟随:用户自己用滚轮翻轨道时不该被抢走位置。
+  if (changed) ensureRailDotVisible(dots[current]!);
 }
 
 /** 跳到某条用户消息:停在视口顶部往下 RAIL_ANCHOR_OFFSET,给它这一轮回答留出阅读空间。 */
@@ -4175,15 +4184,15 @@ convRail.addEventListener('click', (event) => {
 });
 
 /* ── 小点悬停气泡 ────────────────────────────────────────
- * 点只有 2–6px,原生 `title` 要等约 1 秒、不换行、长提问根本认不出是哪一条
- * (抽稀后的点更认不出)。鼠标进入即弹一条气泡显示那条用户消息的原文。
+ * 线只有 2px 高,原生 `title` 要等约 1 秒、不换行、长提问根本认不出是哪一条。
+ * 鼠标进入即弹一条气泡显示那条用户消息的原文。
  *
  * 三条硬约束(改之前先读):
  *  1. **气泡挂 body + position: fixed** —— 轨道在 .thread 里,祖先的 overflow 与
  *     transform 都可能把它裁掉;fixed 也免去"相对哪个祖先定位"的推理。
  *  2. **pointer-events: none** —— 气泡绝不能吃到鼠标:一进气泡就触发 mouseleave,
  *     气泡消失 → 鼠标回到点 → 再出现,肉眼看到的是高频闪烁。
- *  3. **隐藏延后 80ms** —— 相邻两点只隔 --rail-gap(2–6px),鼠标横穿时会连续
+ *  3. **隐藏延后 80ms** —— 相邻两点只隔 --rail-gap(6px),鼠标横穿时会连续
  *     mouseleave/mouseover;立刻隐藏会让气泡在几毫米的间隙里闪一下。
  */
 /** 气泡里最多显示多少字 —— 小点只是定位用,要看全文点下去就是了。 */
@@ -4232,23 +4241,24 @@ function showRailBubble(dot: HTMLElement): void {
   const anchor = dot.getBoundingClientRect();
   const box = railBubbleEl.getBoundingClientRect();
   const margin = 8;
-  // ⚠ 不能用 anchor.right:线条是 ::before,画在**按钮盒之外**(盒只有 2–6px 宽),
+  // ⚠ 不能用 anchor.right:线条是 ::before,画在**按钮盒之外**(盒只有 6px 宽),
   //   且被放大后最长约基础宽度的 3.4 倍 —— 按盒右沿定位会让气泡压在长条上(实测踩过)。
   //   按线条在最宽放大态下的右沿算,鼠标下那条才不会被盖住。
   const lineRight = anchor.left + anchor.width / 2 - RAIL_LINE_W / 2 + RAIL_LINE_W * (1 + RAIL_MAGNIFY_BOOST);
   const left = Math.max(margin, Math.min(lineRight + RAIL_BUBBLE_GAP, window.innerWidth - box.width - margin));
+  // 锚点用点的**客户端**坐标:轨道可滚,气泡必须贴在它当下真正画在哪。
   const top = Math.max(margin, Math.min(anchor.top + anchor.height / 2 - box.height / 2, window.innerHeight - box.height - margin));
   railBubbleEl.style.left = `${Math.round(left)}px`;
   railBubbleEl.style.top = `${Math.round(top)}px`;
 }
 
 convRail.addEventListener('pointerenter', (event) => {
-  hoverRail(event.clientY - convRail.getBoundingClientRect().top);
+  railPointerClientY = event.clientY;
+  hoverRail(railContentY(event.clientY));
 });
 /** 按下后拖动才跳转(像拖滚动条):悬停不滚,但要给「按住往下拖」留一条可控路径。 */
 function pressRailToY(clientY: number): void {
-  const rect = convRail.getBoundingClientRect();
-  const pointerY = clientY - rect.top;
+  const pointerY = railContentY(clientY);
   updateRailMagnification(pointerY);
   const maxScroll = Math.max(0, conversation.scrollHeight - conversation.clientHeight);
   if (maxScroll <= 0 || !railDotCenters.length) return;
@@ -4283,11 +4293,20 @@ convRail.addEventListener('pointermove', (event) => {
   // 轨道外面,不拦就会把"鼠标已离开轨道"也算成悬停。
   const rect = convRail.getBoundingClientRect();
   if (event.clientY < rect.top || event.clientY > rect.bottom) return;
-  hoverRail(event.clientY - rect.top);
+  railPointerClientY = event.clientY;
+  hoverRail(railContentY(event.clientY));
 });
+/* 滚轮翻轨道本身:密度固定后条数可能超出轨道高度,轨道自己成为滚动容器。
+ * 指针还停在轨道上时,内容坐标会随 scrollTop 变化 —— 必须就地重算放大与气泡,
+ * 否则滚完一轮鼠标指着的是空白,却没有反馈。
+ * ⚠ 不阻止默认:原生 overflow 滚动比手写 scrollTop 更顺(带惯性、可跨惯性帧)。 */
+convRail.addEventListener('scroll', () => {
+  if (railPointerClientY === null) return;
+  hoverRail(railContentY(railPointerClientY));
+}, { passive: true });
 // 按下时接管指针:拖到轨道外面(甚至窗口边缘)也继续跟随,松手才交还。
 convRail.addEventListener('pointerdown', (event) => {
-  const index = railNearestIndex(event.clientY - convRail.getBoundingClientRect().top);
+  const index = railNearestIndex(railContentY(event.clientY));
   const dot = index >= 0 ? convRail.querySelectorAll<HTMLElement>('.conv-rail-dot')[index] : undefined;
   // data-rail 存的就是**消息下标**(不是点下标),直接可用。
   railPressIndex = dot ? Number(dot.dataset.rail ?? '') : -1;
@@ -4316,6 +4335,7 @@ convRail.addEventListener('pointerup', (event) => {
 //   清掉门控会让「拖到外面」那一段停跟。松手/取消由 pointerup、pointercancel 负责。
 convRail.addEventListener('pointerleave', () => {
   railHoverIndex = -1;
+  railPointerClientY = null;
   resetRailMagnification();
   hideRailBubble();
 });

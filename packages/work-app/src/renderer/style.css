@@ -1364,24 +1364,33 @@ textarea::placeholder { color: var(--text-subtle); }
  *   .thread 的下边界就是输入卡上沿(见 .thread 注释),圆点天然不会钻进输入卡后面。
  *
  * ⚠ 圆点的尺寸有两层,别混淆:
- *   · **占位盒** = --rail-dot(由 JS 按点数自适应,5 档 6→2px);
- *   · **视觉点** = ::before 的 6px(真正画出来的圆)。
+ *   · **占位盒** = --rail-dot(固定 6px);
+ *   · **视觉点** = ::before 的短线(真正画出来的那条)。
  *   不能用 padding 把盒子撑大 —— 全局 `* { box-sizing: border-box }` 会让
  *   `width:6px + padding:4px` 把内容盒压成 0,::before 的 inset 随即算出零尺寸,
  *   小点直接消失(实测踩过)。所以占位盒自带高度,视觉点绝对居中。
- * 轨道可用高度由 top/bottom 定死 = 会话可见区高度;JS 据此选档,保证整条不溢出。 */
+ *
+ * 密度固定:**一条用户消息一条线**,节距恒为 --rail-dot + --rail-gap,
+ *   条数再多也不缩点、不抽稀(抽稀后一条线代表十几轮,点下去落到哪轮全凭运气)。
+ *   排不下时轨道自己变成滚动容器(滚轮上下翻),见 .conv-rail-track 的 margin:auto。 */
 .conv-rail {
   --rail-dot: 6px;
   --rail-gap: 6px;
-  /* 线条左沿到留白左沿的距离:贴近侧栏,但不贴死。 */
-  --rail-inset: 10px;
+  /* 轨道内容的左缩进:贴近侧栏,但不贴死。
+   * 计 8px 而不是 10px 是给滚动容器的横向裁剪留余量 —— 线条居中在 6px 盒子上,
+   * 左端天然溢出盒子 1.5px;再叠 .conv-rail-track 的 2px padding-left,
+   * 线条实际左沿仍落在 8 + 2 - 1.5 ≈ 8.5px 处,与"不可滚"时肉眼一致。 */
+  --rail-inset: 8px;
   /* 线条基础长度 + 最大放大倍数,与 renderer.ts 的 RAIL_LINE_W / RAIL_MAGNIFY_BOOST 一致。
    * 命中区宽度由这两个值派生 —— 以后调长度或放大强度,触发范围自动跟着走。 */
   --rail-line-w: 9px;
   --rail-magnify-scale: 3.4;
   /* 命中区 = 线条最宽时的右沿 + 2px 余量:鼠标还看得见线条就还算在轨道上,
-   * 出了这个范围就是正文区,不再触发放大与气泡。 */
-  --rail-hover-w: calc(var(--rail-inset) + var(--rail-line-w) * var(--rail-magnify-scale) + 2px);
+   * 出了这个范围就是正文区,不再触发放大与气泡。
+   * 同时也是滚动容器的宽度:内容盒 = 命中区 - --rail-inset,恰好放下放大到最长的线。
+   * 末尾两个 +2px 是给滚动容器横向裁剪留的余量(线左端溢出盒子 1.5px、右端放大到 3.4 倍)。
+   * ⚠ 轨道一旦可滚就不能让滚动条占宽度(会挤窄内容盒、把放大后的线裁掉),所以滚动条隐藏。 */
+  --rail-hover-w: calc(var(--rail-inset) + 2px + var(--rail-line-w) * var(--rail-magnify-scale) + 2px);
   position: absolute;
   z-index: var(--z-raised);
   top: var(--space-2xl);
@@ -1397,10 +1406,29 @@ textarea::placeholder { color: var(--text-subtle); }
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
-  gap: var(--rail-gap);
+  /* 轮次多到超出可见高度时,轨道自己承接滚轮 —— 这就是"长会话靠滚轮翻历史提问"的入口。
+   * ⚠ 这里**不能用 justify-content: center** 做居中:内容超高时 flex 居中会把首尾两端
+   *   顶到滚动区之外且滚不回来;居中交给 .conv-rail-track 的 margin:auto(无剩余空间时
+   *   自动退化成 0),两种情形都成立。 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
 }
+.conv-rail::-webkit-scrollbar { width: 0; height: 0; }
 .conv-rail.hidden { display: none; }
+/* 轨道内容列:点数少时整体居中(上下 auto 外边距),超出时自然从顶部开始排、可滚。 */
+.conv-rail-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--rail-gap);
+  flex: 0 0 auto;
+  margin: auto 0;
+  /* 线条长 9px、居中在 6px 盒子上,左端溢出盒子 1.5px。轨道现在横向会被裁剪
+   * (overflow-y:auto 会强制 x 也 hidden),不补这 2px 会把线的左半圆头切掉。 */
+  padding-left: 2px;
+}
 .conv-rail-dot { position: relative; width: var(--rail-dot); height: var(--rail-dot); flex: 0 0 var(--rail-dot); touch-action: none; cursor: default; }
 .conv-rail-dot::before {
   content: '';
