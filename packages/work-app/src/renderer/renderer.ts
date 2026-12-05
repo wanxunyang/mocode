@@ -11,7 +11,7 @@ import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-pr
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
 import { renderSchedulesView as renderSchedulesPage, type ScheduleSessionView } from './schedules-view.js';
-import { bindSlashPicker, parseComposerCommand, type ComposerCommand } from './composer-commands.js';
+import { bindSlashPicker, parseComposerCommand, type ComposerCommand, type WorkspaceRef } from './composer-commands.js';
 import { isLongComposerText, mergeComposerText } from './composer-text.js';
 import type { HostComposerCatalog, HostMode } from '@mocode/protocol/host';
 import { initPanels, handlePanelEvent, openMemoryGraph, renderPanel, requestPanelCommand, type PanelKind } from './panels.js';
@@ -252,7 +252,7 @@ declare global {
       getState: () => Promise<WorkState>;
       pickProject: () => Promise<WorkState | null>;
       selectProject: (id: string) => Promise<WorkState>;
-      createTask: (title: string, projectId?: string) => Promise<{ state: WorkState; task: Task }>;
+      createTask: (title: string, projectId?: string, executionMode?: 'single' | 'supervisor') => Promise<{ state: WorkState; task: Task }>;
       setTaskProject: (id: string, projectId: string) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task }>;
       selectTask: (id: string) => Promise<{ state: WorkState; task: Task; history: HistoryItem[]; recovery: RecoverySnapshot | null } | null>;
       /** 回滚对话:会话截断到「第 userIndex 条用户消息」之前。 */
@@ -284,6 +284,8 @@ declare global {
       projectSessions: (projectId: string) => Promise<ProjectSession[]>;
       /** 各空间最近会话的一次性批量快照（侧栏内联区按时间与任务混排要用）。 */
       spaceRecentSessions: () => Promise<SpaceRecentSessions>;
+      /** 斜杠菜单「选工作区」：这台机器上跑过 mocode 的目录（名字 + 绝对路径）。 */
+      workspaces: () => Promise<Array<{ name: string; root: string }>>;
       /** 把一条终端历史会话接管成本空间的任务（绑定 sessionId，续同一会话）。 */
       adoptSession: (payload: { projectId: string; sessionId: string; title?: string }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[] }>;
       archivedSessions: () => Promise<Array<{ id: string; projectId: string; projectName: string; createdAt: string; model: string; firstUser: string; archivedAt?: string }>>;
@@ -414,10 +416,6 @@ const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
 const composerQueue = $('#composer-queue');
 const permissionButton = $('#permission-button') as HTMLButtonElement;
-const executionModeButton = $('#execution-mode-button') as HTMLButtonElement;
-const executionModeMenu = $('#execution-mode-menu') as HTMLElement;
-const executionModeLabel = executionModeButton.querySelector('.agent-mode-label') as HTMLElement;
-const executionModeItems = Array.from(executionModeMenu.querySelectorAll<HTMLButtonElement>('[data-execution-mode]'));
 const permissionLabel = $('.permission-label');
 const permissionMenu = $('#permission-menu');
 const permissionItems = Array.from(permissionMenu.querySelectorAll<HTMLButtonElement>('[data-auto-approve]'));
@@ -451,8 +449,8 @@ let activeInspectorTab: InspectorTab = 'files';
  * 没有它就没法复原用户正在看的那份文档。
  */
 let previewFilePath: string | null = null;
-type ComposerPreferences = { mode: HostMode; autoApprove: boolean; executionMode: 'single' | 'supervisor' };
-const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false, executionMode: 'single' };
+type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
+const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false };
 const composerPreferences = new Map<string, ComposerPreferences>();
 let submittingPrompt = false;
 
@@ -1819,10 +1817,15 @@ function renderTasks(): void {
   // 「任务」分组 = 跨空间的全局最近 10 条（内联 5 + 「更多」5），规则见 recent-tasks.ts。
   // 空间内的任务会同时在下面「空间」分组出现 —— 两处回答的是不同问题：
   // 这里「我最近在弄什么」，那里「这个文件夹里聊过什么」。
-  const recent = splitRecentTasks(current.tasks);
+  // Super Agent 会话**不混进「最近」与「空间」**：它们的入口是侧栏顶部那一项，回答的是
+  // 「我有哪些总控会话」，与「我最近在弄什么代码」不是同一个问题。混进去还会出现
+  // 一条 projectId 为空、看起来像「无工作空间任务」的行，被误读成配置坏了。
+  const supervisorTasks = current.tasks.filter((task) => executionModeOf(task) === 'supervisor').sort(byUpdatedDesc);
+  const plainTasks = current.tasks.filter((task) => executionModeOf(task) !== 'supervisor');
+  const recent = splitRecentTasks(plainTasks);
   const spaces = current.projects.map((project) => ({
     project,
-    tasks: current.tasks.filter((task) => task.projectId === project.id).sort(byUpdatedDesc),
+    tasks: plainTasks.filter((task) => task.projectId === project.id).sort(byUpdatedDesc),
   }));
   // 空间内联区与「更多」展开区 = 任务 + 终端会话按时间混排（规则见 space-entries.ts）。
   // 会话池 = 批量快照（每空间最近 20 条）+ 展开「更多」时从磁盘取回的全量。
@@ -1846,6 +1849,7 @@ function renderTasks(): void {
   // 只有增删、排序、归属、展开区内容变化才需要重建分组。状态、选中、标题变化走原地绘制。
   const structure = JSON.stringify([
     getLang(),
+    supervisorTasks.map((task) => task.id),
     recent.inline.map((task) => task.id),
     recent.overflow.map((task) => task.id),
     recentTasksOpen,
@@ -1931,7 +1935,9 @@ function renderTasks(): void {
     // 必须过一层 taskErrorText 才能按当前语言显示。等待人工介入优先于失败原因（它更紧急）。
     const error = task.lastError ? ` title="${escapeHtml(taskErrorText(task))}"` : waiting ? ` title="${escapeHtml(t('task.needsYou'))}"` : '';
     const openTitle = waiting ? t('task.openNeedsYou', { name: escapeHtml(taskTitle(task)) }) : t('task.open', { name: escapeHtml(taskTitle(task)) });
-    return `<div class="task-item ${task.status} ${task.id === current.selectedTaskId ? 'selected' : ''}" data-task-id="${id}" data-task-scope="${escapeHtml(scope)}"${error}><button class="task-open" data-task="${id}" title="${openTitle}"><span class="task-title" title="${t('task.dblclickRename')}">${escapeHtml(taskTitle(task))}</span><span class="task-meta">${meta}</span></button><button class="task-menu-btn" data-task-menu="${id}" aria-label="${t('task.menu')}" title="${t('sidebar.moreActions')}">${icon('more')}</button></div>`;
+    // Super Agent 会话的行首加一个 sparkles：和普通会话同列时，"这条是总控"必须一眼可见。
+    const kind = executionModeOf(task) === 'supervisor' ? `<span class="task-kind" title="${t('nav.superAgent')}">${icon('sparkles')}</span>` : '';
+    return `<div class="task-item ${task.status} ${task.id === current.selectedTaskId ? 'selected' : ''}" data-task-id="${id}" data-task-scope="${escapeHtml(scope)}"${error}><button class="task-open" data-task="${id}" title="${openTitle}">${kind}<span class="task-title" title="${t('task.dblclickRename')}">${escapeHtml(taskTitle(task))}</span><span class="task-meta">${meta}</span></button><button class="task-menu-btn" data-task-menu="${id}" aria-label="${t('task.menu')}" title="${t('sidebar.moreActions')}">${icon('more')}</button></div>`;
   };
 
   /**
@@ -1958,10 +1964,15 @@ function renderTasks(): void {
 
   const tasksCollapsed = collapsedSections.has('tasks');
   const spacesCollapsed = collapsedSections.has('spaces');
+  const supervisorCollapsed = collapsedSections.has('supervisor');
   const sectionHeading = (key: string, title: string, count: number, collapsed: boolean, action?: { kind: string; title: string; label: string }): string =>
     `<div class="sidebar-group-heading" data-toggle-section="${key}" title="${t('sidebar.toggleSection')}" aria-expanded="${!collapsed}"><span class="sidebar-group-title">${title}</span><span class="sidebar-group-count">(${count})</span><span class="sidebar-group-chevron">${icon(collapsed ? 'chevron-right' : 'chevron-down')}</span>${action ? `<button class="sidebar-group-action" data-group-action="${action.kind}" title="${action.title}" aria-label="${action.title}">${icon(action.label)}</button>` : ''}</div>`;
 
-  taskList.innerHTML = `<div class="sidebar-group ${tasksCollapsed ? 'collapsed' : ''}">
+  taskList.innerHTML = `<div class="sidebar-group ${supervisorCollapsed ? 'collapsed' : ''}">
+  ${sectionHeading('supervisor', t('sidebar.superAgentSessions'), supervisorTasks.length, supervisorCollapsed, { kind: 'new-supervisor', title: t('sidebar.newSupervisorSession'), label: 'plus' })}
+  <div class="sidebar-group-body">${supervisorTasks.length ? supervisorTasks.map((task) => taskItemHtml(task, 'supervisor')).join('') : `<p class="empty-tasks">${t('sidebar.emptySupervisor')}</p>`}</div>
+</div>
+<div class="sidebar-group ${tasksCollapsed ? 'collapsed' : ''}">
   ${sectionHeading('tasks', t('sidebar.recentTasks'), recent.total, tasksCollapsed, { kind: 'new-task', title: t('sidebar.newTaskNoSpace'), label: 'plus' })}
   <div class="sidebar-group-body">${recent.total ? recent.inline.map((task) => taskItemHtml(task, 'recent')).join('') + recentMoreHtml(recent.overflow.length) : `<p class="empty-tasks">${t('sidebar.emptyTasks')}</p>`}</div>
 </div>
@@ -2033,11 +2044,12 @@ function renderTasks(): void {
     });
   });
 
-  // 分组标题右侧的快捷动作：「任务」分组 = 新建无空间任务，「空间」分组 = 添加项目。
-  // 阻止冒泡，否则会连带触发整行的折叠/展开。
+  // 分组标题右侧的快捷动作：「Super Agent」= 新建总控会话，「任务」= 新建无空间任务，
+  // 「空间」= 添加项目。阻止冒泡，否则会连带触发整行的折叠/展开。
   taskList.querySelectorAll<HTMLButtonElement>('[data-group-action]').forEach((button) => button.addEventListener('click', (event) => {
     event.stopPropagation();
     if (button.dataset.groupAction === 'new-task') void startNewTask('');
+    else if (button.dataset.groupAction === 'new-supervisor') void startSupervisorSession();
     else if (button.dataset.groupAction === 'add-project') void addProject();
   }));
 
@@ -5260,14 +5272,11 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
 }
 
 function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
-  const prefs = composerPreferencesFor(task.id);
   window.mocode.send({
     type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
-    ...prefs,
-    // 执行方式只在「首次发送」时能选：主进程据此把任务记录钉死在 supervisor 上，
-    // 之后的每条命令都由任务记录路由（见 main.ts 的 wantsSupervisor）。
-    // 任务已经落成 supervisor 时以任务记录为准 —— 重开应用后本地选择是空的。
-    executionMode: executionModeOf(task) === 'supervisor' ? 'supervisor' : prefs.executionMode,
+    ...composerPreferencesFor(task.id),
+    // 执行方式在**建任务时**就已写进任务记录（侧栏 Super Agent 入口传 executionMode），
+    // 主进程按任务记录路由（见 main.ts 的 wantsSupervisor），这里不必也不该再传。
   });
 }
 
@@ -6574,6 +6583,8 @@ async function addProject(): Promise<void> {
 }
 $('#add-project').addEventListener('click', () => void addProject());
 $('#new-task').addEventListener('click', () => void startNewTask());
+// 「Super Agent」是独立入口，不是会话上的一个开关：点它 = 建一条总控会话并直接进去。
+$('#nav-super-agent').addEventListener('click', () => { if (state) void startSupervisorSession(); });
 /* ── 扩展整页视图（Skills / MCP）：覆盖 agent 输出区，不是弹窗 ──
  * 侧栏「新建任务」下方两个入口切换进来；返回按钮 / 选择任务 / 新建任务时退出。
  * 渲染函数 renderSkillsView / renderMcpView 与弹窗解耦，接收容器参数。 */
@@ -6661,6 +6672,30 @@ async function startNewTask(projectId?: string): Promise<void> {
   promptInput.focus();
 }
 
+/**
+ * 新建 Super Agent 会话（侧栏「Super Agent」入口与分组的「+」共用）。
+ *
+ * 与 `startNewTask` 的两点差别都是刻意的：
+ *   · 执行方式在**创建那一刻**就交给主进程（第三个参数），此后界面没有任何切换入口；
+ *   · 归属恒为 `''`（无工作空间）—— 总控自己不写代码，落点是它派活的那些隔离 lane，
+ *     所以它不需要一个 cwd 会话目录。
+ *
+ * 续用规则与 `startNewTask` 一致：已经有一条「刚建、还没发过话」的总控草稿就直接选中它，
+ * 免得连点 + 堆出一排空会话。
+ */
+async function startSupervisorSession(): Promise<void> {
+  const current = selectedTask();
+  if (current && executionModeOf(current) === 'supervisor' && !current.sessionId && !conversation.querySelector('.message')) {
+    syncComposerTo(current.id);
+    promptInput.focus();
+    return;
+  }
+  const created = await window.mocode.createTask('', '', 'supervisor');
+  updateState(created.state);
+  clearWorkspace();
+  promptInput.focus();
+}
+
 /* ── 重命名任务弹窗（侧栏双击任务标题触发） ─────────────── */
 let taskModalEl: HTMLElement | null = null;
 let renameTaskId: string | undefined;
@@ -6713,14 +6748,11 @@ $('#add-attachment').addEventListener('click', async () => {
 function composerPreferencesFor(taskId = viewingTaskId()): ComposerPreferences {
   const stored = composerPreferences.get(taskId ?? '');
   if (stored) return stored;
-  // 没有本地偏好时以任务记录为准：重开应用后渲染层的 Map 是空的，
-  // 而「这个任务就是 Super Agent」这件事只存在主进程的任务记录里。
-  const task = taskId ? state?.tasks.find((item) => item.id === taskId) : undefined;
-  return { ...defaultComposerPreferences, executionMode: executionModeOf(task) };
+  return { ...defaultComposerPreferences };
 }
 
 function renderComposerPreferences(): void {
-  const { mode, autoApprove, executionMode } = composerPreferencesFor();
+  const { mode, autoApprove } = composerPreferencesFor();
   composerPlan.classList.toggle('hidden', mode !== 'plan');
   const label = t(autoApprove ? 'composer.permissionAuto' : 'composer.permissionDefault');
   permissionLabel.textContent = label;
@@ -6730,21 +6762,10 @@ function renderComposerPreferences(): void {
   for (const item of permissionItems) {
     item.setAttribute('aria-checked', String((item.dataset.autoApprove === 'true') === autoApprove));
   }
-  // 执行方式：一旦这个任务用过 Super Agent（或已经在跑）就锁死 ——
-  // 中途改模式等于把同一份会话换一整套执行内核，历史与回滚都对不上。
-  // 还没有任务（空草稿）时可以随便选：提交那一刻才把选择钉到任务上。
-  const task = selectedTask();
-  const locked = !!task && (isRunning(task.id) || executionModeOf(task) === 'supervisor');
-  executionModeLabel.textContent = t(executionMode === 'supervisor' ? 'supervisor.mode.supervisor' : 'supervisor.mode.single');
-  executionModeButton.classList.toggle('is-super', executionMode === 'supervisor');
-  executionModeButton.disabled = locked && executionMode !== 'supervisor';
-  executionModeButton.title = locked ? t('supervisor.locked', { mode: t('supervisor.mode.supervisor') }) : t('supervisor.switchMode');
-  for (const item of executionModeItems) {
-    item.setAttribute('aria-checked', String(item.dataset.executionMode === executionMode));
-    item.disabled = locked && item.dataset.executionMode !== executionMode;
-  }
-  // 输入框里的提示语跟着模式变：同一块输入卡，两套心智模型。
-  promptInput.placeholder = executionMode === 'supervisor' ? t('supervisor.placeholder') : t('composer.placeholder');
+  // 执行方式不再是输入卡上的选项：它由「从哪个入口进来」决定（侧栏 Super Agent = 总控会话），
+  // 入口之外没有任何切换处 —— 两套 Host 不共享 history，中途换内核会让上下文错位。
+  // 这里只剩一事：把提示语换成当前会话该用的那一套。
+  promptInput.placeholder = executionModeOf(selectedTask()) === 'supervisor' ? t('supervisor.placeholder') : t('composer.placeholder');
 }
 
 function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
@@ -6945,6 +6966,9 @@ function retractQueued(index: number): void {
 function composerCommandUnavailable(name: ComposerCommand['name']): LocaleKey | undefined {
   const task = selectedTask();
   if (submittingPrompt || isCompacting(task?.id)) return 'composer.commandBusy';
+  // Super Agent 会话的宿主只认编排命令：`/plan` 与 `/compact` 是单 Agent 内核的开关，
+  // 发过去只会在主进程被当成「不支持的操作」报错。这里直接置灰并说明原因。
+  if (executionModeOf(task) === 'supervisor') return 'composer.supervisorCommand';
   if (name === 'compact') {
     if (isRunning(task?.id)) return 'composer.commandBusy';
     if (!task?.sessionId) return 'composer.compactNeedsSession';
@@ -7000,7 +7024,6 @@ function positionComposerPopover(panel: HTMLElement, anchor = composerCard, alig
 function positionComposerPopovers(): void {
   positionComposerPopover(slashPanel);
   positionComposerPopover(permissionMenu, permissionButton);
-  positionComposerPopover(executionModeMenu, executionModeButton);
   positionComposerPopover(contextUsagePopover, contextUsageEl, 'end');
 }
 
@@ -7014,6 +7037,26 @@ async function loadComposerCatalog(signal: AbortSignal): Promise<HostComposerCat
   return { skills: names(envelope.payload?.skills), mcpTools: names(envelope.payload?.mcpTools).filter((name) => name.startsWith('mcp__')) };
 }
 
+/**
+ * 斜杠菜单里的工作区清单（主进程读注册表 + 已打开空间）。
+ *
+ * 只取一次不轮询：这份清单变化极低（新开一个目录才多一条），而每次按斜杠都去问主进程
+ * 会让菜单多一个网络级往返。普通任务会话根本不展示这一组（见 slashWorkspaces）。
+ */
+const workspaceChoices: WorkspaceRef[] = [];
+async function refreshWorkspaceChoices(): Promise<void> {
+  try {
+    const list = await window.mocode.workspaces();
+    workspaceChoices.splice(0, workspaceChoices.length, ...list);
+  } catch { /* 列不到就少一组：不影响普通输入与其它分组 */ }
+}
+void refreshWorkspaceChoices();
+
+/** 只有 Super Agent 会话需要「选落点」—— 它的工作区由派活时逐个指定，会话本身不绑目录。 */
+function slashWorkspaces(): WorkspaceRef[] | null {
+  return executionModeOf(selectedTask()) === 'supervisor' ? workspaceChoices : null;
+}
+
 const slashPicker = bindSlashPicker({
   input: promptInput,
   picker: slashPanel,
@@ -7022,6 +7065,7 @@ const slashPicker = bindSlashPicker({
   execute: executeComposerCommand,
   onEdit: resizePrompt,
   position: () => positionComposerPopover(slashPanel),
+  workspaces: slashWorkspaces,
 });
 
 function hidePermissionMenu(): void {
@@ -7068,55 +7112,9 @@ for (const item of permissionItems) {
 document.addEventListener('pointerdown', (event) => {
   const target = event.target as Node;
   if (!permissionMenu.contains(target) && !permissionButton.contains(target)) hidePermissionMenu();
-  if (!executionModeMenu.contains(target) && !executionModeButton.contains(target)) hideExecutionModeMenu();
   if (!contextUsagePopover.contains(target) && !contextUsageEl.contains(target)) hideContextUsageDetails();
 });
 renderComposerPreferences();
-
-/* 执行方式菜单：与权限菜单同构（同一个定位器、同一套键盘行为）。
- * 单独建一组函数而不是把两项塞进同一个菜单：它们回答的是两个正交问题
- * （「这活怎么干」vs「工具能不能不问我就用」），塞在一起会互相误点。 */
-function hideExecutionModeMenu(): void {
-  executionModeMenu.classList.add('hidden');
-  executionModeButton.setAttribute('aria-expanded', 'false');
-}
-function showExecutionModeMenu(): void {
-  hideModelPicker();
-  hideWorkspacePicker();
-  hideContextUsageDetails();
-  hidePermissionMenu();
-  executionModeMenu.classList.remove('hidden');
-  executionModeButton.setAttribute('aria-expanded', 'true');
-  positionComposerPopover(executionModeMenu, executionModeButton);
-  executionModeItems.find((item) => item.getAttribute('aria-checked') === 'true')?.focus();
-}
-executionModeButton.addEventListener('click', () => {
-  if (executionModeMenu.classList.contains('hidden')) showExecutionModeMenu();
-  else hideExecutionModeMenu();
-});
-executionModeButton.addEventListener('keydown', (event) => {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  event.preventDefault();
-  showExecutionModeMenu();
-});
-executionModeMenu.addEventListener('keydown', (event) => {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-  event.preventDefault();
-  const here = executionModeItems.indexOf(document.activeElement as HTMLButtonElement);
-  const step = event.key === 'ArrowDown' ? 1 : -1;
-  executionModeItems[(here + step + executionModeItems.length) % executionModeItems.length]?.focus();
-});
-executionModeMenu.addEventListener('focusout', (event) => {
-  if (event.relatedTarget !== executionModeButton && !executionModeMenu.contains(event.relatedTarget as Node | null)) hideExecutionModeMenu();
-});
-for (const item of executionModeItems) {
-  item.tabIndex = -1;
-  item.addEventListener('click', () => {
-    updateComposerPreferences({ executionMode: item.dataset.executionMode === 'supervisor' ? 'supervisor' : 'single' });
-    hideExecutionModeMenu();
-    executionModeButton.focus();
-  });
-}
 
 /** 右上角工具箱：菜单只负责选工具，文件与源代码管理仍复用同一个右侧 inspector。 */
 const toolsMenu = $('#tools-menu');
@@ -10785,7 +10783,6 @@ window.addEventListener('keydown', (event) => {
     if (cheatsheetEl && !cheatsheetEl.classList.contains('hidden')) { hideCheatsheet(); return; }
     if (searchOverlay && !searchOverlay.classList.contains('hidden')) { closeConvSearch(); return; }
     if (!permissionMenu.classList.contains('hidden')) { hidePermissionMenu(); permissionButton.focus(); return; }
-    if (!executionModeMenu.classList.contains('hidden')) { hideExecutionModeMenu(); executionModeButton.focus(); return; }
     if (!contextUsagePopover.classList.contains('hidden')) { hideContextUsageDetails(); contextUsageEl.focus(); return; }
     if (modelPickerEl && !modelPickerEl.classList.contains('hidden')) { hideModelPicker(); return; }
     const toolsMenu = $('#tools-menu');
@@ -10882,7 +10879,12 @@ let workspacePickerEl: HTMLElement | null = null;
 function chipTask(): Task | undefined { return selectedTask(); }
 function chipTaskFixed(): boolean {
   const task = chipTask();
-  return !!task && (!!task.sessionId || task.status === 'running' || task.status === 'waiting');
+  if (!task) return false;
+  // Super Agent 会话永远没有自己的工作空间：它的落点是派活时逐个指定的隔离 lane。
+  // 这里必须算「固定」，否则 chip 会允许给它绑一个目录 —— 那等于给同一条会话再起一个
+  // 单 Agent host（见 main.ts 的 set-task-project / ensureAgent）。
+  if (executionModeOf(task) === 'supervisor') return true;
+  return !!task.sessionId || task.status === 'running' || task.status === 'waiting';
 }
 function renderEmptyChips(): void {
   const task = chipTask();
@@ -10895,9 +10897,11 @@ function renderEmptyChips(): void {
   if (label) label.textContent = name;
   if (chip) {
     chip.classList.toggle('is-noworkspace', !!task && !project);
-    chip.title = chipTaskFixed()
-      ? t('workspace.fixedNote')
-      : task ? t('workspace.chipHint') : t('workspace.clickToSelect');
+    chip.title = task && executionModeOf(task) === 'supervisor'
+      ? t('workspace.supervisorNoWorkspace')
+      : chipTaskFixed()
+        ? t('workspace.fixedNote')
+        : task ? t('workspace.chipHint') : t('workspace.clickToSelect');
     chip.setAttribute('aria-disabled', chipTaskFixed() ? 'true' : 'false');
   }
 }
@@ -10939,7 +10943,7 @@ function renderWorkspacePicker(): void {
     <div class="chip-picker-list" role="listbox">${noWorkspaceRow}${items}</div>
     <div class="chip-picker-foot">
       ${fixed
-        ? `<div class="chip-picker-note">${t('workspace.fixedNote')}</div>`
+        ? `<div class="chip-picker-note">${task && executionModeOf(task) === 'supervisor' ? t('workspace.supervisorNoWorkspace') : t('workspace.fixedNote')}</div>`
         : `<button class="chip-picker-item chip-picker-new" data-workspace-open>
         <span class="chip-picker-check">${icon('folder')}</span>
         <span class="chip-picker-body">

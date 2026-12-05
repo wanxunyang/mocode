@@ -1023,12 +1023,7 @@ textarea::placeholder { color: var(--text-subtle); }
 .permission-button.is-auto { background: var(--color-accent-soft); color: var(--color-accent-ink); }
 .permission-button.is-auto .icon { color: inherit; }
 .permission-button:disabled { opacity: 0.65; cursor: default; }
-/* 执行方式按钮：选中 Super Agent 时用主题色强调 —— 这一条决定整件事怎么干，
- * 比「默认权限」重要得多，不能和它长得一模一样。 */
-.agent-mode-button.is-super { background: var(--color-accent-soft); color: var(--color-accent-ink); border-color: transparent; }
-.agent-mode-button.is-super .icon { color: inherit; }
-.agent-mode-button:disabled.is-super { opacity: 1; cursor: default; }
-.permission-label, .mode-label, .agent-mode-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.permission-label, .mode-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-button { max-width: 220px; }
 @container (max-width: 380px) {
   .permission-button { max-width: 112px; }

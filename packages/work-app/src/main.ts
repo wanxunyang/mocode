@@ -2777,7 +2777,12 @@ function installIpc(): void {
   });
   // projectId 显式传 '' = 纯任务（不进任何空间，落到 scratch 目录）；传项目 id = 归入对应空间；
   // 不传 = 跟随当前选中的空间（兼容旧调用，renderer 已改为显式传参）。
-  ipcMain.handle('work:create-task', async (_event, title: string, projectId?: string) => {
+  // executionMode：'supervisor' = 从侧栏「Super Agent」入口建的任务。执行方式**在创建时定死**，
+  // 与「首次发送时钉死」的老路径等价但更早 —— 入口本身就是模式的唯一选择处，建完之后
+  // 界面不再提供任何切换（两套 Host 不共享 history，中途换内核会让上下文错位）。
+  // 这类任务的 projectId 恒为 ''（无工作空间）：Super Agent 的落点是它派活的那些隔离 lane，
+  // 自己不需要一个 cwd 会话目录，落 scratch 只为满足 host 的 cwd 约定。
+  ipcMain.handle('work:create-task', async (_event, title: string, projectId?: string, executionMode?: 'single' | 'supervisor') => {
     const now = new Date().toISOString();
     let targetProjectId: string;
     if (typeof projectId === 'string') {
@@ -2785,13 +2790,18 @@ function installIpc(): void {
     } else {
       targetProjectId = selectedProject().id;
     }
-    const task: TaskRecord = { id: randomUUID(), projectId: targetProjectId, title: title.slice(0, 160), status: 'queued', createdAt: now, updatedAt: now, changedFiles: [] };
+    const task: TaskRecord = {
+      id: randomUUID(), projectId: targetProjectId, title: title.slice(0, 160), status: 'queued',
+      createdAt: now, updatedAt: now, changedFiles: [],
+      ...(executionMode === 'supervisor' ? { executionMode: 'supervisor' as const } : {}),
+    };
     // 新建即意味着「上一个空草稿没人要了」：连点两个空间的 + 不该在两个空间下各留一条空任务。
     discardEmptyDrafts(task.id);
     state.tasks.unshift(task); state.selectedTaskId = task.id;
     if (targetProjectId) state.selectedProjectId = targetProjectId;
     saveState(); broadcastState();
-    ensureAgent(task);
+    if (task.executionMode === 'supervisor') ensureSupervisorAgent(task);
+    else ensureAgent(task);
     return { state, task };
   });
   /**
@@ -3116,6 +3126,25 @@ function installIpc(): void {
     const project = state.projects.find((item) => item.id === projectId);
     if (!project) return [];
     return listProjectSessions(project.root, 400);
+  });
+  /**
+   * 斜杠菜单里的「选工作区」：这台机器上跑过 mocode 的目录（已打开的空间 + 全局注册表），
+   * 只返回仍然存在、且不是临时 lane / worktree 的目录。
+   *
+   * 为什么不让渲染层自己读注册表：注册表在用户主目录（`~/.mocode/workspaces.jsonl`），
+   * 渲染进程既没有 fs 权限，也不该有一份自己的路径解析逻辑。
+   */
+  ipcMain.handle('work:workspaces', () => {
+    const byRoot = new Map<string, { name: string; root: string }>();
+    const add = (root: string, name?: string): void => {
+      if (!root || !existsSync(root) || isNoiseWorkspace(root)) return;
+      const resolved = path.resolve(root);
+      const key = resolved.toLowerCase();
+      if (!byRoot.has(key)) byRoot.set(key, { name: name || path.basename(resolved) || resolved, root: resolved });
+    };
+    for (const project of state.projects) add(project.root, project.name);
+    for (const entry of readWorkspaceRegistry()) add(entry.root, entry.name);
+    return [...byRoot.values()].sort((left, right) => left.name.localeCompare(right.name));
   });
   /**
    * 侧栏内联区要用的「每个空间最近几条会话」——一次 IPC 批量取回。
@@ -4036,6 +4065,12 @@ function installIpc(): void {
       const taskId = typeof value.taskId === 'string' ? value.taskId : undefined;
       const projectId = typeof value.projectId === 'string' ? value.projectId : state.selectedProjectId;
       const task = taskById(taskId);
+      // Super Agent 会话没有 Skill / MCP 工具面（它只有编排工具），
+      // 而且绝不能为它 ensureAgent —— 那会给同一个任务额外起一个单 Agent host。
+      if (task?.executionMode === 'supervisor') {
+        pushRenderer('work:agent-event', { type: 'event', event: 'composer_catalog', requestId: id, payload: { skills: [], mcpTools: [] } });
+        return { ok: true, id };
+      }
       const project = taskId ? undefined : state.projects.find((item) => item.id === projectId);
       const agent = task ? ensureAgent(task) : project ? ensureProjectAgent(project, true) : undefined;
       const ok = await agent?.send({ type, id }) ?? false;
@@ -4234,7 +4269,10 @@ app.whenReady().then(async () => {
   // 只预热 selectedTaskId 这一个：没有选中任务时第一句话会新建任务，
   // create-task handler 自己就会预热；猜「最近任务」去预热大概率白烧一个进程。
   const bootTask = state.selectedTaskId ? taskById(state.selectedTaskId) : undefined;
-  if (bootTask) ensureAgent(bootTask);
+  if (bootTask) {
+    if (bootTask.executionMode === 'supervisor') ensureSupervisorAgent(bootTask);
+    else ensureAgent(bootTask);
+  }
   // MCP 配置兜底：用户没在 shell env / ~/.mocode/config 里指定 MCP_CONFIG_PATH 或
   // MCP_SERVERS 时，把 work-app 托管的 ~/.mocode/mcp.json 设为配置源 —— host 子进程
   // （core 的 readMcpServers）会从 MCP_CONFIG_PATH 读标准 { mcpServers } 格式。

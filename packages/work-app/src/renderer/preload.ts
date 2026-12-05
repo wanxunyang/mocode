@@ -75,7 +75,7 @@ contextBridge.exposeInMainWorld('mocode', {
   getState: (): Promise<ProjectState> => ipcRenderer.invoke('work:get-state'),
   pickProject: (): Promise<ProjectState | null> => ipcRenderer.invoke('work:pick-project'),
   selectProject: (id: string): Promise<ProjectState> => ipcRenderer.invoke('work:select-project', id),
-  createTask: (title: string, projectId?: string): Promise<{ state: ProjectState; task: Task }> => ipcRenderer.invoke('work:create-task', title, projectId),
+  createTask: (title: string, projectId?: string, executionMode?: 'single' | 'supervisor'): Promise<{ state: ProjectState; task: Task }> => ipcRenderer.invoke('work:create-task', title, projectId, executionMode),
   setTaskProject: (id: string, projectId: string): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task }> => ipcRenderer.invoke('work:set-task-project', id, projectId),
   selectTask: (id: string): Promise<{ state: ProjectState; task: Task; history: HistoryItem[]; recovery: RecoverySnapshot | null } | null> => ipcRenderer.invoke('work:select-task', id),
   clearTasks: (projectId?: string): Promise<ProjectState> => ipcRenderer.invoke('work:clear-tasks', projectId),
@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld('mocode', {
   // 侧栏内联区用：每个空间最近 20 条会话，一次批量取回（内联要按时间与任务混排）。
   spaceRecentSessions: (): Promise<Array<{ projectId: string; sessions: Array<{ id: string; createdAt: string; model: string; firstUser: string; lastActiveAt?: string }> }>> =>
     ipcRenderer.invoke('work:space-recent-sessions'),
+  /** 斜杠菜单「选工作区」：这台机器上跑过 mocode 的目录（名字 + 绝对路径）。 */
+  workspaces: (): Promise<Array<{ name: string; root: string }>> => ipcRenderer.invoke('work:workspaces'),
   adoptSession: (payload: { projectId: string; sessionId: string; title?: string }): Promise<{ ok: boolean; message?: string; state?: ProjectState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> =>
     ipcRenderer.invoke('work:adopt-session', payload),
   archivedSessions: (): Promise<Array<{ id: string; projectId: string; projectName: string; createdAt: string; model: string; firstUser: string; archivedAt?: string }>> =>

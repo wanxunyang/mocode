@@ -177,12 +177,39 @@ function laneLine(run: OrchestrationRun, laneId: string): string {
   return `lane ${lane.id} → ${lane.workspaceRoot} [${extras.join(' · ')}]`;
 }
 
+/**
+ * 给模型看的一句话状态。
+ *
+ * 账本里的 `idle` 与 `awaiting_user` 都是「没人在跑、但还能接活」：`liveRuns()` 必须包含它们，
+ * 否则派活就找不到可续的 Run。可这个枚举值直接丢给模型，它必然转述成「活动 run」——
+ * 用户看到的就是「明明什么都没在跑，却说有两个活动 run」。所以凡是要给人看的地方，
+ * 一律用这里的说法，而不是裸 status。
+ */
+export function runStateLabel(run: OrchestrationRun): string {
+  if (run.status === 'running') return 'running now';
+  if (run.status === 'awaiting_user') {
+    return `not running — stuck, waiting for you: ${firstLine(run.awaitingReason ?? 'needs a decision')}`;
+  }
+  if (run.status === 'idle') {
+    const tasks = Object.values(run.tasks);
+    const done = tasks.filter((task) => task.status === 'completed').length;
+    if (tasks.length > 0 && done === tasks.length) {
+      return run.lastReview?.verdict === 'done'
+        ? 'not running — batch finished, results ready for review'
+        : 'not running — batch finished, review verdict inconclusive';
+    }
+    return 'not running — paused, can take more work';
+  }
+  return run.status;
+}
+
 /** 给模型看的 Run 摘要：任务、lane、收工判定、awaiting 原因。不含路径噪音以外的东西。 */
 export function formatRunForModel(run: OrchestrationRun): string {
   const tasks = Object.values(run.tasks);
   const done = tasks.filter((task) => task.status === 'completed').length;
   const lines = [
     `run ${run.id} · ${run.status} · ${done}/${tasks.length} task(s) completed`,
+    `state: ${runStateLabel(run)}`,
     `objective: ${run.objective}`,
   ];
   if (run.awaitingReason) lines.push(`waiting for the user: ${run.awaitingReason}`);
@@ -378,11 +405,16 @@ export class SupervisorRuntime {
     return result;
   }
 
+  /**
+   * 默认列「还能接活的 Run」。标题刻意不写 live/active：`idle` 与 `awaiting_user` 都得在这里
+   * （派活要能找到可续的 Run），但它们**没有进程在跑**，说成「活跃」就会让模型对用户讲错话。
+   * 每条都带 `runStateLabel`，由模型转述时自然落在「没在跑」这一侧。
+   */
   status(runId?: string): string {
     if (runId) return formatRunForModel(this.requireRun(runId).store.current);
     const live = this.liveRuns();
-    if (live.length === 0) return 'No live orchestration runs.';
-    return live.map(({ run }) => `${run.id} · ${run.status} · ${run.objective}`).join('\n');
+    if (live.length === 0) return 'No orchestration runs can take work right now.';
+    return live.map(({ run }) => `${run.id} · ${runStateLabel(run)} · ${run.objective}`).join('\n');
   }
 
   // ── 人工介入 ──────────────────────────────────────────────────────────────
@@ -478,19 +510,20 @@ export class SupervisorRuntime {
       }
       if (workspaces.length > 12) lines.push(`- … ${workspaces.length - 12} more (use supervise_workspaces)`);
     }
+    // 标题不写 live/active：这份清单包含 idle 与 awaiting_user，它们没有进程在跑。
+    // 每条用 runStateLabel 交代清楚，模型就不会把「可以接着派活」转述成「正在活动」。
     const live = this.liveRuns();
     if (live.length === 0) {
-      lines.push('Live runs: none.');
+      lines.push('Orchestration runs that can take work: none.');
     } else {
-      lines.push(`Live runs (${live.length}):`);
+      lines.push(`Orchestration runs that can take work (${live.length}):`);
       for (const { run } of live.slice(0, 8)) {
         const tasks = Object.values(run.tasks);
         const active = tasks.filter((task) => task.status === 'running' || task.status === 'dispatching').length;
         const pending = this.managed.get(run.id)?.pending.length ?? 0;
         lines.push(
-          `- ${run.id} · ${run.status} · ${run.workspaceRoot} · ${tasks.filter((t) => t.status === 'completed').length}/${tasks.length} done` +
-            `${active > 0 ? ` · ${active} running` : ''}${pending > 0 ? ` · ${pending} queued` : ''}` +
-            `${run.awaitingReason ? ` · waiting: ${firstLine(run.awaitingReason)}` : ''}`,
+          `- ${run.id} · ${runStateLabel(run)} · ${run.workspaceRoot} · ${tasks.filter((t) => t.status === 'completed').length}/${tasks.length} done` +
+            `${active > 0 ? ` · ${active} running` : ''}${pending > 0 ? ` · ${pending} queued` : ''}`,
         );
       }
       if (live.length > 8) lines.push(`- … ${live.length - 8} more (use supervise_status)`);
@@ -876,7 +909,7 @@ export class SupervisorRuntime {
           : `后台这一波干完了：run ${run.id}`;
     const review = this.lastReview.get(run.id);
     const lines = [
-      `${head}（${workspaceRoot}，${completed}/${tasks.length} 个任务完成，状态 ${run.status}）。`,
+      `${head}（${workspaceRoot}，${completed}/${tasks.length} 个任务完成，${runStateLabel(run)}）。`,
       '这段是系统通知，不是你自己的话：请现在查一下（supervise_status），',
       reason === 'approval'
         ? '把等你的审批念清楚并给出可选项，等我决定；在我回答之前不要自行放行。'

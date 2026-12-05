@@ -57,6 +57,7 @@
         <header class="brand-row"><button class="icon-button muted" id="sidebar-toggle" data-sidebar-toggle data-i18n-title="sidebar.collapse" data-i18n-aria="sidebar.collapse" aria-pressed="false"><svg class="icon" data-icon="panel-left"></svg></button><div class="brand-actions"><button class="icon-button muted" id="add-project" data-i18n-title="sidebar.addProject" data-i18n-aria="sidebar.addProject"><svg class="icon" data-icon="plus"></svg></button><button class="icon-button muted" id="search-button" data-i18n-title="sidebar.search" data-i18n-aria="sidebar.search"><svg class="icon" data-icon="search"></svg></button><button class="icon-button muted" id="theme-toggle" data-i18n-title="sidebar.theme" data-i18n-aria="sidebar.theme"><svg class="icon" data-icon="moon"></svg><svg class="icon icon-swap" data-icon="sun"></svg></button></div></header>
         <nav class="primary-nav" aria-label="主导航" data-i18n-aria="a11y.primaryNav">
           <button class="nav-item active" id="new-task"><svg class="icon" data-icon="circle-plus"></svg><span data-i18n="nav.newTask">新建任务</span></button>
+          <button class="nav-item" id="nav-super-agent" data-i18n-title="nav.superAgentHint"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="nav.superAgent">Super Agent</span></button>
           <button class="nav-item" id="nav-skills" data-i18n-title="nav.skills" aria-haspopup="dialog"><svg class="icon" data-icon="sparkles"></svg><span data-i18n="nav.skills">Skill 市场</span></button>
           <button class="nav-item" id="nav-mcp" data-i18n-title="nav.mcp" aria-haspopup="dialog"><svg class="icon" data-icon="globe"></svg><span data-i18n="nav.mcp">MCP 接入</span></button>
           <button class="nav-item" id="nav-memory"><svg class="icon" data-icon="spark-bot"></svg><span data-i18n="nav.memory">记忆</span></button>
@@ -71,7 +72,7 @@
       </aside>
       <main class="workspace">
         <button class="sidebar-floating-toggle" id="sidebar-toggle-floating" data-sidebar-toggle data-i18n-title="sidebar.expand" data-i18n-aria="sidebar.expand"><svg class="icon" data-icon="panel-left"></svg></button>
-        <div class="workspace-actions" aria-label="视图操作" data-i18n-aria="a11y.viewActions"><button id="show-tools" data-i18n-title="tools.title" data-i18n-aria="tools.title" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-menu"><svg class="icon" data-icon="grid"></svg></button><div id="tools-menu" class="tools-menu hidden" role="menu"><button id="show-files" role="menuitem"><svg class="icon" data-icon="files"></svg><span data-i18n="tools.files">文件</span></button><button id="show-source-control" role="menuitem"><svg class="icon" data-icon="branch"></svg><span data-i18n="scm.title">源代码管理</span></button><button id="show-browser" role="menuitem"><svg class="icon" data-icon="globe"></svg><span data-i18n="tools.browser">浏览器</span></button><button id="show-terminal" role="menuitem"><svg class="icon" data-icon="terminal"></svg><span data-i18n="tools.terminal">终端</span></button><button id="show-changes" role="menuitem"><svg class="icon" data-icon="changes"></svg><span data-i18n="tools.changes">改动</span></button><button id="show-checks" role="menuitem"><svg class="icon" data-icon="checks"></svg><span data-i18n="tools.checks">检查</span></button><button id="show-board" role="menuitem"><svg class="icon" data-icon="spark-bot"></svg><span data-i18n="supervisor.board">协作</span></button></div></div>
+        <div class="workspace-actions" aria-label="视图操作" data-i18n-aria="a11y.viewActions"><button id="show-tools" data-i18n-title="tools.title" data-i18n-aria="tools.title" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-menu"><svg class="icon" data-icon="grid"></svg></button><div id="tools-menu" class="tools-menu hidden" role="menu"><button id="show-files" role="menuitem"><svg class="icon" data-icon="files"></svg><span data-i18n="tools.files">文件</span></button><button id="show-source-control" role="menuitem"><svg class="icon" data-icon="branch"></svg><span data-i18n="scm.title">源代码管理</span></button><button id="show-browser" role="menuitem"><svg class="icon" data-icon="globe"></svg><span data-i18n="tools.browser">浏览器</span></button><button id="show-terminal" role="menuitem"><svg class="icon" data-icon="terminal"></svg><span data-i18n="tools.terminal">终端</span></button><button id="show-changes" role="menuitem"><svg class="icon" data-icon="changes"></svg><span data-i18n="tools.changes">改动</span></button><button id="show-checks" role="menuitem"><svg class="icon" data-icon="checks"></svg><span data-i18n="tools.checks">检查</span></button></div></div>
           <section id="empty-state" class="empty-state">
           <h1 class="empty-lockup"><img class="empty-mark" src="../assets/icon-mark.png" alt="" aria-hidden="true" /><span class="empty-wordmark">今天想做点什么？</span></h1>
         </section>
@@ -150,11 +151,8 @@
                 <button class="permission-button" id="permission-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="permission-menu">
                   <svg class="icon" data-icon="shield"></svg><span class="permission-label" data-i18n="composer.permissionDefault">默认权限</span><svg class="icon permission-chevron" data-icon="chevron-down"></svg>
                 </button>
-                <!-- 执行方式：单 Agent / Super Agent。刻意不叫「多智能体」——用户关心的是
-                     「这件事我自己一步步做还是交给它组织」，而不是架构名词。 -->
-                <button class="permission-button agent-mode-button" id="execution-mode-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="execution-mode-menu" data-i18n-title="supervisor.switchMode" data-i18n-aria="supervisor.switchMode">
-                  <svg class="icon" data-icon="sparkles"></svg><span class="agent-mode-label" data-i18n="supervisor.mode.single">单 Agent</span><svg class="icon permission-chevron" data-icon="chevron-down"></svg>
-                </button>
+                <!-- 执行方式已不再是输入卡上的选项：从侧栏「Super Agent」入口进来的会话就是总控，
+                     普通任务永远是单 Agent。两套 Host 不共享 history，同一条会话里换内核会让上下文错位。 -->
               </div>
               <div class="right-actions">
                 <button type="button" class="context-usage hidden" id="context-usage" data-i18n-title="composer.contextUsageHint" aria-expanded="false" aria-controls="context-usage-popover">
@@ -178,23 +176,6 @@
               <button class="composer-option" type="button" role="menuitemradio" aria-checked="false" data-auto-approve="true">
                 <span class="composer-option-icon"><svg class="icon" data-icon="bolt"></svg></span>
                 <span class="composer-option-copy"><span class="composer-option-name" data-i18n="composer.permissionAuto">自动批准</span><span class="composer-option-detail" data-i18n="composer.permissionAutoDetail">本任务自动批准常规操作，高风险操作沿用原有审批规则</span></span>
-                <svg class="icon composer-option-check" data-icon="check"></svg>
-              </button>
-            </div>
-          </div>
-          <!-- 执行方式菜单：与权限菜单同构（同一个 composer-popover 定位器），只有两项。
-               Super Agent 选项带一句「什么时候值得用它」，否则用户不知道差别。 -->
-          <div id="execution-mode-menu" class="composer-popover permission-menu hidden" role="menu" data-i18n-aria="supervisor.switchMode">
-            <div class="composer-popover-head" role="presentation" data-i18n="supervisor.switchMode">执行方式</div>
-            <div class="composer-popover-list" role="presentation">
-              <button class="composer-option" type="button" role="menuitemradio" aria-checked="true" data-execution-mode="single">
-                <span class="composer-option-icon"><svg class="icon" data-icon="user"></svg></span>
-                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="supervisor.mode.single">单 Agent</span><span class="composer-option-detail" data-i18n="supervisor.mode.singleDetail">一件事一个人从头做到尾，过程你随时可以插话</span></span>
-                <svg class="icon composer-option-check" data-icon="check"></svg>
-              </button>
-              <button class="composer-option" type="button" role="menuitemradio" aria-checked="false" data-execution-mode="supervisor">
-                <span class="composer-option-icon"><svg class="icon" data-icon="sparkles"></svg></span>
-                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="supervisor.mode.supervisor">Super Agent</span><span class="composer-option-detail" data-i18n="supervisor.mode.supervisorDetail">目标先拆成几项并行推进，最后汇合验收；适合跨模块的整件事</span></span>
                 <svg class="icon composer-option-check" data-icon="check"></svg>
               </button>
             </div>

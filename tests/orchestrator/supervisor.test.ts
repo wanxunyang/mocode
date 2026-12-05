@@ -147,7 +147,7 @@ test('local commands: /help, /runs and /workspaces answer without a model call',
 
         const status = handleLocalCommand('/status', supervisor);
         assert.equal(status.kind, 'handled');
-        assert.match(status.kind === 'handled' ? status.output : '', /No live orchestration runs/);
+        assert.match(status.kind === 'handled' ? status.output : '', /No orchestration runs can take work/);
       } finally {
         supervisor.shutdown();
       }
@@ -219,7 +219,7 @@ test('snapshot lists the known workspaces and says there are no live runs', asyn
         const snapshot = supervisor.snapshot();
         assert.match(snapshot, /## Orchestration snapshot/);
         assert.ok(snapshot.includes(root), 'snapshot must name the supervisor cwd');
-        assert.match(snapshot, /Live runs: none\./);
+        assert.match(snapshot, /Orchestration runs that can take work: none\./);
       } finally {
         supervisor.shutdown();
       }
@@ -470,7 +470,7 @@ test('tools: supervise_workspaces and supervise_status answer from the superviso
         const status = tools.find((tool) => tool.name === 'supervise_status')!;
         const live = (await status.execute({})) as ToolOutcome;
         assert.equal(live.status, 'success');
-        assert.match(live.output, /No live orchestration runs/);
+        assert.match(live.output, /No orchestration runs can take work/);
 
         const dispatch = tools.find((tool) => tool.name === 'supervise_dispatch')!;
         const failed = (await dispatch.execute({})) as ToolOutcome;

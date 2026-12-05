@@ -80,14 +80,18 @@ export function createSupervisorTools(supervisor: SupervisorRuntime): Tool[] {
   const status: Tool = {
     name: 'supervise_status',
     description:
-      'Show orchestration status: with runId, the full task/lane table of that run; without it, every live run on this machine. ' +
+      'Show orchestration status: with runId, the full task/lane table of that run; without it, every run on this machine that can still take work. ' +
+      "Those runs may be idle or waiting for the user — check each line's state before saying anything is running. " +
       'Use it to answer "how is it going" and to decide whether to dispatch more work.',
     risk: 'safe',
     capabilities: { effect: 'read', concurrency: 'parallel' },
     parameters: {
       type: 'object',
       properties: {
-        runId: { type: 'string', description: 'Run id, e.g. 20261106-222105-292d. Omit to list live runs.' },
+        runId: {
+          type: 'string',
+          description: 'Run id, e.g. 20261106-222105-292d. Omit to list runs that can still take work.',
+        },
         includeFinished: {
           type: 'boolean',
           description: 'When runId is omitted, also list recently finished runs from each workspace.',
