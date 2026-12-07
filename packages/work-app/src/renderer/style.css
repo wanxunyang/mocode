@@ -2551,10 +2551,22 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .md-mermaid-canvas { display: block; transform-origin: top left; transition: zoom var(--dur-micro) var(--ease-out); width: 100%; text-align: left; }
 /* 内嵌图默认完整适配卡片宽度；放大时由 canvas.zoom 承担缩放。 */
 .md-mermaid-canvas svg { display: block; width: 100% !important; max-width: 100% !important; height: auto; margin: 0; }
-/* Mermaid 的 HTML label 不能被全局 markdown/代码块规则截断；节点高度由 Mermaid 计算，
-   label 内容允许完整溢出，避免中文多行标签最后一行只显示半行。 */
-.md-mermaid-canvas foreignObject, .md-mermaid-canvas foreignObject > div { overflow: visible !important; }
-.md-mermaid-canvas foreignObject > div { height: auto !important; min-height: 100% !important; }
+/* 图内必须回到 Mermaid 自己的排版规则。
+ * Mermaid 先把 SVG 挂到 document.body 下量标签尺寸（那里 p 的 line-height 是 normal），
+ * 量完再把同一段 svg 字符串插进 .message-body —— 这层正文有
+ *   `word-break: break-word` / `overflow-wrap: anywhere`  → 长标识符被劈行，标签比量的时候高；
+ *   `.md-rendered p { line-height: 1.7 }`（Mermaid 的标签内容就是 `span > p`）
+ *                                                        → 每行 24px 变 27.2px。
+ * 两者都让标签实际高度超出 foreignObject 的高度，字从节点框底漏出去。
+ * 所以这里把断行与行高拉回 Mermaid 量尺寸时的值（行高 inherit 自它内联的 1.5）。 */
+.md-mermaid-canvas, .md-mermaid-canvas foreignObject, .md-mermaid-canvas foreignObject > div, .md-mermaid-canvas foreignObject span {
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+}
+.md-mermaid-canvas foreignObject p {
+  margin: 0 !important;
+  line-height: inherit !important;
+}
 .md-mermaid-stage::-webkit-scrollbar { width: 6px; height: 6px; }
 .md-mermaid-stage::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
 
