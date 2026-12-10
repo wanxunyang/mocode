@@ -113,6 +113,12 @@ button { border: 0; background: transparent; cursor: pointer; }
 textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* 输入框不要聚焦描边 —— 保持"普通输入框"观感 */
 #prompt:focus-visible { outline: none; }
+/* 会话滚动区同样不要聚焦描边。#conversation 带 tabindex="-1"，是给脚本/「回到最新」
+   落焦点用的（renderer.ts 的 jumpToLatest 处理里 conversation.focus()），不是键盘导航目标。
+   全局 :focus-visible 会在它整个盒子外画 2px 主题色环，因为盒子撑满工作区、下沿正好贴着
+   输入卡，看上去就是一条横贯底部的蓝条。焦点本身保留（无障碍的落点不能丢），只关掉可见环。 */
+#conversation:focus,
+#conversation:focus-visible { outline: none; }
 
 .app-shell { --titlebar-height: 38px; display: flex; flex-direction: column; width: 100%; height: 100%; position: relative; z-index: 1; }
 .app-body {

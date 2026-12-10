@@ -13,6 +13,7 @@ import {
   locateSuggestionBlock,
   renderSuggestionLines,
   resetSuggestionBlock,
+  setSuggestionClickObserver,
   type SuggestionView,
 } from '../ui/suggestions-block.js';
 import {
@@ -23,6 +24,11 @@ import {
 } from '../agent/suggestions/index.js';
 import { drainFailedCommands, resetFailedCommands } from '../agent/suggestions/failures.js';
 import { readOpenPlanSteps } from '../agent/suggestions/plan.js';
+import {
+  recordSuggestionClick,
+  recordSuggestionOffered,
+  resolveSuggestionAdoption,
+} from '../agent/suggestions/telemetry.js';
 
 export type { SuggestionView };
 
@@ -33,12 +39,18 @@ export interface TurnSuggestionFacts {
 }
 
 let listenerInstalled = false;
+/** 本轮会话 id,只给统计行用(没有也不影响事件本身)。 */
+let statSessionId: string | undefined;
 
 /**
- * 本轮开始:丢弃上一轮的失败记录与候选块,并作废可能还在飞的推荐请求。
+ * 本轮开始:先结算上一批候选有没有被采纳,再丢弃失败记录与候选块,
+ * 并作废可能还在飞的推荐请求。
  * 不作废的话,上一轮的候选会在新一轮回复中途落到屏幕上(内容对不上)。
  */
-export function beginTurnSuggestions(): void {
+export function beginTurnSuggestions(userText = '', sessionId?: string): void {
+  // 结算必须在 resetSuggestionBlock 之前:点击记录依赖的批次还在。
+  resolveSuggestionAdoption(userText);
+  statSessionId = sessionId;
   resetFailedCommands();
   resetSuggestionBlock();
   cancelSuggestions();
@@ -55,7 +67,17 @@ function writeBlock(items: SuggestionView[], enhanced: boolean): void {
 function installListenerOnce(): void {
   if (listenerInstalled) return;
   listenerInstalled = true;
+  // 点击只填输入框不发送,但「点了哪一条」在这里就能确定,不必等下一轮。
+  setSuggestionClickObserver((index) => recordSuggestionClick(index));
   setSuggestionListener((outcome: SuggestionOutcome) => {
+    if (outcome.items.length > 0) {
+      recordSuggestionOffered({
+        surface: 'tui',
+        texts: outcome.items.map((item) => item.text),
+        tier: outcome.tier,
+        sessionId: statSessionId,
+      });
+    }
     const previous = currentSuggestionBlock();
     if (!previous) {
       if (outcome.items.length > 0) writeBlock(outcome.items, true);

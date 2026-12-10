@@ -703,7 +703,7 @@ export async function startRepl(
     let terminalTurn: TerminalTurnTranscript | undefined;
     const priorTurnId = runtimeContext.getCurrentTurnId();
     try {
-      beginTurnSuggestions();
+      beginTurnSuggestions(input, currentSessionId);
       signal = startRunningListener(placeholder);
       // MCP 后台连接兜底:启动后在连接完成前就发消息的极端窗口,先等就绪,保证本轮工具表含 MCP 工具。
       await mcpReady.catch(() => undefined);

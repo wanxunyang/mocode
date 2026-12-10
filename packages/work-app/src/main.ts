@@ -2885,6 +2885,10 @@ function installIpc(): void {
    *
    * 为什么必须让原 host 来复制：会话是「活文件 + host 内存历史」两份，主进程直接 cp 只能拿到
    * 上一次 checkpoint 的内容，最近一轮会丢。fork 不改 host 的当前会话，原任务继续可用。
+   *
+   * **运行中也可以分叉**（host 的 sessions/fork 已放行 activeRun）：此时 host 不会补落盘，
+   * 副本取自磁盘上最后一次检查点 —— 分叉点总在更早的某一轮，那个检查点里必然已经包含它。
+   * 原任务不受影响，继续跑它的那一轮。
    */
   ipcMain.handle('work:fork-task', async (_event, taskId: string, userIndex: number) => {
     if (typeof taskId !== 'string' || !taskId || typeof userIndex !== 'number' || userIndex < 0) {
@@ -2893,7 +2897,6 @@ function installIpc(): void {
     const task = taskById(taskId);
     if (!task) return { ok: false, message: tMain('main.task.projectNotExist') };
     if (!task.sessionId) return { ok: false, message: tMain('main.fork.noSession') };
-    if (task.status === 'running' || task.status === 'waiting') return { ok: false, message: tMain('main.fork.notIdle') };
     const project = workspaceForTask(task);
     if (!project) return { ok: false, message: tMain('main.rollback.noWorkspace') };
     // 必须在停掉 host 之前复制：host 要先把内存里的最新对话落盘（与终端 /fork 同因）。

@@ -81,6 +81,7 @@ MoCode 会在“思考 → 调用工具 → 观察结果 → 再思考”的循�
 | `mocode --resume`              | 列出已保存会话。                            |
 | `mocode --resume <id>`         | 恢复指定会话。                              |
 | `mocode --sandbox-root <path>` | 覆盖本次运行的文件操作沙箱根目录。          |
+| `mocode acp`                   | 以 ACP v1 agent 身份运行，供手机/编辑器接入。 |
 | `npx mocode-ai`                | 无需全局安装，直接运行。                    |
 
 从源码开发时使用 `npm start`；它直接通过 `tsx` 运行源码，不会执行发布版的后台更新检查。修改 TypeScript 后请重启该命令。

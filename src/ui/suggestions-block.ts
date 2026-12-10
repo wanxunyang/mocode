@@ -25,6 +25,22 @@ export interface SuggestionBlock {
 
 let current: SuggestionBlock | null = null;
 
+/**
+ * 候选行被点击时的观察者(只给统计用)。UI 层不反向依赖 agent 层,
+ * 谁在听、拿它做什么,都由注册方决定。
+ */
+let clickObserver: ((index: number, item: SuggestionView) => void) | null = null;
+
+export function setSuggestionClickObserver(fn: ((index: number, item: SuggestionView) => void) | null): void {
+  clickObserver = fn;
+}
+
+/** 命中一行候选后调用;index 无效(块已过期)时什么也不做。 */
+export function reportSuggestionClick(index: number): void {
+  const item = current?.items[index];
+  if (item) clickObserver?.(index, item);
+}
+
 /** 扫描窗口:候选块永远在尾部附近,回看这么多行足够。 */
 const SCAN_ROWS = 40;
 

@@ -65,7 +65,7 @@ import {
   flushMdSegment,
   lineTextAt,
 } from './content-write.js';
-import { currentSuggestionBlock, suggestionIndexAtLine } from '../suggestions-block.js';
+import { currentSuggestionBlock, reportSuggestionClick, suggestionIndexAtLine } from '../suggestions-block.js';
 
 export { isTuiActive, getGeo, getEffectiveContentBottom, setRegion, contentMode, isStreamingPaused } from './screen.js';
 export {
@@ -467,6 +467,7 @@ function handleMouseEvent(e: mouse.MouseEvent): void {
       if (suggestionIndex !== null) {
         const block = currentSuggestionBlock();
         const item = block?.items[suggestionIndex];
+        reportSuggestionClick(suggestionIndex); // 统计:点了哪一条(不阻塞填输入框)
         state.selection = null;
         if (item && state.inputFillHandler) {
           state.inputFillHandler(item.text);

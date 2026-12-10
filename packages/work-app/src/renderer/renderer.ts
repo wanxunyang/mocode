@@ -2556,7 +2556,10 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
     // 操作按钮(复制 / 重新生成)是 .message 的第二个 grid 行:落在正文下沿、左对齐(见 style.css)。
     // 不能塞进 .message-content:那里最后一子元素必须是"正在写的文字段",
     // 否则 ensureTextBlock 的 lastElementChild 判断会把每个 chunk 都当成新段。
-    message.innerHTML = `<div class="message-content"><div class="message-label">${avatarIcon}<span>${label}</span></div><div class="message-body"></div></div><div class="message-actions"></div>`;
+    // 首个正文占位块必须带 .text-block：ensureTextBlock 会直接复用它(不新建带类名的块),
+    // 少了这个类,这一轮的第一段旁白就不算「过程」——foldRunProcess 只数到工具集合(1 个)
+    // 于是整轮不折(见 foldRunProcess 的 foldable.length < 2);复制按钮也取不到它。
+    message.innerHTML = `<div class="message-content"><div class="message-label">${avatarIcon}<span>${label}</span></div><div class="message-body text-block"></div></div><div class="message-actions"></div>`;
     const body = message.querySelector('.message-body') as HTMLElement;
     // 助手消息流式时只放纯文本,完成后再走 markdown 渲染,避免每 chunk 重排版。
     body.textContent = text;
@@ -4067,10 +4070,13 @@ function scheduleTaskSwitchScroll(): void {
 const requestScrollSync = frameThrottle(() => {
   // 位置还停在我们自己刚写入的贴底点上 = 这次是回声：内容刚长高时旧位置也会短暂停在这里，
   // 据此判成「用户在看历史」会直接关掉后续跟随。
-  if (!isAutoScrollEcho()) {
-    userScrolled = !isAtBottom();
-    jumpToLatest.classList.toggle('hidden', !userScrolled);
-  }
+  const atBottom = isAtBottom();
+  if (!isAutoScrollEcho()) userScrolled = !atBottom;
+  // 回声里也可能夹着用户自己滚回底部的那一下：流式跟随每帧都把自己写到贴底点，
+  // 用户翻上去再滚回来时落点恰好与那条记录重合，整段状态更新会被当成回声吞掉，
+  // 「回到最新」就吊在已经是底部的位置上不走。几何已贴底就必须收掉胶囊、恢复跟随。
+  else if (atBottom) userScrolled = false;
+  jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
 conversation.addEventListener('scroll', () => { requestScrollSync(); }, { passive: true });
@@ -4552,8 +4558,9 @@ new ResizeObserver((entries) => {
   scheduleConvRail(true); requestScrollSync();
   if (!widthChanged || userScrolled) return;
   smartScrollToBottom(true);
-  userScrolled = !isAtBottom();
-  jumpToLatest.classList.toggle('hidden', userScrolled);
+  // 不再就地拿 !isAtBottom() 回写状态：重排此刻还没定稿（md 重渲染、mermaid、图片解码都会
+  // 继续撑高内容），读到的 false 会把「回到最新」点亮在已经是底部的位置上。
+  // 上面那行 requestScrollSync 已经把判定排进下一帧，交给它统一收尾。
 }).observe(conversation);
 let userScrolled = false;
 // 放在 userScrolled 声明之后：回调内部会读它（贴底跟随判断），
@@ -4600,11 +4607,13 @@ function wireMessageActions(message: HTMLElement, text: string): void {
  * userIndex 取自**前方最近的那条用户消息**的 data-user-index —— 分叉点就是「这一问的回答」，
  * 而不是 assistant 的序号（一条轮次里有几条 assistant 取决于工具调用次数，不可靠）。
  * 原任务保持不变；成功后界面直接切到新任务，用户接着在那里往下聊。
+ *
+ * 运行中同样允许分叉：分叉只在磁盘上产出一份独立副本，不动原任务的会话，也不打断当前轮。
+ * 用户常在 agent 还在跑时从更早的一条回答另开一条线并行推进。
  */
 async function branchFromMessage(message: HTMLElement, button: HTMLButtonElement): Promise<void> {
   const viewing = viewingTaskId();
   if (!viewing) { showToast('warn', t('toast.noSession')); return; }
-  if (isRunning(viewing)) { showToast('warn', t('toast.taskRunning')); return; }
   // 往前找同一轮的用户消息：会话 DOM 里 user 与 assistant 是平级的兄弟节点。
   let userIndex = -1;
   let node: Element | null = message.previousElementSibling;

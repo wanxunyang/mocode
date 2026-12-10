@@ -90,6 +90,22 @@ async function main(): Promise<void> {
   const botFlagIdx = args.indexOf('--bot');
   const botName = botFlagIdx !== -1 ? args[botFlagIdx + 1] : undefined;
 
+  // 内部入口：`mocode acp` 派生出的 agent host。只做一件事——把 stdin/stdout 交给 host 协议循环。
+  // 不复用 bin/mocode-agent-host.js 是因为那个入口只 import '../dist/...'，开发态（tsx 跑 src）下 dist 可能不存在。
+  if (args[0] === 'acp-host') {
+    await import('./host/stdio.js');
+    return; // host 自己管生命周期：stdin 关闭即收工并退出
+  }
+
+  // ACP v1 agent：把 NDJSON host 协议翻译成 ACP，供 Happy / Zed 等客户端接入（手机远程控制）。
+  // 走动态 import：ACP 桥接会拉进 host 协议与 session 相关模块，普通 REPL 不该付这份启动成本。
+  if (args[0] === 'acp') {
+    const { runAcpServer } = await import('./acp/cli.js');
+    const code = await runAcpServer();
+    await shutdownRuntime();
+    process.exit(code);
+  }
+
   // 首跑配置向导:写 ~/.mocode/config。独立模块,不触发 config 校验,故零配置也能跑。
   if (args[0] === 'bots') {
     const { runBotsCli } = await import('./bots/cli.js');

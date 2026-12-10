@@ -94,6 +94,7 @@ import {
 } from '../agent/suggestions/index.js';
 import { drainFailedCommands, recordToolOutcome, resetFailedCommands } from '../agent/suggestions/failures.js';
 import { readOpenPlanSteps } from '../agent/suggestions/plan.js';
+import { recordSuggestionOffered, resolveSuggestionAdoption } from '../agent/suggestions/telemetry.js';
 
 interface ApprovalWaiter {
   resolve: (result: InterventionResult) => void;
@@ -572,6 +573,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     // 不在这里清掉，新一轮的候选会把别人那轮的错误当成「刚才的报错」推荐出去。
     resetFailedCommands();
     cancelSuggestions();
+    // 上一批候选到这里结算:这条用户输入就是它的判决依据(采纳与否)。
+    // 桌面端没有点击埋点,采纳率全靠这里算出来,所以必须在新的 kickoff 覆盖批次之前。
+    resolveSuggestionAdoption(command.prompt);
     const controller = new AbortController();
     activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
     queryHistory.push(command.prompt);
@@ -755,6 +759,12 @@ function offerHostSuggestions(
   setSuggestionListener((outcome) => {
     // 异步档到达时本轮可能已经结束、甚至用户已经在跑下一轮:这时它只是「当前上下文」的补充,
     // 仍然推给 GUI —— 它的 requestId 绑在产生它的那一轮上,客户端按任务记账不会串。
+    recordSuggestionOffered({
+      surface: 'app',
+      texts: outcome.items.map((item) => item.text),
+      tier: outcome.tier,
+      sessionId,
+    });
     emitSuggestions(runId, outcome.items, outcome.tier);
   });
   void kickoffSuggestions({
@@ -976,9 +986,11 @@ async function sessionsCommand(command: Extract<HostCommand, { type: 'sessions' 
     return;
   }
   // list / search 是只读的：任务正在跑时也要能查（终端 /sessions 同理不打断 run）。
-  // resume / fork 会换当前会话或写磁盘，必须等这一轮跑完。
-  const readOnly = command.action === 'list' || command.action === 'search';
-  if (!(await withRuntime(command.id, readOnly))) return;
+  // fork 同样允许运行中：它只在磁盘上产出一个独立副本，不动当前会话、也不打断当前轮 ——
+  // 用户常想趁 agent 还在跑时，从更早的一条回答分叉出另一条线并行推进。
+  // resume 会换掉 host 的内存会话，仍必须等这一轮跑完。
+  const allowRunning = command.action === 'list' || command.action === 'search' || command.action === 'fork';
+  if (!(await withRuntime(command.id, allowRunning))) return;
   const activeRuntime = runtime();
   try {
     if (command.action === 'list') {
@@ -1037,10 +1049,17 @@ async function sessionsCommand(command: Extract<HostCommand, { type: 'sessions' 
       return;
     }
     // fork：先把内存里最新对话落盘，副本才包含尚未自动保存的尾部（与终端 /fork 同因）。
+    // **运行中不能补落盘**：轮次中途的 history 里可能躺着半个模型回答，写下去就成了
+    // 「伪装成完整助手消息的可续聊内容」。那时改用磁盘上最后一次检查点 —— 分叉点总在
+    // 更早的某一轮，那次检查点里必然已经包含它，截断后结果与空闲时分叉一致。
     const sourceId = command.sessionId?.trim() || sessionId;
     if (!sourceId) return error('当前还没有会话可分叉。', command.id);
-    if (sourceId === sessionId && history.length > 1) persistSession();
-    const newId = activeRuntime.session.fork(sourceId);
+    const running = activeRun !== null;
+    if (!running && sourceId === sessionId && history.length > 1) persistSession();
+    // runtime().session.fork 自带 assertIdle 闸门，跑着的轮次只能落到 store 上直接复制。
+    const newId = running
+      ? activeRuntime.context.sessionStore.forkSession(sourceId)
+      : activeRuntime.session.fork(sourceId);
     if (!newId) return error(`会话 ${sourceId} 只有归档副本，无法分叉。`, command.id);
     emit('session_forked', { sourceId, sessionId: newId }, command.id);
   } catch (cause) {
