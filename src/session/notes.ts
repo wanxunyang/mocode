@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSandboxRoot } from '../sandbox/root.js';
-import { getCurrentSessionId } from './state.js';
+import { getCurrentNotesScope, getCurrentSessionId } from './state.js';
 
 export type PlanStepStatus = 'pending' | 'in_progress' | 'completed';
 
@@ -34,7 +34,7 @@ export const PLAN_MAX_STEPS = 20;
 export function getNotesFilePath(sessionId = getCurrentSessionId()): string | null {
   if (!sessionId) return null;
   const root = getSandboxRoot() ?? process.cwd();
-  return path.join(root, '.mocode', 'sessions', sessionId, 'notes.md');
+  return path.join(root, '.mocode', 'sessions', sessionId, getCurrentNotesScope() ?? '', 'notes.md');
 }
 
 /** notes.md 的 mtime(ms),不存在或不可读返 null。供 core 判断"本步是否改动了 notes.md"。 */

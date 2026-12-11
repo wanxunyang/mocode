@@ -24,6 +24,11 @@ export interface ToolContext {
   delegation?: {
     history: readonly OpenAI.Chat.Completions.ChatCompletionMessageParam[];
     tools: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
+    /** 父代理已经为本轮筛选过的记忆，子代理不重新检索或投递计数。 */
+    memoryTail?: string;
+    memoryRecall?: string;
+    /** 子代理模型/工具/压缩事件沿用父会话 sink，保留同一追踪面。 */
+    onTraceEvent?: (event: import('../session/trace.js').AgentTraceEvent) => void;
   };
   /** 当前用户 turn 的重复读 scope(#token-efficiency P2);非 agent 直接调用时缺省。 */
   readDedup?: import('./read-dedup.js').ReadDedup;

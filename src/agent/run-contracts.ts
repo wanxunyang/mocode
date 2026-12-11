@@ -129,8 +129,15 @@ export interface AgentRunOptions {
   onTraceEvent?: (event: AgentTraceEvent) => void;
   traceContext?: { sessionId?: string; turnId?: number };
   onToolOutcome?: (tool: string, args: Record<string, unknown>, outcome: ToolOutcome) => void;
+  /** 仅关闭面向用户的开场与正文展示；通用执行纪律仍由 subAgentMode 保留。 */
   suppressOpeningAnalysis?: boolean;
   suppressSessionState?: boolean;
+  /** 子代理使用同一内核、独立工作面；每一步末尾重申最短可靠路径。 */
+  subAgentMode?: boolean;
+  /** 委派包装存在时，仍以原始子任务文本判断精确完成路径。 */
+  shortPathInput?: string;
+  /** 子 trace 写入父会话时携带的调用关联标识。 */
+  subAgentCallId?: string;
   /**
    * R17:会话内记忆尾注。由调用方每个用户轮现算一次(基线差分),作为 ephemeral
    * system 段追加在 history 末尾——**绝不重建 history[0]**,否则整段对话的前缀缓存每轮失效。
@@ -143,8 +150,8 @@ export interface AgentRunOptions {
    * 与 memoryTail 同一形态(调用方算、core 只负责拼),而不是在 core 里现算:
    * ① core 不读记忆库 —— 否则每个 agent 单测都会去读真实的 `~/.mocode/memory.jsonl`,
    *    测试失去隔离性,而且测试断言会被本机记忆内容污染;
-   * ② spawn 不传 → 子 agent 天然零注入(它有父 agent 筛过的任务上下文,再召回一遍
-   *    等于同一批记忆一轮两次,并发 spawn 还要各付一次全库建索引)。
+   * ② spawn 经 delegation 复用父 agent 已筛好的记忆，不重复检索；无 delegation 的
+   *    直接调用天然零注入，避免每个嵌入调用都读全库。
    * 空串/undefined 时零注入。
    */
   memoryRecall?: string;

@@ -19,6 +19,7 @@ import {
   type WorkPresetFile,
 } from './model-config.js';
 import { ATTACHMENT_EXTENSIONS, configureAttachmentModulePath, historyAttachments, readAttachment } from './attachments.js';
+import { readDocumentImage } from './document-images.js';
 // 计划解析与渲染层共用同一份（renderer 走 ../plan.js），否则侧栏的 n/m 与面板会对不上。
 import { parsePlan } from './plan.js';
 // 右键菜单的「弹哪些项」是纯决策，抽成纯函数便于单测（Menu 在无头环境造不出来）。
@@ -3311,6 +3312,12 @@ function installIpc(): void {
   ipcMain.handle('work:read-file', (_event, relativePath: string) => {
     const target = previewTarget(selectedProject(), relativePath); if (!target) return { error: tMain('main.read.outside') };
     return readFileBounded(target, relativePath);
+  });
+  ipcMain.handle('work:read-document-image', (_event, payload: { documentPath?: unknown; imagePath?: unknown }) => {
+    if (typeof payload?.documentPath !== 'string' || typeof payload?.imagePath !== 'string') return { error: 'invalid' };
+    const documentPath = previewTarget(selectedProject(), payload.documentPath);
+    if (!documentPath) return { error: 'outside' };
+    return readDocumentImage(documentPath, payload.imagePath);
   });
   ipcMain.handle('work:file-diff', async (_event, relativePath: string) => {
     const project = selectedProject();

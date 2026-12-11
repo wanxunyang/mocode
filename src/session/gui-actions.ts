@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getSandboxRoot } from '../sandbox/root.js';
 import { LIST_WINDOWS_OUTPUT_PREFIX } from '../runtime/window-list.js';
-import { getCurrentSessionId } from './state.js';
+import { getCurrentNotesScope, getCurrentSessionId } from './state.js';
 
 /** 台账文件名:与 notes.md 同目录(会话目录)。 */
 export const GUI_ACTIONS_FILENAME = 'gui-actions.log';
@@ -47,7 +47,7 @@ const DISCIPLINE_LINE =
 export function getGuiActionsFilePath(sessionId = getCurrentSessionId()): string | null {
   if (!sessionId) return null;
   const root = getSandboxRoot() ?? process.cwd();
-  return path.join(root, '.mocode', 'sessions', sessionId, GUI_ACTIONS_FILENAME);
+  return path.join(root, '.mocode', 'sessions', sessionId, getCurrentNotesScope() ?? '', GUI_ACTIONS_FILENAME);
 }
 
 function truncateDetail(raw: string): string {

@@ -1324,6 +1324,31 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
       }),
       'ephemeral 纪律段不得写进 history',
     );
+    assert.ok(!second.includes('## Sub-agent shortest reliable path'), '主代理不注入子代理纪律');
+
+    // 子代理每一步都以最短路径提醒收尾；不能靠只有 step>0 才出现的 Scope calibration。
+    requests.length = 0;
+    createCallCount = 0;
+    const subAgentHistory: ChatMessage[] = [{ role: 'system', content: 'sub-agent-system' }];
+    await runAgentCore({
+      history: subAgentHistory,
+      userInput: 'read fixture then finish',
+      hooks: {},
+      subAgentMode: true,
+      suppressOpeningAnalysis: true,
+      suppressSessionState: true,
+    });
+    assert.equal(requests.length, 2);
+    for (const [index, request] of requests.entries()) {
+      const last = request.messages?.at(-1) as { role?: string; content?: unknown };
+      assert.equal(last.role, 'system');
+      const content = String(last.content ?? '');
+      assert.ok(content.endsWith('return your concise result when done.'), `子代理 step ${index} 必须以最短路径段收尾`);
+      assert.match(content, /do not rediscover them/);
+      assert.match(content, /edit immediately/);
+      assert.match(content, /smallest relevant check once/);
+    }
+    assert.ok(!subAgentHistory.some((m) => String(m.content ?? '').includes('## Sub-agent shortest reliable path')));
   } finally {
     __setChatCreateImpl(null);
     setSandboxRoot(prevRoot);

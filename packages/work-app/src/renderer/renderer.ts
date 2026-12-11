@@ -24,6 +24,7 @@ import { initBrowserPanel, showBrowserPanel, hideBrowserPanel, rememberDevServer
 import { initTerminalPanel, showTerminalPanel, hideTerminalPanel, refreshTerminalProject, refreshTerminalTheme, refreshTerminalLabels, fillTerminalCommand } from './terminal-panel.js';
 // 文档全屏阅读（md 预览的第二入口）：正文 + 标题大纲。
 import { initDocView, openDocView, closeDocView, refreshDocViewLabels } from './doc-view.js';
+import { loadDocumentImages } from './doc-images.js';
 import { renderMermaidBlocks, refreshMermaidTheme } from './mermaid.js';
 import { t, getLang, setLang, onLangChange, applyStaticI18n, initLangFromConfig, MOD, SUPPORTED_LANGS, LANG_NAMES, type LocaleKey, type SupportedLang } from '../i18n/index.js';
 import type { RecoverySnapshot, StreamNotice } from '../recovery-log.js';
@@ -294,6 +295,7 @@ declare global {
       readArchive: (payload: { projectId: string; sessionId: string }) => Promise<{ ok: boolean; history?: HistoryItem[]; message?: string }>;
       restoreArchive: (payload: { projectId: string; sessionId: string }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       readFile: (path: string) => Promise<{ path?: string; content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }>;
+      readDocumentImage: (documentPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>;
       fileDiff: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
       gitRepos: (target?: SourceControlTarget) => Promise<{ ok: boolean; repos: GitRepoView[]; message?: string }>;
       gitStatus: (target?: SourceControlTarget) => Promise<GitStatusView>;
@@ -6518,6 +6520,7 @@ async function previewFile(file: string): Promise<void> {
     const doc = inspectorContent.querySelector<HTMLElement>('.file-doc');
     if (doc) {
       linkifyFilePaths(doc);
+      void loadDocumentImages(doc, file, (documentPath, imagePath) => window.mocode.readDocumentImage(documentPath, imagePath));
       // 预览里的 ```mermaid 也画成图：与全屏阅读、会话流同一套实现。
       renderMermaidBlocks(doc);
       // 面板内的路径链接不走会话流的代理（那块 DOM 在 .thread 里，不在 inspector 里）。
@@ -7277,10 +7280,11 @@ initTerminalPanel($('#terminal-panel'), {
   insertPrompt: (text) => insertIntoPrompt(text),
   toast: (level, text) => showToast(level, text, 2200),
 });
-// 文档全屏阅读：正文渲染、大纲与滚动高亮都在 doc-view.ts 里，这里只给它四条外部能力。
+// 文档全屏阅读：正文渲染、大纲与滚动高亮都在 doc-view.ts 里，这里只给它外部能力。
 initDocView($('#doc-view'), {
   t: (key, vars) => t(key as LocaleKey, vars),
   readFile: (file) => window.mocode.readFile(file),
+  readImage: (documentPath, imagePath) => window.mocode.readDocumentImage(documentPath, imagePath),
   // 文档里写的其它路径仍走统一分流：产物进文件夹、文本进右侧预览 —— 与检查器里一致。
   // 必须先收起阅读视图：它是覆盖整窗的浮层，右侧预览会开在它后面，用户会以为「点了没反应」。
   openFilePath: (file, kind) => { closeDocView(); openFilePath(file, kind); },

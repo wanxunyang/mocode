@@ -578,7 +578,7 @@ export async function runAgent(
   // R18:每轮静默召回。在这里(而非 runAgentCore)现算的理由:
   // ① runAgent 是 TUI 组合根,只有真实用户轮会走到;runAgentCore 被全部 agent 单测
   //    直接调用,在那儿读记忆库会让测试读到本机真实记忆、失去隔离性;
-  // ② spawn 走 runtime.run 不经过这里,子 agent 天然零注入。
+  // ② spawn 走 runtime.run 不经过这里；delegation 会复用本轮已筛好的记忆，不重复检索。
   // R17 尾注的正文和排除集来自同一份快照。
   const userText = Array.isArray(userInput)
     ? userInput

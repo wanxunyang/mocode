@@ -6,10 +6,12 @@
  *
  * 特性:
  *  - 块级:标题 h1–h6 / 段落 / 引用 / 有序无序列表 / 任务列表 / 表格 / 水平线 / 围栏代码块
- *  - 行内:**bold** *italic* ~~strike~~ `code` [link](url) 自动链接
+ *  - 行内:**bold** *italic* ~~strike~~ `code` [link](url) 自动链接 / 图片
  *  - 代码块:语言标签 + copy 按钮 + 超高内容内部滚动 + 轻量高亮
  *  - 安全:所有用户文本先 HTML 转义再插;只允许 markdown 语义产生的标签
  */
+
+import { localDocumentImageSource } from './doc-images.js';
 
 export interface RenderOptions {
   /** Copy 按钮文案。默认取 md.copy 译文。 */
@@ -57,9 +59,14 @@ function parseInline(text: string): string {
   let out = escapeHtml(text);
   // 行内代码:优先处理,避免内部 * _ 被解析
   out = out.replace(/`([^`\n]+?)`/g, (_, code: string) => `<code>${code}</code>`);
-  // 图片: ![alt](src "title") —— 必须在链接之前
-  out = out.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_, alt: string, src: string) =>
-    `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" loading="lazy" />`);
+  // 图片: ![alt](src "title") —— 必须在链接之前。
+  // 本地图片先保留逻辑路径，阅读器再按当前文档目录经 IPC 加载，避免 file:// 错指安装目录。
+  out = out.replace(/!\[([^\]]*)\]\(([^\s)]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_, alt: string, src: string) => {
+    const local = localDocumentImageSource(src);
+    if (local) return `<img data-doc-image="${escapeAttr(local)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" />`;
+    if (!/^(?:https?:|data:image\/)/i.test(src)) return escapeHtml(alt);
+    return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt)}" loading="lazy" decoding="async" />`;
+  });
   // 链接: [text](url) —— URL 只允许 http(s) / mailto,防 javascript:
   out = out.replace(/\[([^\]]+)\]\(([^\s)]+)(?:\s+&quot;([^&]*)&quot;)?\)/g, (_, label: string, url: string) => {
     const safe = sanitizeUrl(url);
@@ -509,7 +516,10 @@ export function renderMarkdown(input: string, options: RenderOptions = {}): stri
   const opts: MarkdownRenderOptions = {
     copyLabel: options.copyLabel ?? current.copy,
   };
-  return parseBlocks(input, opts);
+  // 先统一换行再进所有块级解析。只按 \n 切行会给 CRLF 的行尾留下 \r：
+  // 列表入口的 \s* 能吃掉它，列表项正文的 .* 却匹配不到，游标于是永远停在原行，
+  // 桌面端主线程被 while 占死，窗口看起来就是「点开 md 整个卡死」。
+  return parseBlocks(input.replace(/\r\n?/g, '\n'), opts);
 }
 
 /**

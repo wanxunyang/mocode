@@ -306,7 +306,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 过宽,会把「证据不全时的必要核查」一起禁掉;这里要求先有同源证据才允许跳过。
       // 末句把实现任务排除在外,否则会被读成「改到一半就下结论也合规」。
       // 与 Silent work 无冲突:前者管「要不要动手」,后者管「要不要说」。
-      !opts.suppressOpeningAnalysis
+      !opts.suppressOpeningAnalysis || opts.subAgentMode
         ? '## Answer before investigating\n' +
           'For a judgment, explanation or advice (not a code change), if the evidence already sits in this ' +
           'conversation, the tool results above, or the injected project context, answer now — skip the ' +
@@ -316,7 +316,9 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 输出侧纪律。与 Silent work 分工:后者管「要不要说」,本段管「说的多胖」。
       // 必须常驻(不做 step 条件):要约束的正是 step 0 的开场句与最终报告,恰是 Silent work 的盲区。
       // 文本在 agent/output-discipline.ts 单点维护(可单测),避免与其它段各自漂移。
-      !opts.suppressOpeningAnalysis && config.outputDiscipline ? buildOutputDisciplineSection() : '',
+      (!opts.suppressOpeningAnalysis || opts.subAgentMode) && config.outputDiscipline
+        ? buildOutputDisciplineSection()
+        : '',
       remainingSteps <= 3
         ? `## Step budget warning\nOnly ${remainingSteps} step(s) remain before the hard step limit (${maxSteps}). ` +
           'Stop opening new lines of exploration NOW. Wind down: finish the current tool call if any, then use the remaining step(s) to produce your final summary — what you found, key files/evidence, and what remains undone. A terse partial report is far better than being cut off mid-work.'
@@ -356,7 +358,19 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 记忆召回、尾注都会随会话变长——排在它们之前时,长上下文里它会被几千字动态内容
       // 挤成背景噪声,表现为「前两轮守规矩、十几轮后开始逐条汇报」(段文本见 output-discipline.ts)。
       // 它不写回 history,挪位置不影响前缀缓存。
-      !opts.suppressOpeningAnalysis && step > 0 && !input.opening ? buildSilentWorkSection() : '',
+      !opts.suppressOpeningAnalysis || opts.subAgentMode
+        ? step > 0 && !input.opening
+          ? buildSilentWorkSection()
+          : ''
+        : '',
+      // 子代理没有主线的开场分析；把执行纪律固定放在每步请求最末，优先减少
+      // 重复探索与不必要的验证。它只进请求，不写回 history，也不改动父会话前缀。
+      opts.subAgentMode
+        ? '## Sub-agent shortest reliable path\n' +
+          'Use the facts in the delegation and shared context; do not rediscover them. Choose the next action that directly advances the delegated sub-task. ' +
+          'Once the owning code and intended change are clear, edit immediately — do not open more files for reassurance. ' +
+          'Keep the change within the delegated scope, run only the smallest relevant check once, and return your concise result when done.'
+        : '',
     ]
       .filter(Boolean)
       .join('\n\n');

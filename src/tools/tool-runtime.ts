@@ -1,4 +1,3 @@
-import type OpenAI from 'openai';
 import {
   beginPathMutation as defaultBeginPathMutation,
   beginWorkspaceMutation as defaultBeginWorkspaceMutation,
@@ -14,7 +13,7 @@ import {
 } from './resource-lock.js';
 import type { ResourceLockManager } from './resource-lock.js';
 import { isToolErrorOutput } from './result.js';
-import type { Tool, ToolCapabilities, ToolOutcome, ToolExecuteResult } from './types.js';
+import type { Tool, ToolCapabilities, ToolOutcome, ToolExecuteResult, ToolContext } from './types.js';
 import { validateToolArguments } from './validation.js';
 
 const DEFAULT_CAPABILITIES: ToolCapabilities = Object.freeze({
@@ -31,10 +30,7 @@ export interface ToolExecutionOptions {
   /** 产生调用时的 effective allow-list；仅用于子执行面求交和 skill 命令注入门禁。 */
   allowedToolNames?: readonly string[];
   /** 父 agent 委派前缀：编排工具(sub-agent/run_skill)据此让子 agent 复用主上下文命中缓存。 */
-  delegation?: {
-    history: readonly OpenAI.Chat.Completions.ChatCompletionMessageParam[];
-    tools: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
-  };
+  delegation?: ToolContext['delegation'];
   /** 当前用户 turn 的重复读 scope(#token-efficiency P2)。 */
   readDedup?: import('./read-dedup.js').ReadDedup;
   /** 参数校验失败(INVALID_ARGUMENTS)时追加到报错文案末尾的恢复提示。

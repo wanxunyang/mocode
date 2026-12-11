@@ -53,7 +53,7 @@ import { DEFAULT_BUDGET_POLICY } from '../context/budget.js';
 import { collectArtifactRefs } from '../context/artifacts.js';
 import { writeCompactionSnapshot } from './notes.js';
 import { getActiveSessionStore } from './store.js';
-import { getCurrentSessionId } from './state.js';
+import { getCurrentNotesScope, getCurrentSessionId } from './state.js';
 import { appendGlobalUsage } from './global-usage.js';
 import { toUsageRecord } from './usage-stats.js';
 import { getWorkspaceRoot } from '../workspace/index.js';
@@ -1327,11 +1327,9 @@ async function compactHistoryInner(history: ChatMessage[], opts: CompactOptions)
       parsed.keyFacts,
       keyFactsBudgetChars(opts.window),
     );
-    // P2:把 Objective/In Progress/Next Steps 固结到 notes.md——压缩那一刻
-    // notes.md 就有当前进度的权威副本,压缩后恢复提示据此续工,不再只依赖
-    // 模型自觉 plan_update。仅主 agent(共享 contextState)写;子 agent 独立
-    // contextState 不应污染主会话笔记。无活跃 plan 时写入(有则权威计划仍在)。
-    if (state === contextState) {
+    // P2:把 Objective/In Progress/Next Steps 固结到 notes.md。主代理写主工作面，
+    // 子代理经 notes scope 写自己的副本；二者都不归档子推理到项目记忆。
+    if (state === contextState || getCurrentNotesScope()) {
       const snapshot = extractProgressSnapshot(parsed.rest);
       if (snapshot) writeCompactionSnapshot(snapshot);
     }

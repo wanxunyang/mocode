@@ -117,7 +117,8 @@ export async function runAgentCoreLegacy(
   };
   // R18:每轮静默召回。段由**调用方**算(见 run-contracts 的 memoryRecall 注释):
   // core 不读记忆库,否则每个 agent 单测都会去读真实的 ~/.mocode/memory.jsonl,
-  // 测试既失去隔离性、断言也会被本机记忆内容污染;spawn 不传即天然零注入。
+  // 测试既失去隔离性、断言也会被本机记忆内容污染；子代理经 delegation 复用父代理
+  // 已筛好的记忆，不再重复检索。无 delegation 的直接调用天然零注入。
   const memoryRecall = opts.memoryRecall ?? '';
   // 短路径优化:从本用户轮文本确定性提取已知名文件(存在性过滤),生成 ephemeral
   // 近因提示。只对 string/含 text part 的输入生效;cwd 即 workspace(REPL 与 eval 一致)。
@@ -154,12 +155,8 @@ export async function runAgentCoreLegacy(
   // abort 时连同模式一起还原回轮首。模型不再持有 switch_mode 工具,无法自切。
   const savedMode = ctx.getAgentMode();
   const shortPath =
-    ctx.config.shortPathCompletion &&
-    savedMode === 'auto' &&
-    !opts.continueFromHistory &&
-    !opts.suppressOpeningAnalysis &&
-    typeof userInput === 'string'
-      ? createShortPathCompletion(userInput, ctx)
+    ctx.config.shortPathCompletion && savedMode === 'auto' && !opts.continueFromHistory && typeof userInput === 'string'
+      ? createShortPathCompletion(opts.shortPathInput ?? userInput, ctx)
       : undefined;
   let shortPathCompleted = false;
   const turnLifecycle = createTurnLifecycle(opts, ctx, stages, savedMode);
@@ -345,6 +342,9 @@ export async function runAgentCoreLegacy(
         const delegationForOrchestrator = (): {
           history: ChatMessage[];
           tools: OpenAI.Chat.Completions.ChatCompletionTool[];
+          memoryTail?: string;
+          memoryRecall?: string;
+          onTraceEvent?: AgentRunOptions['onTraceEvent'];
         } => {
           let k = history.length - 1;
           while (k > 0) {
@@ -352,7 +352,13 @@ export async function runAgentCoreLegacy(
             if (m.role === 'assistant' && Array.isArray(m.tool_calls)) break;
             k--;
           }
-          return { history: history.slice(0, k > 0 ? k : history.length), tools: activeTools };
+          return {
+            history: history.slice(0, k > 0 ? k : history.length),
+            tools: activeTools,
+            memoryTail: opts.memoryTail,
+            memoryRecall,
+            onTraceEvent: opts.onTraceEvent,
+          };
         };
         const modelTurn = await runModelTurn({
           opts,
@@ -1184,7 +1190,9 @@ export async function runAgentCoreLegacy(
             };
           }
           if (shortPath && !shortPath.fallback) {
-            if (step === 0 && (!stream.gotText || !result.content?.trim())) shortPath.reject('opening_missing');
+            if (step === 0 && !opts.subAgentMode && (!stream.gotText || !result.content?.trim())) {
+              shortPath.reject('opening_missing');
+            }
             if (hasLiveUserUpdates) shortPath.reject('user_update');
             if (signal?.aborted || ctx.getAgentMode() !== 'auto' || step + 1 >= maxSteps) {
               shortPath.reject('turn_state_changed');

@@ -16,11 +16,14 @@
 import { renderMarkdown, enhanceCodeBlocks } from './markdown.js';
 import { linkifyFilePaths } from './file-links.js';
 import { renderMermaidBlocks } from './mermaid.js';
+import { loadDocumentImages, type ReadDocumentImage } from './doc-images.js';
 
 export interface DocViewApi {
   t: (key: string, vars?: Record<string, string | number>) => string;
   /** 读文件：返回 { content } 或 { error }，与 preload 的 readFile 同形。 */
   readFile: (path: string) => Promise<{ content?: string; error?: string; tooLarge?: boolean; size?: number; truncated?: boolean }>;
+  /** 本地 Markdown 图片：由主进程按当前文档目录解析并读取。 */
+  readImage: ReadDocumentImage;
   /** 文档里出现的其它文件路径，点击后走与检查器同一条分流（文件预览 / 产物进文件夹）。 */
   openFilePath: (file: string, kind?: string) => void;
   /** 路径菜单需要的基准根（选中空间的根目录）。 */
@@ -218,6 +221,8 @@ export async function openDocView(file: string): Promise<void> {
     docEl.prepend(note);
   }
 
+  // 相对路径图片走受限 IPC，不能让 file:// 把它们解析成应用安装目录。
+  void loadDocumentImages(docEl, file, need().readImage);
   // 代码块的复制交互与正文共用同一个实现。
   enhanceCodeBlocks(docEl);
   linkifyFilePaths(docEl);

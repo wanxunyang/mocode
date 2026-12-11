@@ -82,6 +82,26 @@ test('逐字符前缀全量扫描：任何一帧都不得卡死', () => {
   }
 });
 
+test('Windows CRLF 文档不得卡死，列表结果与 LF 一致', () => {
+  const lf = [
+    '---',
+    'name: design-docs',
+    '---',
+    '',
+    '# 设计文档',
+    '',
+    '- 从读者要理解的问题切章',
+    '- 图讲关系，表做逐项对照',
+    '',
+    '1. 先给结论',
+    '2. 再讲依据',
+    '',
+  ].join('\n');
+  const { hung, html, stderr } = renderInChild(lf.replaceAll('\n', '\r\n'));
+  assert.equal(hung, false, `CRLF 列表卡死（死循环）：${stderr.slice(0, 200)}`);
+  assert.equal(html, renderInChild(lf).html);
+});
+
 test('正常 markdown 仍然渲染成对应结构', () => {
   const { hung, html } = renderInChild('## 标题\n\n- 一项\n- 两项\n\n| a | b |\n|---|---|\n| 1 | 2 |');
   assert.equal(hung, false);

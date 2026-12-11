@@ -12,6 +12,7 @@
 //  - 独立 history 分支:子任务的工具噪声不回灌主对话,只有最终摘要回灌。
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type OpenAI from 'openai';
 import { type ChatMessage, type ChatUsage } from '../llm/index.js';
 import { buildMocodeCorePrompt, isSubAgentHardDisabled } from '../config/index.js';
@@ -27,6 +28,8 @@ import { createRuntime, getActiveRuntime, type Runtime } from '../runtime/index.
 import { summarizeToolCall, summarizeToolResult, truncateDisplay } from '../ui/render.js';
 import { t } from '../i18n/index.js';
 import { createContextState } from '../session/compact.js';
+import { appendCurrentSessionTraceEvent } from '../session/trace.js';
+import { withNotesScope } from '../session/state.js';
 import {
   defaultAgentRuntimeContext,
   getActiveAgentRuntimeContext,
@@ -65,10 +68,7 @@ export interface SpawnOptions {
    * 系统提示/工具 schema/对话历史前缀与父 step 逐字节一致,委派消息只追加在尾部——
    * 命中主 agent 已缓存的前缀缓存,子 agent 不再重复探索。缺省(直接调用/测试)回退紧凑上下文。
    */
-  delegation?: {
-    history: readonly OpenAI.Chat.Completions.ChatCompletionMessageParam[];
-    tools: readonly OpenAI.Chat.Completions.ChatCompletionTool[];
-  };
+  delegation?: import('../tools/types.js').ToolContext['delegation'];
   /** 步数上限；仍受 fast/standard profile cap 限制。 */
   maxSteps?: number;
   /** 主 agent 的 abort signal(可选)。透传给子 runAgentCore → chat/executeTool,
@@ -462,29 +462,43 @@ export async function spawnAgent(opts: SpawnOptions): Promise<SpawnResult> {
   // 每个子 agent 独享统计/预算状态。不能保存再恢复模块级单例：多个 task 并发时
   // save/restore 会竞态，且 lastEstimate / schedulerLog 仍会污染主 agent。
   const localContextState = createContextState();
+  // 计划、笔记和压缩快照写子目录；父会话 history/trace/rollback 身份保持不变。
+  // 每个子代理一个隔离目录，并行 plan_update 不会覆盖主代理或兄弟子代理。
+  // 目录用本次 spawn 的 UUID：嵌套子代理可能重复模型生成的 callId，
+  // callId 只负责 trace 关联，不承担存储唯一性。
+  const notesScope = `sub-agents/${randomUUID()}`;
   // 与主 agent 完全同源:写操作直接落在工作区,进入主 agent 当前轮次的同一回滚事务
   // (spawn 不调 beginTurn)。没有 overlay 拷贝/ChangeSet 合并这一步——那是旧 read/write
   // 双模式的产物,子 agent 不再受限,也就不需要"先隔离再合并"。
   const runResult = () =>
-    runtime.run({
-      turn: 'inherit',
-      history,
-      userInput,
-      signal: opts.signal,
-      hooks,
-      maxSteps,
-      toolsOverride,
-      runtimeAllowedToolNames,
-      contextState: localContextState,
-      // P4 闸3:run-coordinator 只消费顶层 onToolOutcome(非 hooks),在此收集本树真实改动。
-      onToolOutcome: (_tool, _args, outcome) => {
-        for (const f of outcome.changedFiles ?? []) nestedChangedFiles.add(f);
-      },
-      suppressOpeningAnalysis: true, // 子代理不注入「开场分析」:仅主线面对用户的首次响应用
-      // 子代理不注入主会话「会话状态」(plan + 笔记):那是主 agent 的工作面,委派消息已带齐
-      // 子任务所需上下文,重复注入只白付 token。
-      suppressSessionState: true,
-    });
+    withNotesScope(notesScope, () =>
+      runtime.run({
+        turn: 'inherit',
+        history,
+        userInput,
+        signal: opts.signal,
+        hooks,
+        maxSteps,
+        toolsOverride,
+        runtimeAllowedToolNames,
+        contextState: localContextState,
+        // 只复用父代理本轮已筛选的记忆，不做第二次全库召回或投递计数。
+        memoryTail: opts.delegation?.memoryTail,
+        memoryRecall: opts.delegation?.memoryRecall,
+        onTraceEvent: opts.delegation?.onTraceEvent ?? appendCurrentSessionTraceEvent,
+        subAgentCallId: opts.callId,
+        // 共享路径的 userInput 有委派包装；精确完成判断仍只看原始子任务。
+        shortPathInput: opts.context || opts.systemPromptSuffix ? undefined : opts.prompt,
+        // P4 闸3:run-coordinator 只消费顶层 onToolOutcome(非 hooks),在此收集本树真实改动。
+        onToolOutcome: (_tool, _args, outcome) => {
+          for (const f of outcome.changedFiles ?? []) nestedChangedFiles.add(f);
+        },
+        subAgentMode: true, // 每步末尾重申最短可靠路径，避免长委派中重复探索或扩大改动面
+        // 仅关闭用户开场白；Answer-first、输出纪律、静默纪律和精确完成路径与主线同源。
+        suppressOpeningAnalysis: true,
+        // session state 由 notesScope 指向子代理自己的计划与压缩快照，而非主代理工作面。
+      }),
+    );
   // 深度 scope:子 agent 内再派生子 agent 时 ALS 读到此 depth。
   const result = await spawnDepthScope.run(depth, runResult);
 

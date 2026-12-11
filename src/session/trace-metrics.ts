@@ -24,7 +24,10 @@ function countAskHumanCalls(events: readonly AgentTraceEvent[]): number {
 }
 
 export function reduceTraceMetrics(events: readonly AgentTraceEvent[]): TraceMetrics {
-  const ends = events.filter((event) => event.type === 'tool_call_end');
+  // 主事件 + 顶层编排调用的 nestedUsage 覆盖整棵子代理树；
+  // 子事件只用于按 parentCallId 诊断，不能再次累计，否则同一请求重复计数。
+  const mainEvents = events.filter((event) => event.data.agentRole !== 'sub-agent');
+  const ends = mainEvents.filter((event) => event.type === 'tool_call_end');
   const failedTools = new Set<string>();
   const earliestFailureStep = new Map<string, number>();
   const recoveredTools = new Set<string>();
@@ -48,18 +51,22 @@ export function reduceTraceMetrics(events: readonly AgentTraceEvent[]): TraceMet
       }
     }
   }
-  for (const event of events) {
-    if (event.type !== 'model_end') continue;
-    const value = event.data.totalTokens;
+  for (const event of mainEvents) {
+    const value =
+      event.type === 'model_end'
+        ? event.data.totalTokens
+        : event.type === 'tool_call_end'
+          ? (event.data.nestedUsage as { totalTokens?: unknown } | undefined)?.totalTokens
+          : undefined;
     if (typeof value === 'number' && Number.isFinite(value)) {
       tokens += value;
       hasTokens = true;
     }
   }
-  const modelRetries = events.filter((event) => event.type === 'model_retry').length;
-  const turnEnd = [...events].reverse().find((event) => event.type === 'turn_end');
+  const modelRetries = mainEvents.filter((event) => event.type === 'model_retry').length;
+  const turnEnd = [...mainEvents].reverse().find((event) => event.type === 'turn_end');
   return {
-    toolCalls: events.filter((event) => event.type === 'tool_call_start').length,
+    toolCalls: mainEvents.filter((event) => event.type === 'tool_call_start').length,
     toolFailures: ends.length - successes,
     toolRecovery: recoveredTools.size > 0,
     toolRecoveryAttempts: failedTools.size,
@@ -69,7 +76,7 @@ export function reduceTraceMetrics(events: readonly AgentTraceEvent[]): TraceMet
     retries: modelRetries,
     tokens: hasTokens ? tokens : null,
     durationMs: Number(turnEnd?.data.durationMs ?? 0),
-    askHumanCount: countAskHumanCalls(events),
+    askHumanCount: countAskHumanCalls(mainEvents),
   };
 }
 

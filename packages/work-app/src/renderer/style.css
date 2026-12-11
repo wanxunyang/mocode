@@ -2548,11 +2548,11 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .md-mermaid-toolbar button { min-width: 26px; height: 24px; padding: 0 6px; border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-sm); line-height: 1; display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .md-mermaid-toolbar button:hover { background: var(--surface-hover); color: var(--color-ink); }
 .md-mermaid-toolbar [data-mermaid-scale] { min-width: 44px; text-align: center; font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
-/* 舞台和画布占满可用宽度，SVG 按比例自适应；避免百分比 SVG 放进 max-content 后宽度坍缩为 0。 */
+/* 画布保留滚动空间，图体居中；手动放大由 canvas.zoom 承担。 */
 .md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; text-align: center; min-height: 120px; }
 .md-mermaid-canvas { display: block; transform-origin: top left; transition: zoom var(--dur-micro) var(--ease-out); width: 100%; text-align: left; }
-/* 内嵌图默认完整适配卡片宽度；放大时由 canvas.zoom 承担缩放。 */
-.md-mermaid-canvas svg { display: block; width: 100% !important; max-width: 100% !important; height: auto; margin: 0; }
+/* Mermaid 已给出 SVG 的固有宽高：小图保持原尺寸，只有超出容器的大图才等比缩小。 */
+.md-mermaid-canvas svg { display: block; width: auto !important; max-width: 100% !important; height: auto; margin: 0 auto; }
 /* 图内必须回到 Mermaid 自己的排版规则。
  * Mermaid 先把 SVG 挂到 document.body 下量标签尺寸（那里 p 的 line-height 是 normal），
  * 量完再把同一段 svg 字符串插进 .message-body —— 这层正文有
@@ -2852,6 +2852,9 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .doc-view-doc :is(h1, h2, h3, h4, h5, h6) { scroll-margin-top: var(--space-md); }
 /* 阅读视图里的正文比会话流松一档：会话要在一屏里塞更多信息，文档是长时间读的。 */
 .doc-view-doc p { line-height: 1.75; }
+/* Markdown 本地图片与 Mermaid 同宽：精排 SVG 不能再以源码或破图图标呈现。 */
+.md-rendered img[data-doc-image], .md-rendered img[src^="data:image/"] { display: block; max-width: 100%; height: auto; margin: var(--space-sm) auto; border-radius: var(--radius-sm); }
+.md-rendered img[data-doc-image-error="true"] { padding: var(--space-md); border: var(--rule-hair); color: var(--color-subtle); background: var(--surface-sunken); }
 .doc-view-doc .md-code-body { max-height: none; }
 .doc-view-main::-webkit-scrollbar { width: 10px; }
 .doc-view-main::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }

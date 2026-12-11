@@ -77,7 +77,10 @@ export function createTurnLifecycle(
               stepId: `${traceTurnId}:step:${currentTraceStep}`,
             }),
         ...ids,
-        data,
+        data: {
+          ...data,
+          ...(opts.subAgentMode ? { agentRole: 'sub-agent', parentCallId: opts.subAgentCallId ?? null } : {}),
+        },
       }),
     );
   };
