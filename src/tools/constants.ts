@@ -85,6 +85,12 @@ export const SUMMARY_KEYFACTS_MAX_CHARS = 8000;
 export const COMPACT_USER_VERBATIM_WINDOW_RATIO = 0.1;
 /** user 逐字通道绝对上限(token):对齐 Codex CLI 的 20k user 逐字预算。 */
 export const COMPACT_USER_VERBATIM_MAX_TOKENS = 20_000;
+/** 逐字通道里「配对回答」的单条上限(token):回答只保结论正文,不该挤掉后续提问的预算。
+ *  超限按字符截断(保头保尾)。 */
+export const COMPACT_ANSWER_VERBATIM_MAX_TOKENS = 2_000;
+/** 配对回答截断后的保底字符数:超长回答即使超出上面的 token 上限,也至少留这么多字符,
+ *  宁可略超预算也不留「有提问、没回答」的空轮。 */
+export const COMPACT_ANSWER_VERBATIM_MIN_CHARS = 200;
 /** 意图/约束账本:单条意图行截断(字符)。 */
 export const USER_DIRECTIVE_MAX_CHARS = 160;
 /** 意图/约束账本:单条 user 消息最多抽取的约束行数(防长消息刷爆账本)。 */

@@ -25,6 +25,8 @@ import {
   extractAdoptionEvaluations,
 } from '../memory/adoption.js';
 import {
+  COMPACT_ANSWER_VERBATIM_MAX_TOKENS,
+  COMPACT_ANSWER_VERBATIM_MIN_CHARS,
   COMPACT_USER_VERBATIM_MAX_TOKENS,
   COMPACT_USER_VERBATIM_WINDOW_RATIO,
   MAX_COMMAND_HISTORY_RESULT,
@@ -184,6 +186,8 @@ export interface CompactResult {
   oldGroupCount?: number;
   /** 调试字段:逐字通道捞进保留区的 user group 数(绕过摘要器的原话条数)。 */
   userVerbatimCount?: number;
+  /** 调试字段:随 user 配对捞进保留区的回答 group 数(无头提问的修复条数)。 */
+  answerVerbatimCount?: number;
 }
 
 /** 跨模块共享的上下文状态:agent 写 lastUsage,compact 写 lastEstimate,repl 的 /context 读。
@@ -526,6 +530,52 @@ export function mergeKeyFacts(...args: [...blocks: Array<string | undefined>, ma
 function isUserGroup(g: Group): boolean {
   const a = g.assistant as { role?: string; content?: unknown } | null;
   return !!a && a.role === 'user' && toText(a.content).trim().length > 0;
+}
+
+/** 按 token 预算反推可容纳的字符数(截断用 truncateMid,保头保尾)。 */
+function charsForTokenBudget(text: string, maxTokens: number): number {
+  if (maxTokens <= 0 || !text) return 0;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (estimateTokens(text.slice(0, mid)) <= maxTokens) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+function answerGroupIndex(groups: readonly Group[], userIdx: number): number {
+  let found = -1;
+  for (let i = userIdx + 1; i < groups.length; i++) {
+    const g = groups[i];
+    if (isUserGroup(g)) break;
+    const a = g.assistant as { role?: string; content?: unknown; tool_calls?: unknown } | null;
+    if (!a || a.role !== 'assistant') continue;
+    if (Array.isArray(a.tool_calls) && a.tool_calls.length > 0) continue;
+    if (!toText(a.content).trim()) continue;
+    found = i;
+  }
+  return found;
+}
+
+/**
+ * 把一条回答 group 压进 token 预算,返回可直接进保留区的副本;放不下(截断后不足
+ * COMPACT_ANSWER_VERBATIM_MIN_CHARS 字符)返回 null,由调用方成对放弃。
+ *
+ * 只保留正文:reasoning_content 是过程推理,留着纯占预算;tool_calls / tool 结果
+ * 不在本 group 内(groupFromEnd 已保证),因此不会产生孤儿工具调用。
+ */
+function fitAnswerGroup(g: Group, maxTokens: number): Group | null {
+  const source = g.assistant as { content?: unknown } | null;
+  const text = toText(source?.content);
+  if (!text.trim()) return null;
+  // 预算够就整段原样保留(短回答「收到」也是一轮的有效结论);不够则截断,但保底
+  // COMPACT_ANSWER_VERBATIM_MIN_CHARS 字符——宁可略超预算也不留一个没有回答的空轮。
+  const room = Math.max(charsForTokenBudget(text, maxTokens), COMPACT_ANSWER_VERBATIM_MIN_CHARS);
+  const content = room >= text.length ? text : truncateMid(text, room);
+  // 只留 role + 正文:reasoning_content 是过程推理、tool_calls 为空,留着纯占预算。
+  return { assistant: { role: 'assistant', content } as ChatMessage, tools: [] };
 }
 
 // ── 意图/约束账本:确定性抽取,不依赖摘要模型自觉 ──────────────────────────
@@ -1087,35 +1137,77 @@ async function compactHistoryInner(history: ChatMessage[], opts: CompactOptions)
   // 给 user group 专属预算 min(20k token, 10% 窗口),从新到旧把旧区 user 原文移进
   // 保留区——绕过摘要器,不依赖模型自觉。单条超预算的跳过(通常是贴了文档的长消息,
   // 走摘要 + 账本行兜底),预算耗尽即停。
+  //
+  // **user 与它那一轮的回答成对保留**:只捞 user 会让保留区变成「有提问、没回答」,
+  // 而回答原文随旧区一起被摘要覆盖——会话回放 / 分叉 / 回滚看到的是一串无头提问
+  // (桌面端从这种会话分叉出的副本人只剩用户消息)。回答只取该轮最后一条不带
+  // tool_calls 的助手正文(结论在末尾),tool_calls 与 tool 结果留在旧区走摘要,
+  // 避免孤儿工具调用;回答超预算按字符截断(保头保尾),仍放不下就成对放弃。
   // 捞空保护:若捞完旧区一条不剩(全 user 的罕见旧区),全部还原走摘要——压缩至少
   // 要做点事,且全 noop 掉会让上层误判"无可压"。
   let userVerbatimCount = 0;
+  let answerVerbatimCount = 0;
   {
     let verbatimBudget = Math.min(
       Math.floor(opts.window * COMPACT_USER_VERBATIM_WINDOW_RATIO),
       COMPACT_USER_VERBATIM_MAX_TOKENS,
     );
+    // 成对的 group(按时间正序),每条 = [user, 回答?]。
     const collected: Group[] = [];
+    const dropped = new Set<Group>();
     for (let i = oldGroups.length - 1; i >= 0; i--) {
       const g = oldGroups[i];
       if (!isUserGroup(g)) continue;
-      const t = correctTokenEstimate(groupTokens(g), state.correction);
-      if (t > verbatimBudget) continue;
-      collected.push(g);
-      oldGroups.splice(i, 1);
-      verbatimBudget -= t;
+      const userTokens = correctTokenEstimate(groupTokens(g), state.correction);
+      if (userTokens > verbatimBudget) continue;
+      const answerIdx = answerGroupIndex(groups, groups.indexOf(g));
+      const answer = answerIdx >= 0 ? groups[answerIdx] : null;
+      // 回答已经在保留区里时无需搬动,单捞 user 即可;要搬的回答受单条上限约束。
+      const wantAnswer = answer !== null && oldGroups.includes(answer);
+      const answerBudget = wantAnswer ? Math.min(verbatimBudget - userTokens, COMPACT_ANSWER_VERBATIM_MAX_TOKENS) : 0;
+      const answerCopy = wantAnswer ? fitAnswerGroup(answer!, answerBudget) : null;
+      if (wantAnswer && !answerCopy) continue;
+      collected.unshift(...(answerCopy ? [g, answerCopy] : [g]));
+      dropped.add(g);
+      if (answerCopy) dropped.add(answer!);
+      if (answerCopy) answerVerbatimCount++;
+      verbatimBudget -= userTokens + (answerCopy ? correctTokenEstimate(groupTokens(answerCopy), state.correction) : 0);
+    }
+    for (const g of dropped) {
+      const at = oldGroups.indexOf(g);
+      if (at >= 0) oldGroups.splice(at, 1);
     }
     if (collected.length > 0) {
       if (oldGroups.length === 0) {
-        oldGroups.push(...collected.slice().reverse());
+        // 捞空保护:配对照旧进摘要,计数归零(它们最终没有绕过摘要器)。
+        oldGroups.push(...collected);
+        userVerbatimCount = 0;
+        answerVerbatimCount = 0;
       } else {
-        collected.reverse(); // 从新到旧收集 → 从旧到新插入,保持时序
-        // force 重建时 kept[0] 是最早 user 组:捞回的 user 时序都在它之后、尾部组之前,
+        // force 重建时 kept[0] 是最早 user 组:捞回的配对时序都在它之后、尾部组之前,
         // 插在 index 1;其余情况(含 force 但全 history 无 user 的极端形态)unshift 最老位。
         if (forceRebuilt && kept.length > 0 && isUserGroup(kept[0])) kept.splice(1, 0, ...collected);
         else kept.unshift(...collected);
-        userVerbatimCount = collected.length;
+        userVerbatimCount = collected.filter(isUserGroup).length;
       }
+    }
+    // 反向补齐:提问本来就在保留区(尾部被按比例保下来的那几轮),回答却落在旧区
+    // → 重建后同样是「有提问、没回答」。这类提问不占逐字预算的搬运额度,但回答正文
+    // 仍受单条上限约束;按 kept 位置就地把回答插在提问之后,保持时序。
+    for (let i = 0; i < kept.length; i++) {
+      const g = kept[i];
+      if (!isUserGroup(g)) continue;
+      const answerIdx = answerGroupIndex(groups, groups.indexOf(g));
+      if (answerIdx < 0) continue;
+      const answer = groups[answerIdx];
+      if (!oldGroups.includes(answer)) continue;
+      const answerCopy = fitAnswerGroup(answer, COMPACT_ANSWER_VERBATIM_MAX_TOKENS);
+      if (!answerCopy) continue;
+      const at = oldGroups.indexOf(answer);
+      if (at >= 0) oldGroups.splice(at, 1);
+      kept.splice(i + 1, 0, answerCopy);
+      answerVerbatimCount++;
+      i++;
     }
   }
 
@@ -1290,6 +1382,7 @@ async function compactHistoryInner(history: ChatMessage[], opts: CompactOptions)
       estimateAfter,
       reason: 'summarize',
       userVerbatimCount,
+      answerVerbatimCount,
     };
   }
 

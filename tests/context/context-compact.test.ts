@@ -628,6 +628,70 @@ test('user 逐字通道:旧区全 user 时整体还原走摘要(不误判 noop)'
   assert.ok(olderRoles.filter((r) => r === 'user').length >= 3, 'user 原文进入摘要转录');
 });
 
+test('user 逐字通道:user 与它那一轮的回答成对进入保留区', async () => {
+  // 只捞 user 会让保留区变成「有提问、没回答」,回答原文随旧区被摘要覆盖 ——
+  // 会话回放 / 分叉 / 回滚就只剩一串无头提问(桌面端分叉出的副本只有用户消息)。
+  const history: ChatMessage[] = [system()];
+  history.push({ role: 'user', content: '不要动 tests/ 目录' } as ChatMessage);
+  history.push({ role: 'assistant', content: '收到,已确认这条约束。' } as ChatMessage);
+  appendTool(history, 'read_file', 'old-1', { path: 'a.ts' }, 'x'.repeat(8_000));
+  history.push({ role: 'user', content: '帮我重构 src/compact.ts' } as ChatMessage);
+  history.push({ role: 'assistant', content: '已重构完成,见 src/compact.ts。' } as ChatMessage);
+  appendTool(history, 'read_file', 'old-2', { path: 'b.ts' }, 'y'.repeat(8_000));
+  appendTool(history, 'read_file', 'latest', { path: 'c.ts' }, 'ok');
+  let olderText = '';
+  const result = await compactHistory(history, {
+    window: 8_000, // keepBudget=1200:尾部只保得住 latest 组;逐字预算=800
+    threshold: 100,
+    contextState: createContextState(),
+    summarize: async (older) => {
+      olderText = older.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+      return '## Completed\n读文件';
+    },
+  });
+  assert.equal(result.reason, 'summarize');
+  // 第一轮的提问在旧区(经逐字通道捞回),第二轮提问本来就在保留区尾部;
+  // 两轮的回答都从旧区捞回并与提问配对。
+  assert.equal(result.answerVerbatimCount, 2);
+  const texts = history.map((m) => (typeof m.content === 'string' ? m.content : ''));
+  const user2 = texts.indexOf('帮我重构 src/compact.ts');
+  const answer2 = texts.indexOf('已重构完成,见 src/compact.ts。');
+  const user1 = texts.indexOf('不要动 tests/ 目录');
+  const answer1 = texts.indexOf('收到,已确认这条约束。');
+  assert.ok(user1 >= 0 && answer1 >= 0, '第一轮的提问与回答都逐字保留');
+  assert.ok(user2 >= 0 && answer2 >= 0, '第二轮的提问与回答都逐字保留');
+  assert.ok(user1 < answer1 && answer1 < user2 && user2 < answer2, '配对保持时间顺序');
+  // 回答原文绕过摘要器:摘要只看得到 tool 组
+  assert.ok(!olderText.includes('已重构完成'));
+  assert.ok(!olderText.includes('已确认这条约束'));
+  assertToolCallsHaveProducers(history);
+});
+
+test('user 逐字通道:超长回答截断后仍与提问成对保留', async () => {
+  const longAnswer = `结论:已按方案改完。\n${'细节说明。'.repeat(3_000)}`;
+  const history: ChatMessage[] = [system()];
+  history.push({ role: 'user', content: '把整个过程说明一下' } as ChatMessage);
+  history.push({ role: 'assistant', content: longAnswer } as ChatMessage);
+  appendTool(history, 'read_file', 'old-1', { path: 'a.ts' }, 'x'.repeat(8_000));
+  appendTool(history, 'read_file', 'latest', { path: 'c.ts' }, 'ok');
+  const result = await compactHistory(history, {
+    window: 8_000,
+    threshold: 100,
+    contextState: createContextState(),
+    summarize: async () => '## Completed\n读文件',
+  });
+  assert.equal(result.reason, 'summarize');
+  // 提问本来就在保留区尾部,只有回答落在旧区 → 走反向补齐,配对条数记在 answerVerbatimCount。
+  assert.equal(result.answerVerbatimCount, 1);
+  const kept = history.find(
+    (m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.includes('结论:已按方案改完'),
+  );
+  assert.ok(kept, '回答截断后仍保留(保头保尾)');
+  assert.ok((kept!.content as string).length < longAnswer.length, '超长回答被截断');
+  assert.ok((kept!.content as string).includes('已截断'), '截断点带标记');
+  assertToolCallsHaveProducers(history);
+});
+
 test('意图/约束账本:摘要器漏写 Key Facts 时用户请求/约束仍被钉住', async () => {
   // 模拟最差摘要器:完全不写 Key Facts 段(COMPINT 实测摘要器平均只保留 17% 用户约束)。
   // 第一条 user 是贴了长文档的消息(超逐字预算,留旧区)——意图/约束只能靠账本兜底。
