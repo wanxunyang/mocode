@@ -58,6 +58,8 @@ import { checkCommand, type PackageManager } from '../checks.js';
 import { splitSpaceEntries, isActiveTaskStatus, type SpaceEntry } from './space-entries.js';
 import { splitRecentTasks } from './recent-tasks.js';
 import { ToolTurnOwner } from './tool-turn-owner.js';
+// 引导窗口内正文该落到流里的哪里：纯决策函数，单测覆盖顺序约定（与 tool-turn-owner 同族）。
+import { resolveSteerTextPlacement } from './steer-text-sink.js';
 import {
   reasoningCapabilityForPreset,
   type EffortValue,
@@ -470,8 +472,13 @@ interface SteerSink {
   bubble: HTMLElement | null;
   /** 上一轮的助手消息；为 null 时按需补建（见 steerTurnFor）。 */
   turn: HTMLElement | null;
-  /** 新 user 项在 stream.items 里的下标：被打断的工具项插在它之前。 */
+  /** 新 user 项在 stream.items 里的下标：被打断的工具项与正文都插在它之前。 */
   insertAt: number;
+  /**
+   * 写回旧轮的那一段正文块。旧响应尾巴的 text_delta 还在路上时，续写目标必须记在这里：
+   * 此刻 activeTextBlock 已经指向引导之后的新回合，用它就会把旧文本写进新气泡。
+   */
+  textBlock: HTMLElement | null;
 }
 interface ContextUsageSnapshot {
   tokens: number;
@@ -3221,7 +3228,13 @@ function mountToolInTurn(content: HTMLElement, entry: HTMLDetailsElement, name: 
  * 「新 step 开始」这一个事件能关窗（onStepStart 排在补发之后），正文与工具输出都不能。
  */
 function clearSteerSink(stream: TaskStream): void {
+  const sink = stream.steerSink;
   stream.steerSink = null;
+  // 关窗前把「被打断的那一轮」真正封口：窗口期间它是重新展开的（好让尾巴正文/中断行落回去），
+  // 到此正文已全部到齐，必须像正常轮次一样折叠、重切 markdown、重挂复制按钮。
+  // 少了这一步，旧轮就是一段不再增长的半截回答，且复制按钮停在引导前那半截文本上
+  // （动作容器已在 appendSteerText 里重置，这里重挂才能拿到完整文本）。
+  if (sink?.turn?.isConnected) finalizeTurn(sink.turn);
 }
 
 /**
@@ -3302,12 +3315,55 @@ function scheduleMdRender(block: HTMLElement): void {
   }, MD_RENDER_INTERVAL);
 }
 function appendText(text: string): void {
-  const block = ensureTextBlock();
+  appendRawText(ensureTextBlock(), text);
+}
+
+/** 往一个已确定的正文块追加原始文本并排队重渲染。 */
+function appendRawText(block: HTMLElement, text: string): void {
   textBlockRaw.set(block, (textBlockRaw.get(block) ?? '') + text);
   scheduleMdRender(block);
   // 每个 delta 都读一次 scrollHeight 会与「写 DOM」交替触发布局（layout thrash）——
   // 打字/点按钮就在这个循环里排队。跟随滚动并到一帧一次。
   scheduleFollowBottom();
+}
+
+/**
+ * 引导打断窗口内到达的正文：它属于**被打断的上一轮**，必须写回旧消息。
+ *
+ * 为什么不能直接丢：被中断的那批工具要到旧响应流末才补发 header / ABORTED，而旧响应的
+ * 尾巴正文常与 tool_calls 同一帧到达 —— 丢掉就是「模型说到一半，后半句凭空消失」。
+ * 不丢又不能用 appendText：那条路径只认 activeAssistant，会把旧轮的文字写进引导之后新建的
+ * 气泡（用户看到的症状就是上一轮没写完的文本泄漏到了引导这条消息里）。
+ */
+function appendSteerText(sink: SteerSink, text: string): void {
+  const turn = sink.turn?.isConnected ? sink.turn : steerTurnFor(sink);
+  if (!turn) return;
+  sink.turn = turn;
+  // 收口过的轮次已把正文段折进过程容器，续写前先拆开，否则新字会落进折叠区看不见。
+  unfoldProcess(turn);
+  // 收口时挂上的复制按钮绑的是当时那半截文本。换成无子节点、无监听器的同款容器，
+  // 后面 finalizeTurn 才会用完整文本重挂（wireMessageActions 在容器非空时直接返回，
+  // 不清空就永远是旧文本；直接清 innerHTML 则会留下旧监听器，复制按钮会被触发两遍）。
+  // 只在「从收口态重新进入流式」的第一次做：此后每个 delta 都克隆一遍纯属浪费。
+  if (!turn.classList.contains('is-streaming')) {
+    const actions = turn.querySelector('.message-actions');
+    if (actions) actions.replaceWith(actions.cloneNode(false));
+  }
+  const content = turn.querySelector<HTMLElement>(':scope > .message-content');
+  if (!content) return;
+  let block = sink.textBlock;
+  if (!block?.isConnected) {
+    const tail = content.lastElementChild;
+    block = tail instanceof HTMLElement && tail.classList.contains('text-block') ? tail : null;
+  }
+  if (!block) {
+    block = document.createElement('div');
+    block.className = 'message-body text-block';
+    content.append(block);
+  }
+  sink.textBlock = block;
+  appendRawText(block, text);
+  turn.classList.add('is-streaming');
 }
 function renderHistory(history: HistoryItem[]): void {
   hideExtensionsView();
@@ -5353,7 +5409,7 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
         // 引导会立即打断本批工具：还没开始的调用随后以 ABORTED 补发（见 batch-interrupt.ts），
         // 它们属于**上一轮**，所以在这里定格落点。turn 是上一轮的 DOM，insertAt 用来把
         // stream.items 里的工具项插到 user 项之前 —— 两者都记，实时 DOM 与重放顺序才一致。
-        stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length };
+        stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length, textBlock: null };
         stream.items.push({ kind: 'user', text: prompt, attachments: batch });
         if (viewingTaskId() === task.id) {
           finalizeTurn(activeAssistant);
@@ -5389,7 +5445,11 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
 function endTaskRun(taskId: string): void {
   clearRunWatchdog(taskId);
   const stream = streams.get(taskId);
-  if (stream) { stream.running = false; stream.steerSink = null; }
+  if (stream) {
+    stream.running = false;
+    // 走 clearSteerSink：必要时把重新展开的旧轮再收口一次，别把半截轮次留在展开态。
+    clearSteerSink(stream);
+  }
   if (viewingTaskId() === taskId) {
     setRunning(false);
     slashPicker.refresh();
@@ -5539,11 +5599,26 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       break;
     case 'text_delta': {
       const text = String(payload.text ?? '');
-      const last = stream.items[stream.items.length - 1];
-      if (last && last.kind === 'text') last.text += text;
-      else stream.items.push({ kind: 'text', text });
+      const sink = stream.steerSink;
+      if (sink) {
+        // 窗口内：这是上一轮的尾巴正文（引导发出时它还在流），要排在引导的 user 项之前，
+        // 与 tool_started 的落位约定一致，切回任务重放时顺序才是旧轮在前。
+        const placement = resolveSteerTextPlacement(stream.items, sink.insertAt);
+        if (placement.kind === 'append') {
+          const target = stream.items[placement.index];
+          if (target && target.kind === 'text') target.text += text;
+        } else {
+          stream.items.splice(placement.index, 0, { kind: 'text', text });
+          sink.insertAt = placement.index + 1;
+        }
+        if (viewing) appendSteerText(sink, text);
+      } else {
+        const last = stream.items[stream.items.length - 1];
+        if (last && last.kind === 'text') last.text += text;
+        else stream.items.push({ kind: 'text', text });
+        if (viewing) appendText(text);
+      }
       if (stream.status?.phase !== 'speaking') applyStatus(stream, viewing, busyStatus('speaking', 'status.speaking'));
-      if (viewing) appendText(text);
       break;
     }
     case 'tool_started':
