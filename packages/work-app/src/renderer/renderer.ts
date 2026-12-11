@@ -81,8 +81,6 @@ function syncMarkdownLabels(): void {
     copy: t('md.copy'),
     copied: t('md.copied'),
     copyFailed: t('md.copyFailed'),
-    expand: (n) => t('md.expand', { n: n }),
-    collapse: t('md.collapse'),
   });
 }
 const EMPTY_WORDMARKS = [
@@ -276,6 +274,8 @@ declare global {
       openPath: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
       /** 用系统默认程序打开一个文件（右键「用默认程序打开」）。 */
       openExternal: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
+      /** 用系统浏览器打开 http(s) 链接（手机接入的下载入口）。 */
+      openUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
       /** 解析路径：磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
       pathInfo: (payload: { path: string; base?: string }) => Promise<{ ok: boolean; path?: string; relative?: string; message?: string }>;
       removeProject: (projectId: string) => Promise<{ state: WorkState; removed: string } | null>;
@@ -4084,7 +4084,12 @@ jumpToLatest.addEventListener('click', () => {
   smartScrollToBottom(true);
   userScrolled = false;
   jumpToLatest.classList.add('hidden');
-  conversation.focus({ preventScroll: true });
+  // 焦点交给输入框,不能给 #conversation:后者只是 tabindex="-1" 的 <section>,
+  // 不可编辑。Chromium 会把"焦点在不可编辑元素上"报成空光标矩形,输入法候选框
+  // 于是贴到窗口左上角,按键落进一个没有文字目标的 composition —— 表现就是
+  // "输入框打不了字、输入法框跑到左上角"。用户点"回到最新"的下一步动作本来就是
+  // 接着打字,落到 textarea 上顺带满足这件事。
+  promptInput.focus({ preventScroll: true });
 });
 
 /* ── 消息导航轨(minimap rail)─────────────────────────────
@@ -6599,8 +6604,8 @@ $('#nav-super-agent').addEventListener('click', () => { if (state) void startSup
  * 渲染函数 renderSkillsView / renderMcpView 与弹窗解耦，接收容器参数。 */
 const extensionsView = $('#extensions-view');
 const extensionsViewBody = $('#extensions-view-body');
-/** 扩展整页视图承载两类内容：扩展（skills/mcp）与记忆面板。 */
-type ExtensionsViewTab = 'skills' | 'mcp' | 'schedules' | PanelKind;
+/** 扩展整页视图承载三类内容：扩展（skills/mcp）、记忆面板、手机接入。 */
+type ExtensionsViewTab = 'skills' | 'mcp' | 'schedules' | 'mobile' | PanelKind;
 let extensionsActiveTab: ExtensionsViewTab = 'skills';
 /** 仍留在扩展整页视图里的数据面板。用量已挪进设置（设置分类 `usage`），不在这里。 */
 const PANEL_TABS: readonly PanelKind[] = ['memory'];
@@ -6614,10 +6619,11 @@ async function renderExtensionsView(): Promise<void> {
   if (!extensionsViewBody) return;
   const title = document.querySelector('#extensions-view-title');
   const tab = extensionsActiveTab;
-  if (title) title.textContent = t(PANEL_TABS.includes(tab as PanelKind) ? PANEL_TITLE_KEYS[tab as PanelKind] : tab === 'skills' ? 'nav.skills' : tab === 'schedules' ? 'nav.schedules' : 'nav.mcp');
+  if (title) title.textContent = t(PANEL_TABS.includes(tab as PanelKind) ? PANEL_TITLE_KEYS[tab as PanelKind] : tab === 'skills' ? 'nav.skills' : tab === 'schedules' ? 'nav.schedules' : tab === 'mobile' ? 'nav.mobile' : 'nav.mcp');
   if (PANEL_TABS.includes(tab as PanelKind)) await renderPanel(tab as PanelKind, extensionsViewBody);
   else if (tab === 'skills') await renderSkillsView(extensionsViewBody);
   else if (tab === 'schedules') await renderSchedulesView(extensionsViewBody);
+  else if (tab === 'mobile') renderMobileView(extensionsViewBody);
   else await renderMcpView(extensionsViewBody);
 }
 
@@ -6635,6 +6641,7 @@ function hideExtensionsView(): void {
 
 $('#nav-skills').addEventListener('click', () => showExtensionsView('skills'));
 $('#nav-mcp').addEventListener('click', () => showExtensionsView('mcp'));
+$('#nav-mobile').addEventListener('click', () => showExtensionsView('mobile'));
 $('#nav-schedules').addEventListener('click', () => showExtensionsView('schedules'));
 // 面板模块只依赖这几个注入函数（避免与 renderer 互相 import 成环）。
 initPanels({
@@ -8217,6 +8224,108 @@ async function renderMcpView(container: HTMLElement): Promise<void> {
       const result = await window.mocode.mcpDelete(button.dataset.mcpDelete!);
       showToast(result.ok ? 'success' : 'error', result.message);
       await renderMcpView(container);
+    });
+  });
+}
+
+/* ── 手机接入（引导 + 教程） ────────────────────────────────── */
+
+/** 手机 App 的官方下载页与商店入口。 */
+const MOBILE_DOWNLOAD_PAGE = 'https://happy.engineering/mobile-app/';
+/**
+ * APKPure 的 XAPK 分发入口：GitHub 只发源码，Happy 的官方包不在 Releases 里。
+ *
+ * 必须给 XAPK 而不是单 APK——Happy 是 App Bundle 拆出来的分片集（base + arm64_v8a +
+ * xxhdpi），base 的 manifest 声明了 requiredSplitTypes=base__abi,base__density，
+ * Android 10+ 只装 base 会判缺少分片直接拒绝。
+ */
+const MOBILE_ANDROID_APK_URL = 'https://d.apkpure.net/b/XAPK/com.ex3ndr.happy?version=latest';
+/** SAI：开源的分片 APK 安装器，系统安装器不认 XAPK，得用它。 */
+const MOBILE_SPLIT_INSTALLER_URL = 'https://github.com/Aefyr/SAI/releases/latest';
+const MOBILE_IOS_APP_STORE_URL = 'https://apps.apple.com/us/app/happy-codex-claude-code-app/id6748571505';
+
+/** 电脑侧两条命令：装 happy、用它拉起 mocode acp。 */
+const MOBILE_INSTALL_CMD = 'npm install -g happy';
+const MOBILE_RUN_CMD = 'happy acp -- mocode acp';
+
+/**
+ * 「手机接入」整页视图。
+ *
+ * 这里刻意**不**自动拉起 Happy：手机端是 Happy 的 App，配对需要用户用手机扫码，
+ * 而 happy 需要 Node ≥ 20 与 PTY 才能在 Electron 里跑起来。与其在应用里埋一个
+ * 半自动的黑盒（失败时用户只看到一片沉默），不如把三步讲清楚、命令一键复制，
+ * 出问题时用户能自己在终端里复现。
+ */
+function renderMobileView(container: HTMLElement): void {
+  const step = (index: number, title: string, body: string, code?: string): string => `
+    <div class="mobile-step">
+      <span class="mobile-step-index">${index}</span>
+      <div class="mobile-step-body">
+        <b>${escapeHtml(title)}</b>
+        <p>${escapeHtml(body)}</p>
+        ${code ? `<div class="mobile-code"><code>${escapeHtml(code)}</code><button class="icon-button muted" data-copy="${escapeHtml(code)}" data-i18n-title="mobile.copy" aria-label="${escapeHtml(t('mobile.copy'))}">${icon('copy')}</button></div>` : ''}
+      </div>
+    </div>`;
+
+  container.innerHTML = `
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mobile.introTitle')}</b><span>${t('mobile.introHint')}</span></div>
+      <p class="mobile-intro">${escapeHtml(t('mobile.introBody'))}</p>
+    </div>
+
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mobile.downloadTitle')}</b><span>${t('mobile.downloadHint')}</span></div>
+      <div class="skill-import-grid">
+        <button class="settings-add" data-open-url="${MOBILE_ANDROID_APK_URL}">
+          <span class="settings-add-icon">${icon('smartphone')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.android')}</span><span class="settings-row-sub">${t('mobile.androidSub')}</span></span>
+        </button>
+        <button class="settings-add" data-open-url="${MOBILE_SPLIT_INSTALLER_URL}">
+          <span class="settings-add-icon">${icon('globe')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.installer')}</span><span class="settings-row-sub">${t('mobile.installerSub')}</span></span>
+        </button>
+        <button class="settings-add" data-open-url="${MOBILE_IOS_APP_STORE_URL}">
+          <span class="settings-add-icon">${icon('smartphone')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.ios')}</span><span class="settings-row-sub">${t('mobile.iosSub')}</span></span>
+        </button>
+        <button class="settings-add" data-open-url="${MOBILE_DOWNLOAD_PAGE}">
+          <span class="settings-add-icon">${icon('globe')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.official')}</span><span class="settings-row-sub">${MOBILE_DOWNLOAD_PAGE.replace(/^https?:\/\//, '')}</span></span>
+        </button>
+      </div>
+    </div>
+
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mobile.setupTitle')}</b><span>${t('mobile.setupHint')}</span></div>
+      ${step(1, t('mobile.stepInstall'), 'Node.js 20 或以上。', MOBILE_INSTALL_CMD)}
+      ${step(2, t('mobile.stepRun'), t('mobile.stepRunHint'), MOBILE_RUN_CMD)}
+      ${step(3, t('mobile.stepScan'), t('mobile.stepScanBody'))}
+    </div>
+
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mobile.noteTitle')}</b><span></span></div>
+      <ul class="mobile-notes">
+        <li>${escapeHtml(t('mobile.noteCli'))}</li>
+        <li>${escapeHtml(t('mobile.noteModel'))}</li>
+        <li>${escapeHtml(t('mobile.noteHistory'))}</li>
+      </ul>
+    </div>
+  `;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-open-url]').forEach((button) => {
+    button.addEventListener('click', () => {
+      void window.mocode
+        .openUrl(button.dataset.openUrl ?? '')
+        .then((result) => { if (!result.ok) showToast('warn', result.message ?? t('mobile.official')); });
+    });
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
+    button.addEventListener('click', () => {
+      // 走系统剪贴板：渲染层的 clipboard 写入在文档失焦时会静默失败，而这里恰好是
+      // 「切到浏览器/终端再粘贴」的场景。
+      void window.mocode
+        .clipboardWrite(button.dataset.copy ?? '')
+        .then((result) => showToast(result.ok ? 'info' : 'error', result.ok ? t('msg.copied') : t('msg.copyFailed')));
     });
   });
 }

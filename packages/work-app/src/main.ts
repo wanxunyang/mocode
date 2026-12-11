@@ -1441,6 +1441,7 @@ function failTask(taskId: string, message: string): void {
   const task = taskById(taskId);
   if (!task || (task.status !== 'running' && task.status !== 'waiting')) return;
   task.status = 'failed';
+  markTaskActivity(task);
   task.lastError = message;
   saveState();
   broadcastState();
@@ -1609,6 +1610,18 @@ function finalizeDesktopScheduleRun(taskId: string, status: 'succeeded' | 'faile
   })();
 }
 
+/**
+ * 推进侧栏排序键：一轮进入终态（完成 / 失败 / 中途停止）就是这条会话最新的一次活动。
+ *
+ * 为什么必须写它：侧栏按 updatedAt 倒序排，而它以前只在用户发言时更新。两条任务同时跑时，
+ * 后跑的那条先结束，先跑的那条被顶上去；等它也结束，比较器只能回退到「最后发言时间」，
+ * 于是先跑的那条又掉回后面 —— 位置来回跳的根因是数据里没有「什么时候结束」。
+ * `task-order.ts` 的漂移修正不受影响：终态时刻与 session.json mtime 只差几秒，远小于一小时阈值。
+ */
+function markTaskActivity(task: TaskRecord): void {
+  task.updatedAt = new Date().toISOString();
+}
+
 function updateTaskFromAgent(envelope: HostEnvelope): void {
   const requestId = typeof envelope.requestId === 'string' ? envelope.requestId : undefined;
   const task = taskById(requestId);
@@ -1629,8 +1642,8 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
     notifiedWaitingTasks.delete(task.id);
   }
   if (event === 'status' && !(payload.value === 'compacting' && payload.manual === true)) task.status = 'running';
-  if (event === 'run_aborted') task.status = 'cancelled';
-  if (event === 'run_failed') { task.status = 'failed'; task.lastError = String(payload.message ?? RUN_FAILED_MARKER); finalizeDesktopScheduleRun(task.id, 'failed', task.lastError); }
+  if (event === 'run_aborted') { task.status = 'cancelled'; markTaskActivity(task); }
+  if (event === 'run_failed') { task.status = 'failed'; markTaskActivity(task); task.lastError = String(payload.message ?? RUN_FAILED_MARKER); finalizeDesktopScheduleRun(task.id, 'failed', task.lastError); }
   if (event === 'run_completed') {
     // Super Agent 任务不能在这里标记完成：总控这一轮说完不代表 Worker 干完了。
     // 它的状态由 supervisor-controller 按 Run 投影（phase）写入。
@@ -1644,6 +1657,7 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
     // 的工作区差量 —— 打一次包就是几千个产物，它们不属于「这轮改了什么」。
     task.changedFiles = Array.isArray(payload.editedFiles) ? payload.editedFiles.filter((item): item is string => typeof item === 'string') : [];
     task.status = payload.terminationReason === 'aborted' ? 'cancelled' : payload.terminationReason === 'completed' ? 'completed' : 'failed';
+    markTaskActivity(task);
     if (task.status === 'completed') finalizeDesktopScheduleRun(task.id, 'succeeded');
     else if (task.status === 'failed') finalizeDesktopScheduleRun(task.id, 'failed', task.lastError);
   }
@@ -1664,7 +1678,8 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   } else if (event === 'run_completed' || event === 'run_failed' || event === 'run_aborted') {
     pendingPlanArgs.delete(task.id);
   }
-  // updatedAt 是侧栏的「最近用户消息」排序键：Agent 事件只更新运行状态，不能抢排序。
+  // updatedAt 是侧栏的「最近活动」排序键：只有用户发言与一轮进入终态（见 markTaskActivity）
+  // 推进它；正文 token / 工具事件一律不碰，否则侧栏每一帧都在重排。
   if (JSON.stringify(task) === before) return;
   saveState();
   broadcastState();
@@ -2463,6 +2478,8 @@ function ensureSupervisorAgent(task: TaskRecord, quietStartup = false): Supervis
           record.status = patch.status;
           changed = true;
           if (patch.status === 'running') record.lastError = undefined;
+          // Super Agent 的终态由 Run 投影写入，不走 run_completed 分支，排序键在这里推进。
+          if (patch.status === 'completed' || patch.status === 'failed' || patch.status === 'cancelled') markTaskActivity(record);
         }
       }
       if (patch.runId && record.runId !== patch.runId) {
@@ -2522,6 +2539,7 @@ function handleSupervisorCommand(task: TaskRecord, value: Record<string, unknown
   if (type === 'cancel' && !superAgents.has(id)) {
     // 没有实例 = 没有在跑的总控回合：收敛成已停止，但**不动 Run**（Worker 可能还在跑）。
     task.status = 'cancelled';
+    markTaskActivity(task);
     saveState();
     broadcastState();
     const aborted = { type: 'event', event: 'run_aborted', requestId: id, payload: {} };
@@ -3064,6 +3082,19 @@ function installIpc(): void {
     if (!absolute) return { ok: false, message: tMain('main.reveal.missing', { path: String(input ?? '') }) };
     const failure = await shell.openPath(absolute);
     return failure ? { ok: false, message: failure } : { ok: true, path: absolute };
+  });
+  /**
+   * 用系统浏览器打开一个 **http(s) 链接**。
+   *
+   * 与 open-external 分开：那条要先把字符串解析成磁盘上真实存在的路径，URL 永远解析不到，
+   * 于是「打开官网下载页」这类按钮必然报「找不到」。这里只接受 http/https —— 渲染层能把
+   * 任意字符串递进来，放行 file:/smb: 等于给了它一个「打开任何本地程序」的入口。
+   */
+  ipcMain.handle('work:open-url', async (_event, url: string) => {
+    const raw = typeof url === 'string' ? url.trim() : '';
+    if (!/^https?:\/\//i.test(raw)) return { ok: false, message: tMain('main.reveal.missing', { path: raw }) };
+    await shell.openExternal(raw);
+    return { ok: true };
   });
   /**
    * 解析一个路径并回报它的绝对路径 + 相对 base 的路径（右键「复制相对路径」用）。
@@ -3822,6 +3853,7 @@ function installIpc(): void {
     if (value.type === 'cancel' && !agents.has(id)) {
       if (task.status === 'running' || task.status === 'waiting') {
         task.status = 'cancelled';
+        markTaskActivity(task);
         saveState();
         broadcastState();
       }

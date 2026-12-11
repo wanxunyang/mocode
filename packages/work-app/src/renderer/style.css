@@ -910,8 +910,6 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .workspace .changes-bar-row:hover,
 :root[data-wallpaper="on"] .workspace .changes-bar-all:hover,
 :root[data-wallpaper="on"] .workspace .md-code-copy:hover,
-:root[data-wallpaper="on"] .workspace .md-code-expand:hover,
-:root[data-wallpaper="on"] .workspace .md-code-collapse:hover,
 :root[data-wallpaper="on"] .workspace .tool-fill:hover,
 :root[data-wallpaper="on"] .workspace .message-actions button:hover {
   background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
@@ -2535,11 +2533,6 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .message-body.md-rendered pre.md-code-body::-webkit-scrollbar { width: 6px; height: 6px; }
 .message-body.md-rendered pre.md-code-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
 .message-body.md-rendered pre.md-code-body code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
-.message-body.md-rendered .md-code-collapsed { max-height: 220px; overflow: hidden; mask-image: linear-gradient(180deg, #000 60%, transparent 100%); -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%); }
-.message-body.md-rendered .md-code-fade { display: none; }
-.message-body.md-rendered .md-code-expand, .message-body.md-rendered .md-code-collapse { display: block; width: 100%; padding: 4px; border-top: var(--rule-soft); color: var(--color-subtle); font-family: var(--font-body); font-size: var(--text-2xs); text-align: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
-.message-body.md-rendered .md-code-expand:hover, .message-body.md-rendered .md-code-collapse:hover { background: var(--color-paper-3); color: var(--color-ink); }
-.message-body.md-rendered .md-code-expand.hidden, .message-body.md-rendered .md-code-collapse.hidden { display: none; }
 
 /* ── mermaid 图（mermaid.ts）────────────────────────────────
  * 容器沿用 .md-code 的卡面（边框 / 圆角 / 头部 copy 按钮），只把正文换掉：
@@ -2921,6 +2914,25 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .extensions-body .settings-kv-row b { font-size: var(--text-xs); }
 .extensions-body .settings-empty { padding: var(--space-lg); }
 .extensions-body .mcp-detail { font-size: var(--text-xs); }
+
+/* ── 手机接入 ──
+ * 三步教程与其它扩展页共用 .settings-block；这里只补「序号 + 正文 + 命令块」这一条排版线。
+ * 命令块用等宽字体 + 右侧复制按钮：教程里的命令必须能被原样复制出去才有用。 */
+.mobile-intro { margin: 0; color: var(--color-ink-soft); font-size: var(--text-sm); line-height: 1.65; }
+.mobile-step { display: flex; gap: var(--space-sm); padding: var(--space-sm) 0; }
+/* 分隔线只出现在「步骤之间」：settings-block 里第一个 div 是标题行，不是步骤，
+   用 :first-of-type 会把线错画到第一步上面。 */
+.mobile-step + .mobile-step { border-top: var(--rule-hair); }
+.mobile-step-index { flex: 0 0 20px; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--color-paper-3); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 600; }
+.mobile-step-body { flex: 1; min-width: 0; }
+.mobile-step-body b { display: block; color: var(--color-ink); font-size: var(--text-sm); font-weight: 500; }
+.mobile-step-body p { margin: 2px 0 0; color: var(--color-subtle); font-size: var(--text-xs); line-height: 1.6; }
+.mobile-code { display: flex; align-items: center; gap: var(--space-2xs); margin-top: var(--space-xs); padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-sunken); }
+.mobile-code code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--color-ink); font-family: var(--font-outlier); font-size: var(--text-xs); }
+.mobile-code .icon-button { flex: 0 0 auto; }
+.mobile-notes { margin: 0; padding-left: 18px; color: var(--color-subtle); font-size: var(--text-xs); line-height: 1.7; }
+.mobile-notes li + li { margin-top: 2px; }
+.mobile-notes code { padding: 0 3px; border-radius: var(--radius-sm); background: var(--color-paper-3); font-family: var(--font-outlier); }
 
 /* ── 数据面板（会话 / 回滚 / 用量 / 记忆）──
  * 与 Skills / MCP 共用 #extensions-view 整页容器，所以排版沿用 .settings-block + 自定义行。 */

@@ -77,11 +77,20 @@ export function composeTaskContract(input: ComposeTaskContractInput): string {
   shown.forEach((text, index) => {
     lines.push(`  [${omitted + index + 1}] ${text}`);
   });
+  // 只保留「同一任务」这一句定位。冲突裁决、不许重启、换任务的条件都已由 liveUpdateReminder
+  // (run-coordinator.ts) 常驻,两者必然同时出现,重复只会互相稀释。
+  lines.push('These updates are clauses of the same task, not separate tasks.');
+  lines.push('');
+  // 修订判定:只给判据,不给结论。每条补充的原文都在 history 里,模型能自己回查,
+  // 模板因此不复述内容,只要求它先做这次比对;说不清指向时问人,不许猜。
   lines.push(
-    'Rules: these updates are clauses of the SAME task, not separate tasks. Where two clauses conflict, ' +
-      'the later one supersedes the earlier one and the superseded clause is void — do not try to satisfy both. ' +
-      'Continue from the work already completed; do not restart because a clause arrived. ' +
-      'Only replace the original task when the user explicitly asks to cancel, stop, or switch tasks.',
+    '## Re-reading the request',
+    'The newest update may revise something stated earlier rather than add to it. Before your next tool call, ' +
+      'compare it against the original request and every earlier update:',
+    '- it changes a value, scope, or constraint already stated → the earlier statement is replaced; ' +
+      'satisfy the new one only, and do not satisfy both;',
+    '- it adds something on its own → keep everything earlier in force;',
+    '- you cannot tell which earlier requirement it touches → say so and ask, do not guess.',
   );
   return lines.join('\n');
 }

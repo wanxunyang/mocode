@@ -67,6 +67,8 @@ export const ICONS: Record<string, string> = {
   // 历史：三个节点 + 一条竖直连线，读起来是「提交时间线」而不是时钟/回退。
   'history': `<svg ${SVG_ATTRS}><circle cx="5" cy="5" r="1.5"/><circle cx="5" cy="10" r="1.5"/><circle cx="5" cy="15" r="1.5"/><path d="M5 6.5v2M5 11.5v2"/><path d="M7.5 5H15M7.5 10H15M7.5 15H12"/></svg>`,
   'globe': `<svg ${SVG_ATTRS}><circle cx="10" cy="10" r="6.5"/><path d="M3.5 10h13M10 3.5a9 9 0 0 1 0 13M10 3.5a9 9 0 0 0 0 13"/></svg>`,
+  // 手机接入：竖屏机身 + 听筒条。刻意不画信号格，避免与「网络连接」图标混淆。
+  'smartphone': `<svg ${SVG_ATTRS}><rect x="5.5" y="2.5" width="9" height="15" rx="1.8"/><path d="M8.6 5h2.8"/><path d="M9 15.2h2"/></svg>`,
 
   // 消息头像
   'user': `<svg ${SVG_ATTRS}><circle cx="10" cy="7" r="3"/><path d="M3.5 17a6.5 6.5 0 0 1 13 0"/></svg>`,

@@ -7,8 +7,7 @@
  * 正文居中成一条阅读栏，左边挂标题大纲。
  *
  * 三条约定：
- *  1. 代码块一律展开（`collapseLines: 0`）。检查器里的预览要省空间所以折叠，
- *     阅读视图的目标相反 —— 读文档时不该还要逐块点「展开」。
+ *  1. 代码块完整可读：正文里的超高代码用内部滚动条，阅读视图不限制代码高度。
  *  2. 大纲不是第二次解析：直接从渲染后的 h1–h6 收集，锚点 id 也在这一步才写进去。
  *     markdown.ts 不生成 id —— 它只需负责「文本 → 结构」，锚点命名是视图的事。
  *  3. 层级只影响缩进，不影响跳转。层级跳级（h2 后面直接 h4）的文档很常见，
@@ -203,8 +202,7 @@ export async function openDocView(file: string): Promise<void> {
   }
   const raw = read.content ?? '';
 
-  // 全展开：collapseLines: 0 是 markdown.ts 里「永不折叠」的约定值。
-  docEl.innerHTML = renderMarkdown(raw, { collapseLines: 0 });
+  docEl.innerHTML = renderMarkdown(raw);
   docEl.dataset.path = file;
   docEl.dataset.pathBase = need().baseRoot();
   docEl.dataset.pathKind = 'file';
@@ -220,7 +218,7 @@ export async function openDocView(file: string): Promise<void> {
     docEl.prepend(note);
   }
 
-  // 代码块的 copy / 展开收起交互与正文共用同一个实现（这里不会出现折叠按钮）。
+  // 代码块的复制交互与正文共用同一个实现。
   enhanceCodeBlocks(docEl);
   linkifyFilePaths(docEl);
   // 阅读视图里更该出图：这是「用 mocode 读 md」的主场景。

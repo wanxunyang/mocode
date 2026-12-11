@@ -20,6 +20,8 @@ test('composeTaskContract: 没有补充时不注入任何东西', () => {
   assert.equal(composeTaskContract({ original: 'build a login page', updates: [] }), '');
   // 纯空白补充同样不算一条条款。
   assert.equal(composeTaskContract({ original: 'a', updates: ['   ', '\n\t'] }), '');
+  // 修订比对段只在真有补充时出现：单轮任务不该为此付任何 token。
+  assert.equal(composeTaskContract({ original: 'a', updates: ['  '] }), '');
 });
 
 test('composeTaskContract: 原始需求与补充按到达顺序编号', () => {
@@ -33,9 +35,26 @@ test('composeTaskContract: 原始需求与补充按到达顺序编号', () => {
   assert.match(text, /\[2\] add captcha/);
   // 后到的必须排在先到的之后（模型按顺序读「谁覆盖谁」）。
   assert.ok(text.indexOf('[1] use Chinese') < text.indexOf('[2] add captcha'));
-  assert.match(text, /the later one supersedes the earlier one/);
-  assert.match(text, /the superseded clause is void/);
-  assert.match(text, /do not restart because a clause arrived/);
+  assert.match(text, /These updates are clauses of the same task, not separate tasks\./);
+});
+
+test('composeTaskContract: 有补充时要求先做修订比对', () => {
+  const text = composeTaskContract({ original: 'build a login page', updates: ['use Chinese'] });
+  assert.match(text, /^## Re-reading the request$/m);
+  // 三种落点各有判据：替换、追加、判不出来就问。
+  assert.match(text, /the earlier statement is replaced/);
+  assert.match(text, /keep everything earlier in force/);
+  assert.match(text, /say so and ask, do not guess/);
+  // 判据必须排在清单之后——先给事实，再给比对要求。
+  assert.ok(text.indexOf('[1] use Chinese') < text.indexOf('## Re-reading the request'));
+});
+
+test('composeTaskContract: 不收归与 liveUpdateReminder 重复的裁决规则', () => {
+  // 冲突覆盖、不许重启、换任务条件由 liveUpdateReminder 常驻承担；两段同时出现时重复即互相稀释。
+  const text = composeTaskContract({ original: 'o', updates: ['u'] });
+  assert.doesNotMatch(text, /superseded clause is void/);
+  assert.doesNotMatch(text, /do not restart because a clause arrived/);
+  assert.doesNotMatch(text, /Only replace the original task/);
 });
 
 test('composeTaskContract: 续接历史会话时改用「见上文」措辞', () => {

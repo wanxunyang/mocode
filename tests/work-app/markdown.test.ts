@@ -105,3 +105,14 @@ test('表格紧贴上一段文字（无空行）也必须渲染成表', () => {
     assert.doesNotMatch(html, /\|/, '表格行不该以竖线正文残留');
   }
 });
+
+test('长代码块保留全部内容并交给滚动条，不再生成折叠或渐隐元素', () => {
+  const code = Array.from({ length: 80 }, (_, index) => `SELECT ${index + 1};`).join('\n');
+  const { hung, html, stderr } = renderInChild(`\`\`\`sql\n${code}\n\`\`\``);
+  assert.equal(hung, false, stderr);
+  assert.match(html, /<pre class="md-code-body"/);
+  assert.match(html, /SELECT 1;/);
+  assert.match(html, /SELECT 80;/);
+  assert.match(html, /class="md-code-copy"/);
+  assert.doesNotMatch(html, /md-code-(?:collapsed|fade|expand|collapse)/);
+});

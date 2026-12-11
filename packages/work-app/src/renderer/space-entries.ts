@@ -16,7 +16,7 @@ export const SPACE_INLINE_LIMIT = 6;
 
 export interface SpaceTaskInput {
   id: string;
-  /** ISO 时间串；侧栏的排序键（最近用户消息，不是运行状态）。 */
+  /** ISO 时间串；侧栏的排序键（最近一次活动：用户发言或一轮结束，不是运行状态）。 */
   updatedAt: string;
   /** 任务状态：running / waiting 的排在所有其它条目之前（见 compareEntries）。 */
   status?: string;

@@ -7,22 +7,17 @@
  * 特性:
  *  - 块级:标题 h1–h6 / 段落 / 引用 / 有序无序列表 / 任务列表 / 表格 / 水平线 / 围栏代码块
  *  - 行内:**bold** *italic* ~~strike~~ `code` [link](url) 自动链接
- *  - 代码块:语言标签 + copy 按钮 + 折叠(超过 collapseLines 行)+ 轻量高亮
+ *  - 代码块:语言标签 + copy 按钮 + 超高内容内部滚动 + 轻量高亮
  *  - 安全:所有用户文本先 HTML 转义再插;只允许 markdown 语义产生的标签
  */
 
 export interface RenderOptions {
-  /** 代码块超过这个行数时折叠到首屏;0 = 永不折叠。默认 12。 */
-  collapseLines?: number;
   /** Copy 按钮文案。默认取 md.copy 译文。 */
   copyLabel?: string;
-  /** 折叠/展开按钮文案。默认取 md.expand 译文。 */
-  expandLabel?: (lineCount: number) => string;
-  collapseLabel?: string;
 }
 
 /**
- * 默认文案（copy / expand / collapse）由宿主注入 —— markdown.ts 不直接依赖 i18n 运行时，
+ * 默认文案（copy / copied / copyFailed）由宿主注入 —— markdown.ts 不直接依赖 i18n 运行时，
  * 这样渲染器仍可在无 i18n 的场景下被单独使用。renderer 初始化时调一次
  * `setMarkdownLabels`，切语言时再调一次即可。
  */
@@ -30,22 +25,15 @@ export interface MarkdownLabels {
   copy: string;
   copied: string;
   copyFailed: string;
-  expand: (lineCount: number) => string;
-  collapse: string;
 }
 
 const FALLBACK_LABELS: MarkdownLabels = {
   copy: 'Copy',
   copied: 'Copied',
   copyFailed: 'Copy failed',
-  expand: (n) => `Expand ${n} lines`,
-  collapse: 'Collapse',
 };
 
 let labels: MarkdownLabels = FALLBACK_LABELS;
-
-/** 代码块折叠阈值（未被 options 覆盖时的默认值）。 */
-const DEFAULT_COLLAPSE_LINES = 12;
 
 /** 注入代码块按钮文案（renderer 启动时 + 每次切语言各调一次）。 */
 export function setMarkdownLabels(next: MarkdownLabels): void {
@@ -106,6 +94,7 @@ function sanitizeUrl(url: string): string | null {
 /* ─── Block parser ──────────────────────────────────────── */
 
 interface CodeBlock { lang: string; content: string; }
+interface MarkdownRenderOptions { copyLabel: string; }
 
 function extractCodeFences(input: string): { text: string; codes: CodeBlock[] } {
   const codes: CodeBlock[] = [];
@@ -117,7 +106,7 @@ function extractCodeFences(input: string): { text: string; codes: CodeBlock[] } 
   return { text, codes };
 }
 
-function restoreCodeFences(placeholder: string, codes: CodeBlock[], options: Required<RenderOptions>): string {
+function restoreCodeFences(placeholder: string, codes: CodeBlock[], options: MarkdownRenderOptions): string {
   return placeholder.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => {
     const block = codes[Number(idx)];
     if (!block) return '';
@@ -125,7 +114,7 @@ function restoreCodeFences(placeholder: string, codes: CodeBlock[], options: Req
   });
 }
 
-function parseBlocks(input: string, options: Required<RenderOptions>): string {
+function parseBlocks(input: string, options: MarkdownRenderOptions): string {
   const { text, codes } = extractCodeFences(input);
   const lines = text.split('\n');
   const out: string[] = [];
@@ -315,10 +304,10 @@ function parseList(lines: string[], start: number): ListResult {
  * 源码必须先完整地在 DOM 里 —— 加载失败、语法错、还没画完这三种情况用户看到的
  * 都是那段可读可复制的 mermaid 文本，而不是一块空白。画成功后由 CSS 把源码收起来。
  *
- * 永不折叠（与 collapseLines 无关）：图的行数不是「信息量」，折叠按钮只会把图挤没。
+ * 源码始终完整输出，图的行数不再触发折叠。
  * 带 copy 按钮：图的源码经常要被拷去改，这正是用户会想做的事。
  */
-function renderMermaidBlock(content: string, options: Required<RenderOptions>): string {
+function renderMermaidBlock(content: string, options: MarkdownRenderOptions): string {
   const escapedId = `mdc_${Math.random().toString(36).slice(2, 9)}`;
   return `<div class="md-code md-mermaid" data-md-code="${escapedId}" data-mermaid-state="pending">
     <header class="md-code-head">
@@ -329,34 +318,19 @@ function renderMermaidBlock(content: string, options: Required<RenderOptions>): 
   </div>`;
 }
 
-function renderCodeBlock(lang: string, content: string, options: Required<RenderOptions>): string {
+function renderCodeBlock(lang: string, content: string, options: MarkdownRenderOptions): string {
   if (lang === 'mermaid') return renderMermaidBlock(content, options);
   const lines = content.replace(/\n$/, '').split('\n');
-  const isLong = options.collapseLines > 0 && lines.length > options.collapseLines;
   const highlighted = highlightCode(lines, lang || 'text');
   const label = lang ? lang.toUpperCase() : 'TEXT';
   const escapedId = `mdc_${Math.random().toString(36).slice(2, 9)}`;
-
-  const expandBtn = isLong
-    ? `<button type="button" class="md-code-expand" data-target="${escapedId}">${options.expandLabel(lines.length - options.collapseLines)}</button>`
-    : '';
-  const collapseBtn = isLong
-    ? `<button type="button" class="md-code-collapse hidden" data-target="${escapedId}">${options.collapseLabel}</button>`
-    : '';
-  const bodyClass = isLong ? 'md-code-body md-code-collapsed' : 'md-code-body';
-  const tail = isLong
-    ? `<div class="md-code-fade" data-target="${escapedId}"></div>`
-    : '';
 
   return `<div class="md-code" data-md-code="${escapedId}">
     <header class="md-code-head">
       <span class="md-code-lang">${escapeHtml(label)}</span>
       <button type="button" class="md-code-copy" data-target="${escapedId}">${options.copyLabel}</button>
     </header>
-    <pre class="${bodyClass}" id="${escapedId}"><code class="lang-${escapeAttr(lang || 'text')}">${highlighted}</code></pre>
-    ${tail}
-    ${expandBtn}
-    ${collapseBtn}
+    <pre class="md-code-body" id="${escapedId}"><code class="lang-${escapeAttr(lang || 'text')}">${highlighted}</code></pre>
   </div>`;
 }
 
@@ -532,17 +506,14 @@ function scanString(line: string, i: number, quote: string): number {
 export function renderMarkdown(input: string, options: RenderOptions = {}): string {
   if (!input) return '';
   const current = currentLabels();
-  const opts: Required<RenderOptions> = {
-    collapseLines: options.collapseLines ?? DEFAULT_COLLAPSE_LINES,
+  const opts: MarkdownRenderOptions = {
     copyLabel: options.copyLabel ?? current.copy,
-    expandLabel: options.expandLabel ?? current.expand,
-    collapseLabel: options.collapseLabel ?? current.collapse,
   };
   return parseBlocks(input, opts);
 }
 
 /**
- * 把带 .md-code 的 DOM 节点装上交互(copy / 展开收起)。
+ * 把带 .md-code 的 DOM 节点装上复制交互。
  * 渲染后调用一次即可,绑定事件代理。
  */
 export function enhanceCodeBlocks(root: ParentNode): void {
@@ -568,10 +539,7 @@ export function enhanceCodeBlocks(root: ParentNode): void {
       }
     });
 
-    const expandBtn = codeEl.querySelector<HTMLButtonElement>('.md-code-expand');
-    const collapseBtn = codeEl.querySelector<HTMLButtonElement>('.md-code-collapse');
     const pre = document.getElementById(id);
-    const fade = codeEl.querySelector<HTMLElement>('.md-code-fade');
 
     // 框选代码后走 Ctrl/Cmd+C 或原生「复制」时，只输出选中的纯文本。
     // 不把语法高亮的 HTML 带进剪贴板，粘贴到聊天框/编辑器也不会丢换行、缩进或带上富文本样式。
@@ -584,20 +552,5 @@ export function enhanceCodeBlocks(root: ParentNode): void {
       event.preventDefault();
       event.clipboardData.setData('text/plain', selection.toString());
     });
-
-    const expand = (): void => {
-      pre?.classList.remove('md-code-collapsed');
-      fade?.classList.add('hidden');
-      expandBtn?.classList.add('hidden');
-      collapseBtn?.classList.remove('hidden');
-    };
-    const collapse = (): void => {
-      pre?.classList.add('md-code-collapsed');
-      fade?.classList.remove('hidden');
-      expandBtn?.classList.remove('hidden');
-      collapseBtn?.classList.add('hidden');
-    };
-    expandBtn?.addEventListener('click', expand);
-    collapseBtn?.addEventListener('click', collapse);
   });
 }
