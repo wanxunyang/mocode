@@ -69,8 +69,7 @@ body { font-size: var(--text-md); }
 #wallpaper-layer .wallpaper-veil { position: absolute; inset: 0; background: var(--surface-content); opacity: var(--wallpaper-veil, 0.18); }
 /* 壁纸态：侧栏里的选中条与悬停底改为半透明。
  * accent-soft 是接近白的淡色(oklch 96%),实心画在壁纸上会读作一块「贴上去的色块」,
- * 越亮越像没做完的占位框。降到 45% 后它与侧栏面同处一层,只留一层 tint;
- * 左沿那条 2px accent 短竖线保持不透明 —— 它才是「选中」的主要线索。
+ * 越亮越像没做完的占位框。降到 45% 后它与侧栏面同处一层,只留一层 tint。
  * 只作用于 .sidebar 后代:设置页、模型选择器里的 .active 都是弹层文字面,
  * 那里的实心底反而是必要的。 */
 :root[data-wallpaper="on"] .sidebar .nav-item.active,
@@ -242,8 +241,8 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .nav-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item:hover { background: var(--surface-hover); color: var(--text-strong); }
 .nav-item:active { background: var(--surface-press); }
-/* 选中态:浅底 + 主题色文字 + 左侧 2px 指示条(inset shadow,不占位、不抖动)。 */
-.nav-item.active { background: var(--color-accent-soft); color: var(--color-accent-ink); box-shadow: inset 2px 0 0 var(--color-accent); }
+/* 选中态:浅底 + 主题色文字。左侧 2px 指示条已去掉,与侧栏任务行保持一致。 */
+.nav-item.active { background: var(--color-accent-soft); color: var(--color-accent-ink); }
 .nav-item.active .icon { color: var(--color-accent); }
 .sidebar-section { padding: 0 0 var(--space-md); }
 .tasks-section { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0; }
@@ -279,7 +278,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
      选中态会整块消失(看上去"点了没反应")。一律比侧栏亮一档的 --surface-hover。 */
 .project-group-heading { height: 32px; padding: 0 6px 0 10px; display: flex; align-items: center; gap: 7px; border-radius: var(--radius-sm); color: var(--text-default); font-size: var(--text-sm); font-weight: 500; cursor: pointer; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
 .project-group-heading:hover { background: var(--surface-hover); color: var(--text-strong); }
-.project-group-heading.selected { background: var(--surface-hover); color: var(--text-strong); box-shadow: inset 2px 0 0 var(--color-accent); }
+.project-group-heading.selected { background: var(--surface-hover); color: var(--text-strong); }
 .project-group-icon { display: grid; place-items: center; flex: 0 0 15px; color: var(--text-muted); }
 .project-group-icon .icon { width: 14px; height: 14px; }
 .project-group-chevron { display: grid; place-items: center; flex: 0 0 12px; color: var(--color-subtle); }
@@ -1913,8 +1912,9 @@ textarea::placeholder { color: var(--text-subtle); }
 .task-menu-btn .icon { width: 13px; height: 13px; }
 .task-item:hover .task-menu-btn, .task-item.selected .task-menu-btn, .task-menu-btn:focus-visible { opacity: 1; visibility: visible; }
 .task-menu-btn:hover { background: var(--surface-press); color: var(--text-strong); }
-/* 选中:浅主题底 + 主题色文字 + 左侧 2px 指示条(与 .nav-item.active 同语汇)。 */
-.task-item.selected { background: var(--color-accent-soft); box-shadow: inset 2px 0 0 var(--color-accent); }
+/* 选中:浅主题底 + 主题色文字。左侧 2px 指示条已去掉 —— 竖条+淡蓝底+蓝字三者叠在一起
+   读作「贴上去的高亮块」,选中感交给底色本身。 */
+.task-item.selected { background: var(--color-accent-soft); }
 .task-item.selected .task-title { color: var(--color-accent-ink); }
 .task-item.selected .task-meta, .task-item.selected .task-meta small { color: var(--color-accent-ink); }
 /* 空间内联区里的终端会话行：与任务行同高同级，但左侧是分支图标而不是状态点 ——

@@ -190,7 +190,18 @@ export async function runCommandRaw(
     const terminate = (status: 'aborted' | 'timed_out'): void => {
       if (finished || pendingTermination) return;
       pendingTermination = status;
-      void killTree().then(() => {
+      const killing = killTree();
+      // 中断路径不等收尸。taskkill 在 Windows 上实测 0.6s+（进程树越大越久），
+      // 而这段时间用户正盯着界面等下一条引导生效——工具结果此刻已经确定
+      // （aborted + 已捕获的输出），再等下去纯属把收尸时间记在用户头上。
+      // 收尸在后台继续：pendingTermination 已置位，child 的 close 不会误报成 failed，
+      // finished 之后到达的 data 也不再有人读。
+      // 超时路径仍旧等：那条路上没有人在等，等一等能拿到进程被杀前的完整输出。
+      if (status === 'aborted') {
+        finish({ status, exitCode: null, output: output.render().trim() });
+        return;
+      }
+      void killing.then(() => {
         finish({ status, exitCode: null, output: output.render().trim() });
       });
     };
