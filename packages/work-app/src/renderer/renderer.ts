@@ -8017,15 +8017,15 @@ function skillRow(item: SkillItem): string {
   const deletable = item.origin !== 'claude';
   return `
     <div class="settings-row-wrap">
-      <div class="settings-row" role="listitem">
+      <div class="settings-row" role="listitem" style="min-width: 0">
         <span class="settings-row-body">
-          <span class="settings-row-title">${escapeHtml(item.name)}</span>
+          <span class="settings-row-title" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
           <span class="settings-row-sub" title="${escapeHtml(item.description)}">${escapeHtml(item.description)}</span>
           <span class="settings-row-sub">${meta}</span>
         </span>
+        <button class="settings-row-act icon-button muted" data-skill-open="${escapeHtml(item.dir)}" title="${t('extensions.openDir')}" aria-label="${t('extensions.openDir')}">${icon('folder-open')}</button>
+        ${deletable ? `<button class="settings-row-act icon-button muted" data-skill-delete="${escapeHtml(item.dir)}" data-skill-name="${escapeHtml(item.name)}" title="${t('extensions.delete')}" aria-label="${t('extensions.delete')}">${icon('trash')}</button>` : `<span class="settings-row-act settings-row-readonly" title="${t('extensions.readonlyDir')}">${icon('info')}</span>`}
       </div>
-      <button class="settings-row-act icon-button muted" data-skill-open="${escapeHtml(item.dir)}" title="${t('extensions.openDir')}" aria-label="${t('extensions.openDir')}">${icon('folder-open')}</button>
-      ${deletable ? `<button class="settings-row-act icon-button muted" data-skill-delete="${escapeHtml(item.dir)}" data-skill-name="${escapeHtml(item.name)}" title="${t('extensions.delete')}" aria-label="${t('extensions.delete')}">${icon('trash')}</button>` : `<span class="settings-row-act settings-row-readonly" title="${t('extensions.readonlyDir')}">${icon('info')}</span>`}
     </div>`;
 }
 
@@ -8190,14 +8190,13 @@ async function loadSkillMarketList(refresh: boolean): Promise<void> {
 function renderSkillMarketList(url: string, skills: MarketSkills['skills']): void {
   const listEl = skillMarketField<HTMLElement>('skill-market-list');
   if (!skills.length) { listEl.innerHTML = `<p class="catalog-none">${t('skillMarket.empty')}</p>`; return; }
+  // 安装按钮放进长条内部：放在外面会让带按钮的行比其它行短一截，长条就不等长了。
   listEl.innerHTML = skills.map((skill) => `
-    <div class="settings-row-wrap">
-      <div class="settings-row" role="listitem">
-        <span class="settings-row-body">
-          <span class="settings-row-title">${escapeHtml(skill.name)}${skill.version ? ` <span class="catalog-row-id">v${escapeHtml(skill.version)}</span>` : ''}</span>
-          <span class="settings-row-sub" title="${escapeHtml(skill.description)}">${escapeHtml(skill.description)}</span>
-        </span>
-      </div>
+    <div class="settings-row skill-market-row" role="listitem">
+      <span class="settings-row-body">
+        <span class="settings-row-title" title="${escapeHtml(skill.name)}">${escapeHtml(skill.name)}${skill.version ? ` <span class="catalog-row-id">v${escapeHtml(skill.version)}</span>` : ''}</span>
+        <span class="settings-row-sub" title="${escapeHtml(skill.description)}">${escapeHtml(skill.description)}</span>
+      </span>
       <button class="btn-primary skill-market-install" data-url="${escapeHtml(url)}" data-reldir="${escapeHtml(skill.relDir)}" data-name="${escapeHtml(skill.name)}">${t('skillMarket.install')}</button>
     </div>`).join('');
   listEl.querySelectorAll<HTMLButtonElement>('.skill-market-install').forEach((button) => {

@@ -366,8 +366,11 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .settings-row-tag { flex: 0 0 auto; padding: 2px 8px; border-radius: var(--radius-full); background: var(--color-accent-soft); color: var(--color-accent-ink); font-size: var(--text-2xs); font-weight: 500; }
 /* 模型行 + 编辑按钮：编辑按钮**常驻可见**（低对比度），hover 才提亮。
  * 不能做成 hover 才出现 —— 用户反馈的原话就是「缺少编辑模型」，藏起来等于没加。 */
-.settings-row-wrap { position: relative; display: flex; align-items: stretch; gap: 2px; }
+.settings-row-wrap { position: relative; display: flex; align-items: stretch; gap: 2px; min-width: 0; }
 .settings-row-wrap .settings-model { flex: 1; min-width: 0; }
+/* 行主体在 wrap 里是 flex 项：留着 width:100% 时它的下限是内容最小宽度，
+ * 一条长描述就把整行撑出容器（Skill 市场因此出现横向滚动、长条长短不一）。 */
+.settings-row-wrap > .settings-row { flex: 1 1 auto; width: auto; min-width: 0; }
 .settings-row-act { flex: 0 0 28px; width: 28px; height: auto; color: var(--color-subtle); }
 .settings-row-act:hover, .settings-row-act:focus-visible { background: var(--color-paper-3); color: var(--color-ink); }
 /* 只读行（语音模型状态）：不是按钮，所以不做 hover 抬升，避免读起来像可点。 */
@@ -2732,10 +2735,13 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .modal-card.catalog-card { width: min(640px, 94%); max-height: 88vh; display: flex; flex-direction: column; }
 .catalog-card .modal-head { align-items: center; gap: var(--space-xs); }
 .catalog-meta { flex: 1; color: var(--color-subtle); font-size: var(--text-2xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.catalog-body { display: flex; flex-direction: column; gap: var(--space-xs); overflow: hidden; }
+.catalog-body { display: flex; flex-direction: column; gap: var(--space-xs); overflow: hidden; min-width: 0; }
 .catalog-status { margin: 0; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.5; }
 .catalog-status.hidden { display: none; }
-.catalog-list { flex: 1; min-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
+.catalog-list { flex: 1; min-width: 0; min-height: 240px; overflow-x: hidden; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding-right: 2px; }
+/* 列表里的行标题也单行截断：长名字不能把长条撑宽 */
+.catalog-list .settings-row { min-width: 0; }
+.catalog-list .settings-row-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .catalog-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); width: 100%; padding: var(--space-2xs) var(--space-xs); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; text-align: left; transition: background var(--dur-micro) var(--ease-out); }
 .catalog-row:hover { background: var(--surface-hover); border-color: var(--color-rule); }
 .catalog-row-main { display: flex; flex-direction: column; min-width: 0; }

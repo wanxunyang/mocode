@@ -943,7 +943,20 @@ async function chatOnce(
       };
   // transport 边界消毒:剔除部分后端(kimi-k3@dashscope 实测)整请求 400 拒绝的
   // uniqueItems 关键字。无需改写时返回原引用,前缀缓存逐字节稳定不受影响。
-  const activeTools = sanitizeToolSchemas(toolsOverride ?? chatTools);
+  let activeTools = sanitizeToolSchemas(toolsOverride ?? chatTools);
+  if (
+    runtime.getModel() === 'claude-opus-5-5' &&
+    /^https:\/\/speedbear\.redbearai\.com(?::443)?(?:\/|$)/i.test(runtimeConfig.baseURL ?? '')
+  ) {
+    // SpeedBear 拒绝 edit_file 的顶层 anyOf；仅调整出站副本，保留本地执行校验。
+    activeTools = activeTools.map((tool) => {
+      if (tool.type !== 'function' || tool.function.name !== 'edit_file' || !tool.function.parameters?.anyOf)
+        return tool;
+      const parameters = { ...tool.function.parameters };
+      delete parameters.anyOf;
+      return { ...tool, function: { ...tool.function, parameters } };
+    });
+  }
   const effort = effectiveReasoningEffort(overrides?.reasoningEffort);
   // 实时读激活预设(#model-catalog M3):capabilities 只存在预设文件里,启动快照不反映切换。
   const activePreset = (() => {

@@ -17,6 +17,9 @@ export const ICONS: Record<string, string> = {
   'gear': `<svg ${SVG_ATTRS}><path d="M8.77 3.97L8.99 2.01L11.01 2.01L11.23 3.97L13.39 4.87L14.93 3.64L16.36 5.07L15.13 6.61L16.03 8.77L17.99 8.99L17.99 11.01L16.03 11.23L15.13 13.39L16.36 14.93L14.93 16.36L13.39 15.13L11.23 16.03L11.01 17.99L8.99 17.99L8.77 16.03L6.61 15.13L5.07 16.36L3.64 14.93L4.87 13.39L3.97 11.23L2.01 11.01L2.01 8.99L3.97 8.77L4.87 6.61L3.64 5.07L5.07 3.64L6.61 4.87Z"/><circle cx="10" cy="10" r="2.5"/></svg>`,
 
   // 导航 / sidebar
+  'store': `<svg ${SVG_ATTRS}><path d="M3 8l2-5h10l2 5M3 8q1.75 3 3.5 0 1.75 3 3.5 0 1.75 3 3.5 0 1.75 3 3.5 0M4 10v6h12v-6M8 16v-4h4v4"/></svg>`,
+  'plug': `<svg ${SVG_ATTRS}><path d="M7 3v4m6-4v4M5 7h10v2a5 5 0 0 1-10 0zM10 14v3"/></svg>`,
+  'brain': `<svg ${SVG_ATTRS}><path stroke-width="1.6" d="M10 4.5C9.8 1.8 5.5 1.8 5 5 2.8 5.2 2 7.7 3.1 9.4 1.4 11.2 2.3 14.6 4.5 15 4.7 18.3 8.8 18.7 10 16.1 11.2 18.7 15.3 18.3 15.5 15 17.7 14.6 18.6 11.2 16.9 9.4 18 7.7 17.2 5.2 15 5 14.5 1.8 10.2 1.8 10 4.5ZM10 4.5v11.6M3.1 9.4q2.2.5 2.8-1.6M16.9 9.4q-2.2.5-2.8-1.6M4.5 15q.2-2 2.2-2.3M15.5 15q-.2-2-2.2-2.3"/></svg>`,
   'circle-plus': `<svg ${SVG_ATTRS}><circle cx="10" cy="10" r="6.5"/><path d="M10 7v6M7 10h6"/></svg>`,
   // 定时任务：表盘 + 时针分针。指到 10:10（钟表广告位）比整点更像「时间」而非进度圈。
   'clock': `<svg ${SVG_ATTRS}><circle cx="10" cy="10" r="6.6"/><path d="M10 6.2V10l2.6 1.6"/></svg>`,
@@ -45,13 +48,13 @@ export const ICONS: Record<string, string> = {
   'checks': `<svg ${SVG_ATTRS}><path d="M4 5.5l1.5 1.5L8 4.5"/><path d="M4 11l1.5 1.5L8 10"/><path d="M4 16.5l1.5 1.5L8 15.5"/><path d="M11 6h5M11 11.5h5M11 17h5"/></svg>`,
 
   // composer
-  'paper-airplane': `<svg ${SVG_ATTRS}><path d="M3 17L17 4M17 4l-3.5 12.5L9 12 3 17"/></svg>`,
+  'paper-airplane': `<svg ${SVG_ATTRS}><path d="M10 2.5 16.5 17 10 14 3.5 17ZM10 2.5V14"/></svg>`,
   'square': `<svg viewBox="0 0 20 20" fill="currentColor" stroke="none"><rect x="6" y="6" width="8" height="8" rx="1"/></svg>`,
   'shield': `<svg ${SVG_ATTRS}><path d="M10 2.5l6 2.4v4.5c0 3.6-2.2 6.2-6 8.1-3.8-1.9-6-4.5-6-8.1V4.9z"/><path d="M7.3 10l1.8 1.8 3.8-3.9"/></svg>`,
   'bolt': `<svg ${SVG_ATTRS}><path d="M11 2.5 4 11h5l-1 6.5 8-9h-5z"/></svg>`,
   'mic': `<svg ${SVG_ATTRS}><rect x="7" y="2.5" width="6" height="10" rx="3"/><path d="M4.5 10a5.5 5.5 0 0 0 11 0"/><path d="M10 15.5V18"/></svg>`,
   'sparkles': `<svg ${SVG_ATTRS}><path d="M10 3l1.5 3.8L15 8.5l-3.5 1.7L10 14l-1.5-3.8L5 8.5l3.5-1.7z"/><path d="M15 13.5l.7 1.5L17 15.5l-1.3.6L15 17.5l-.7-1.4L13 15.5l1.3-.6z"/></svg>`,
-  'layers-compress': `<svg ${SVG_ATTRS}><path d="M3 6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2H3V6z" opacity=".35"/><path d="M3 9h14v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" opacity=".65"/><path d="M6 13.5h8v1a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-1z"/><path d="M16 7l-3 3m0 0l3 3m-3-3H8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  'layers-compress': `<svg ${SVG_ATTRS}><path d="M10 2v5M7 4l3 3 3-3M3 10h14M10 18v-5m-3 3 3-3 3 3"/></svg>`,
   // 两个 chevron 的墨量按 0.25×0.5 定(原先是 0.20×0.40:20px 盒里只有 4×8 的笔画,
   // 与 terminal/files 图标同排时明显偏小;14px 盒里更只剩 2.8×5.6)。
   // 仍是 20 viewBox + 居中,只把笔画本身放大 1.25 倍。
@@ -96,8 +99,8 @@ export const ICONS: Record<string, string> = {
   'panel-left': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><path d="M8 2v16"/></svg>`,
   'panel-left-close': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><path d="M8 2v16M14 8l-3 3 3 3"/></svg>`,
   'panel-left-open': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><path d="M8 2v16M12 8l3 3-3 3"/></svg>`,
-  'panel-right-close': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="18"/><path d="M8 7l-3 3 3 3"/></svg>`,
-  'panel-right-open': `<svg ${SVG_ATTRS}><rect x="2" y="2" width="16" height="16" rx="2"/><line x1="12" y1="2" x2="12" y2="18"/><path d="M10 7l3 3-3 3"/></svg>`,
+  'panel-right-close': `<svg ${SVG_ATTRS}><g stroke-width="1.6"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M13 3.5v13M6 7l3 3-3 3"/></g></svg>`,
+  'panel-right-open': `<svg ${SVG_ATTRS}><g stroke-width="1.6"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M13 3.5v13M9 7l-3 3 3 3"/></g></svg>`,
 
   // 文档全屏阅读入口：四角外扩箭头（「放大到全屏」而不是「新开窗口」）
   'maximize': `<svg ${SVG_ATTRS}><path d="M7.5 3H3v4.5"/><path d="M12.5 3H17v4.5"/><path d="M7.5 17H3v-4.5"/><path d="M12.5 17H17v-4.5"/></svg>`,
