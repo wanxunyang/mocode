@@ -17,6 +17,7 @@ import { defaultAgentRuntimeContext, type AgentRuntimeContext } from './runtime-
 import type { AgentRunOptions, AgentRunResult, ContentPart } from './run-contracts.js';
 import { buildMentionedFilesReminder } from './mentioned-files.js';
 import { composeTaskContract } from './task-contract.js';
+import { checkScopeGate, recordScopeGateAnswer } from './scope-gate.js';
 import { runModelTurn } from './model-turn.js';
 import { runToolTurn } from './tool-turn.js';
 import { createShortPathCompletion } from './short-path-completion.js';
@@ -106,7 +107,15 @@ export async function runAgentCoreLegacy(
     sig: AbortSignal | undefined,
     execOpts?: ToolExecutionOptions,
   ): Promise<ToolOutcome> => {
+    // 范围确认闸:有活动计划且范围未经 ask_human 确认 → 文件写操作直接 denied 回灌。
+    // 挂在 legacy 路径唯一执行出口上,四个调度分支自然全覆盖(与下方前摄注入同构)。
+    // abort 时跳过:本批已判死,必须保持 ABORTED 终态语义,不能换成闸拒绝。
+    if (!sig?.aborted) {
+      const gateDenial = checkScopeGate(name, (n) => ctx.toolRuntime.isFileMutationTool(n));
+      if (gateDenial) return gateDenial;
+    }
     const outcome = await ctx.toolRuntime.executeToolOutcome(name, argsRaw, sig, execOpts);
+    recordScopeGateAnswer(name, outcome);
     if (!proactiveOn) return outcome;
     // 被拒绝 / 未执行的调用不该白烧一次匹配。
     if (outcome.status !== 'success' && outcome.status !== 'error') return outcome;

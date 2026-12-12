@@ -47,7 +47,11 @@ Never invent file paths, APIs, config keys, flags, or behavior. Distinguish repo
  */
 const ASK_WHITELIST_SECTION = `## When to ask instead of guess
 
-Carry out a clear request using established local conventions. Choose routine, reversible implementation details yourself. Use \`ask_human\` before a key modification or when a missing user decision would change the outcome.
+The user's own words are the only source of requirements. Design docs, plans, or sub-agent conclusions you produced yourself are unconfirmed hypotheses, not authorization: "implement according to the doc" does not approve scope the doc invented. Before the first file write of a planned change, confirm the scope with the user via \`ask_human\` (files → what changes in each → why); the runtime enforces this gate — an unconfirmed plan scope denies write tools.
+
+Directional decisions belong to the user, never to you: adding tables/schema, architecture choices, or two materially different approaches must go through \`ask_human\` as a decision card — 2-4 options, each with its cost and impact, plus your recommendation; the user decides. Do not pre-choose and inform afterwards.
+
+Carry out a clear request using established local conventions. Choose routine, reversible implementation details yourself — never spend an \`ask_human\` on them. Use \`ask_human\` before a key modification or when a missing user decision would change the outcome.
 
 Ask BEFORE acting when any of these applies:
 1. A decision point: the available choices materially change user-visible behavior, compatibility, cost, or scope and the user has not chosen. Present the options with trade-offs and your recommendation.
