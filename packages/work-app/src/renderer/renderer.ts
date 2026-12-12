@@ -2805,8 +2805,8 @@ function currentToolGroup(content: HTMLElement): HTMLElement | null {
   return activeToolGroup?.isConnected && content.lastElementChild === activeToolGroup ? activeToolGroup : null;
 }
 /**
- * 连续的工具调用折叠成两级集合(对齐 mocode 终端的做法):
- * 外层一行「执行了 N 个工具调用」,展开后是原来的单行工具卡;
+ * 连续的工具调用折叠成两级集合:
+ * 外层一行跟随最新工具的名称、对象与状态,展开后是完整的单行工具卡历史;
  * 智能体输出文字会把集合打断 —— 文字之后的新工具另起一个集合。
  */
 function ensureToolGroup(content: HTMLElement): HTMLElement {
@@ -2829,35 +2829,27 @@ function refreshToolGroup(group: HTMLElement): void {
   paintToolGroup(group);
 }
 
-/** 重算集合行:名称(执行中/完成)、工具类型短语(读取文件 ×2 · 运行命令 ×3)、进度与总耗时。 */
+/** 读取/搜索类工具 → 折叠行前缀「探索中」，其余 →「工作中」。 */
+const EXPLORE_TOOLS = new Set(['read_file', 'grep', 'glob', 'web_search', 'web_fetch', 'view_image', 'session_search']);
+
+/** 集合的折叠行跟随最新一次工具调用；完整历史仍留在展开区。 */
 function paintToolGroup(group: HTMLElement): void {
-  const entries = Array.from(group.querySelectorAll<HTMLDetailsElement>(':scope > .tool-group-body > details.tool-entry'));
-  if (!entries.length) return;
-  const running = entries.filter((entry) => entry.classList.contains('tool-running'));
-  const counts = new Map<string, number>();
-  for (const entry of entries) {
-    const label = entry.dataset.toolLabel ?? t('status.toolGeneric');
-    counts.set(label, (counts.get(label) ?? 0) + 1);
+  const entries = group.querySelectorAll<HTMLDetailsElement>(':scope > .tool-group-body > details.tool-entry');
+  const latest = entries[entries.length - 1];
+  if (!latest) return;
+  const latestSummary = latest.querySelector<HTMLElement>(':scope > summary');
+  const summary = group.querySelector<HTMLElement>(':scope > summary');
+  if (!latestSummary || !summary) return;
+  const running = latest.classList.contains('tool-running');
+  // 直接复用单行工具卡已经生成并转义过的摘要，避免集合行另维护一套参数与状态口径。
+  summary.innerHTML = latestSummary.innerHTML;
+  // 运行中时在工具名前面加活动前缀（探索中 / 工作中），让折叠行一眼看出「在干活」。
+  if (running) {
+    const phase = EXPLORE_TOOLS.has(latest.dataset.toolName ?? '') ? t('status.toolPhaseExplore') : t('status.toolPhaseWork');
+    summary.querySelector('.tool-name')?.insertAdjacentHTML('beforebegin', `<span class="tool-phase">${escapeHtml(phase)}</span>`);
   }
-  const phrase = clip([...counts].map(([label, n]) => (n > 1 ? `${label} ×${n}` : label)).join(' · '), 64);
-  const current = running.find((entry) => entry.dataset.toolLabel);
-  let meta: string;
-  if (running.length) {
-    meta = `<span class="tool-dot"></span>${entries.length - running.length}/${entries.length} · ${escapeHtml(current?.dataset.toolLabel ?? t('status.toolGeneric'))}…`;
-  } else {
-    const startedAt = Number(group.dataset.startTime ?? 0);
-    const elapsed = startedAt && group.dataset.hadRunning === '1' ? Date.now() - startedAt : null;
-    const timing = elapsed !== null && elapsed >= 1000 ? `${(elapsed / 1000).toFixed(1)}s · ` : '';
-    meta = `${timing}${t('tool.groupItems', { n: entries.length })}`;
-  }
-  const summary = group.querySelector('summary') as HTMLElement;
-  summary.innerHTML = `<span class="tool-chevron" data-icon="chevron-right"></span>
-  <span class="tool-kind" data-icon="wrench"></span>
-  <span class="tool-name">${running.length ? t('status.runningToolGeneric') : t('status.ranTools', { n: entries.length })}</span>
-  ${phrase ? `<span class="tool-target" title="${escapeHtml(phrase)}">${escapeHtml(phrase)}</span>` : ''}
-  <span class="tool-meta">${meta}</span>`;
-  mountIcons(summary);
-  group.classList.toggle('tool-group-running', running.length > 0);
+  group.classList.toggle('tool-group-running', running);
+  group.classList.toggle('tool-group-failed', latest.classList.contains('tool-failed'));
 }
 
 /** 文件改动的 diff 视图文案（每次渲染时按当前语言取，切语言即时生效）。 */
@@ -3128,6 +3120,8 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
 
   entry.className = `tool-entry ${completed ? 'tool-done' : 'tool-running'}${hasDetail ? '' : ' tool-empty'}${failed ? ' tool-failed' : ''}`;
   entry.dataset.toolLabel = meta.label;
+  // 原始工具名：集合行的活动前缀（探索中/工作中）按它分类，不能用翻译后的 label。
+  entry.dataset.toolName = name;
   // 联动入口：agent 跑过的命令可以一键回填到终端面板（不回车，等用户确认）。
   // 只给 run_command：其他工具没有「一条能在 shell 里重跑的命令」。
   const fillCommand = completed && name === 'run_command' ? runCommandOf(args) : '';
@@ -3149,16 +3143,14 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
   ${fillCommand ? `<button class="tool-fill" type="button" data-terminal-fill="${escapeHtml(fillCommand)}" title="${escapeHtml(t('terminal.fill'))}" aria-label="${escapeHtml(t('terminal.fill'))}">${icon('terminal')}</button>` : ''}
 </summary>`;
   mountIcons(entry);
-  // 折叠优先：完成即收起。运行中的行也默认收起（用户手动展开过则保留其状态）。
-  // 例外两条：①文件编辑带 diff —— 终端里 diff 是直接铺在正文里的，收起等于让用户再点一次；
-  // ②运行中的子 agent —— 它有进度行在长，收起就看不到「正在干什么」，与静止的卡片没区别。
-  // 「干净会话」下①不再成立：diff 不自动铺开，用户想看再点（改动量 +N/-N 仍在折叠行上）。
+  // 折叠优先：运行中的子任务也默认收起，内部进度由用户点击展开后查看。
+  // 唯一例外是文件编辑带 diff —— 终端里 diff 是直接铺在正文里的，收起等于让用户再点一次；
+  // 「干净会话」下该例外不成立：diff 不自动铺开，用户想看再点（改动量 +N/-N 仍在折叠行上）。
   //
   // 失败的调用**也**默认收起：失败已经在折叠行上标出来了（tool-failed 的红色「失败」标签），
   // 再自动展开就会在一串调用里突然铺开一大块错误文本，把「一次工具调用 = 一行」的节奏打散；
   // 想看原因点一下即可，与其他工具完全一致。这里只需要保持一致的收起行为。
   if (completed) entry.open = Boolean(diff) && !cleanRunMode;
-  else if (name === 'sub-agent' && view) entry.open = true;
   // detail 必须在 open 定下来之后再交出去：已展开的块要立刻插进 DOM，
   // 折叠的块只留构建器等 toggle（见上方 detailBuilders 注释）。
   setToolDetail(entry, detailBuilder);

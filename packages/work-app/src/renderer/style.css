@@ -1819,7 +1819,11 @@ textarea::placeholder { color: var(--text-subtle); }
 .tool-group > summary:hover { background: var(--color-paper-3); }
 .tool-group .tool-kind { color: var(--color-subtle); }
 .tool-group.tool-group-running .tool-kind { color: var(--color-running); }
+.tool-group.tool-group-failed .tool-kind { color: var(--color-fail); }
 .tool-group .tool-name { color: var(--color-ink-soft); }
+/* 集合行运行中的活动前缀（探索中 / 工作中）：压在最新工具名前面，比工具名再淡一档。 */
+.tool-group .tool-phase { flex: 0 0 auto; color: var(--color-running); font-family: var(--font-body); font-size: var(--text-xs); font-weight: 500; }
+.tool-group .tool-phase::after { content: '·'; margin-left: 6px; color: var(--color-rule); }
 /* 展开区:左细线示意"这些行是一组",内部工具卡保持原样但行距收紧 */
 .tool-group-body { margin: 2px 0 var(--space-2xs) 0; padding-left: 21px; display: flex; flex-direction: column; }
 .tool-group-body .tool-entry { margin: 2px 0; }
