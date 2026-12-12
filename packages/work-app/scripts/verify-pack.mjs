@@ -183,7 +183,21 @@ check(embeddingNative.some((file) => file.includes(`${path.sep}${process.platfor
 check(embeddingNative.every((file) => file.includes(`${path.sep}${process.platform}${path.sep}`)),
   '图谱检索运行库只包含目标平台');
 
-// ── 4. 宿主冒烟：必须在仓库外拉起，否则缺包会被上层 node_modules 掩盖 ──
+// ── 4. 手机接入：内嵌服务与静态页面必须真的进包（asar 内，随 @mocode/mobile-app 依赖）──
+console.log('\n手机接入');
+try {
+  const asar = createRequire(import.meta.url)('@electron/asar');
+  const entries = asar.listPackage(appAsar).map((entry) => entry.replace(/\\/g, '/'));
+  for (const needle of ['node_modules/@mocode/mobile-app/dist/server.js', 'node_modules/@mocode/mobile-app/web/index.html', 'node_modules/@mocode/mobile-app/web/app.js', 'node_modules/@mocode/mobile-app/web/shared/conversation.js', 'node_modules/@mocode/mobile-app/web/shared/conversation.css']) {
+    check(entries.some((entry) => entry.endsWith(needle)), `手机服务已进包：${needle}`);
+  }
+} catch (error) {
+  bad(`无法检查手机服务是否进包：${error instanceof Error ? error.message : String(error)}`);
+}
+const mobileApk = path.join(resources, 'mobile', 'MoCode.apk');
+check(existsSync(mobileApk) && statSync(mobileApk).size > 100_000, 'Android APK 已进包且非空');
+
+// ── 5. 宿主冒烟：必须在仓库外拉起，否则缺包会被上层 node_modules 掩盖 ──
 if (skipSmoke) {
   console.log('\n宿主冒烟：已跳过（--skip-smoke）');
 } else {

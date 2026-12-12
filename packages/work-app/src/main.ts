@@ -4,6 +4,7 @@ import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nat
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +40,7 @@ import { tMain } from './i18n/main.js';
 import { panelPartitionFor } from './browser-panel.js';
 import { BrowserHost, denySessionPermissions, validatePanelUrl } from './browser-host.js';
 import { TerminalHost } from './terminal-host.js';
+import { MobileServer, type MobileTaskSummary } from '@mocode/mobile-app/server';
 import {
   cancelVoiceDownload,
   downloadVoiceModel,
@@ -487,6 +489,12 @@ function pushRenderer(channel: string, payload: unknown): void {
   const w = windowRef;
   if (w && !w.isDestroyed() && !w.webContents.isDestroyed()) {
     w.webContents.send(channel, payload);
+  }
+  // 手机网页端与桌面吃同一份事件流：这里就是双向同步的「桌面→手机」半边。
+  if (mobileServer) {
+    if (channel === 'work:agent-event') mobileServer.broadcast('agent-event', payload);
+    else if (channel === 'work:state') mobileServer.broadcast('state', payload);
+    else if (channel === 'work:supervisor-state') mobileServer.broadcast('supervisor', payload);
   }
 }
 function broadcastState(): void { pushRenderer('work:state', state); desktopPet.update(state.tasks); }
@@ -2532,6 +2540,7 @@ function handleSupervisorCommand(task: TaskRecord, value: Record<string, unknown
         )
       : [];
     taskRecovery(id).user(prompt, attachments);
+    broadcastUserPrompt(id, value, prompt, attachments);
     task.status = 'running';
     task.lastError = undefined;
     saveState();
@@ -2735,8 +2744,237 @@ function providerHostOf(raw: string): string {
   return parts.join('.');
 }
 
+/**
+ * 统一指令入口：桌面渲染层与手机网页端共用（run/cancel/approval/排队/撤回）。
+ * 从 ipcMain.on('work:agent-send') 原样抽出，语义不变。
+ */
+function handleAgentSend(value: Record<string, unknown>): void {
+  const id = typeof value.id === 'string' ? value.id : randomUUID();
+  const task = taskById(id);
+  if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
+  // Super Agent 任务走自己的实例。识别依据是任务记录，不是客户端临时传的字段。
+  const wantsSupervisor = task.executionMode === 'supervisor' || value.executionMode === 'supervisor';
+  if (wantsSupervisor && !handleSupervisorCommand(task, value)) return;
+  // 停止指令落到「还没有 agent 实例」的任务上：就地收敛成已停止并回一条 run_aborted。
+  if (value.type === 'cancel' && !agents.has(id)) {
+    if (task.status === 'running' || task.status === 'waiting') {
+      task.status = 'cancelled';
+      markTaskActivity(task);
+      saveState();
+      broadcastState();
+    }
+    const aborted = { type: 'event', event: 'run_aborted', requestId: id, payload: {} };
+    recordRecoveryEvent(id, aborted);
+    pushRenderer('work:agent-event', aborted);
+    return;
+  }
+  if (value.type === 'user_message') {
+    task.updatedAt = new Date().toISOString();
+    saveState();
+    broadcastState();
+    return;
+  }
+  if (value.type === 'drop_next_turn') {
+    const retracted = Number(value.userIndex);
+    if (Number.isInteger(retracted) && retracted >= 0) taskRecovery(id).dropUser(retracted);
+    const live = agents.get(id);
+    if (!live) return;
+    return void live.send({ type: 'drop_next_turn', id, index: Number(value.index) || 0 });
+  }
+  if (value.type === 'run') {
+    const regenerate = value.regenerate === true;
+    const userIndex = Number(value.userIndex);
+    if (regenerate && Number.isInteger(userIndex) && userIndex >= 0) {
+      const rolled = rollbackSession(task, userIndex);
+      if (!rolled.ok) { reportTaskError(id, rolled.message ?? tMain('main.rollback.noHistory')); return; }
+      const previousAgent = agents.get(id);
+      if (previousAgent) { previousAgent.stop(); agents.delete(id); }
+      taskRecovery(id).regenerate(userIndex);
+    } else if (typeof value.prompt === 'string') {
+      const attachments = Array.isArray(value.attachments)
+        ? value.attachments.filter((item): item is RecoveryAttachment => !!item && typeof item.name === 'string' && (typeof item.dataUrl === 'string' || typeof item.text === 'string'))
+        : [];
+      taskRecovery(id).user(value.prompt, attachments);
+      broadcastUserPrompt(id, value, value.prompt, attachments);
+    }
+    task.status = 'running';
+    task.lastError = undefined;
+    saveState();
+    broadcastState();
+  }
+  // run / compact 就地补实例（懒启动 host）；只有 approval 必须打到原来那个 host 上。
+  const agent = agents.get(id) ?? (value.type === 'approval' ? null : ensureAgent(task));
+  if (!agent) { reportTaskError(id, tMain('main.task.notRunning')); return; }
+  const { regenerate: _regenerate, userIndex: _userIndex, ...rest } = value;
+  const command: Record<string, unknown> = { ...rest, id };
+  void agent.send(command as HostCommand);
+}
+
+/**
+ * 跨端回显用户消息：气泡此前只在发送端本地画，其它端要等重放恢复日志才看得到。
+ * 这里只广播不落盘（user 记录刚写过，再落就重了）；发送端按 clientId 跳过自己的回声。
+ */
+function broadcastUserPrompt(taskId: string, value: Record<string, unknown>, text: string, attachments: RecoveryAttachment[]): void {
+  pushRenderer('work:agent-event', {
+    type: 'event', event: 'user_prompt', requestId: taskId,
+    payload: {
+      text, attachments,
+      clientId: typeof value.clientId === 'string' ? value.clientId : '',
+      ...(value.delivery === 'next-turn' ? { delivery: 'next-turn' } : {}),
+    },
+  });
+}
+
+/** 新建任务：桌面「+」与手机「新建会话」共用。 */
+function createTaskRecord(title: string, projectId?: string, executionMode?: 'single' | 'supervisor'): { state: StoredState; task: TaskRecord } {
+  const now = new Date().toISOString();
+  let targetProjectId: string;
+  if (typeof projectId === 'string') {
+    targetProjectId = projectId && state.projects.some((item) => item.id === projectId) ? projectId : '';
+  } else {
+    targetProjectId = selectedProject().id;
+  }
+  const task: TaskRecord = {
+    id: randomUUID(), projectId: targetProjectId, title: title.slice(0, 160), status: 'queued',
+    createdAt: now, updatedAt: now, changedFiles: [],
+    ...(executionMode === 'supervisor' ? { executionMode: 'supervisor' as const } : {}),
+  };
+  discardEmptyDrafts(task.id);
+  state.tasks.unshift(task); state.selectedTaskId = task.id;
+  if (targetProjectId) state.selectedProjectId = targetProjectId;
+  saveState(); broadcastState();
+  if (task.executionMode === 'supervisor') ensureSupervisorAgent(task);
+  else ensureAgent(task);
+  return { state, task };
+}
+
+/** 这台机器上跑过 mocode 的目录（已打开的空间 + 全局注册表）；桌面斜杠菜单与手机侧栏共用。 */
+function listAllWorkspaces(): { name: string; root: string; id: string }[] {
+  const byRoot = new Map<string, { name: string; root: string; id: string }>();
+  const add = (root: string, name?: string, id?: string): void => {
+    if (!root || !existsSync(root) || isNoiseWorkspace(root)) return;
+    const resolved = path.resolve(root);
+    const key = resolved.toLowerCase();
+    if (!byRoot.has(key)) byRoot.set(key, { name: name || path.basename(resolved) || resolved, root: resolved, id: id ?? key });
+  };
+  for (const project of state.projects) add(project.root, project.name, project.id);
+  for (const entry of readWorkspaceRegistry()) add(entry.root, entry.name);
+  return [...byRoot.values()].sort((left, right) => left.name.localeCompare(right.name));
+}
+
+/**
+ * 接管一条终端历史会话：在对应空间里建一个绑定该 sessionId 的任务。
+ * 归档恢复与手机点开历史会话都走这里。
+ */
+async function adoptSession(payload: { projectId?: unknown; sessionId?: unknown; title?: unknown; createdAt?: string; updatedAt?: string }): Promise<Record<string, unknown>> {
+  const projectId = typeof payload?.projectId === 'string' ? payload.projectId : '';
+  const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+  const project = projectId === '__scratch__' ? scratchProject() : state.projects.find((item) => item.id === projectId);
+  if (!project || !SESSION_DIR_RE.test(sessionId)) return { ok: false, message: tMain('main.task.projectNotExist') };
+  const taskProjectId = projectId === '__scratch__' ? '' : projectId;
+  const existing = state.tasks.find((task) => task.projectId === taskProjectId && task.sessionId === sessionId);
+  if (existing) {
+    discardEmptyDrafts(existing.id);
+    state.selectedTaskId = existing.id;
+    saveState(); broadcastState();
+    return { ok: true, state, task: existing, ...await currentTaskWorkspace(existing) };
+  }
+  const meta = listProjectSessions(project.root, 400).find((item) => item.id === sessionId);
+  const now = new Date().toISOString();
+  const title = typeof payload?.title === 'string' && payload.title.trim()
+    ? payload.title.trim().slice(0, 160)
+    : (meta?.firstUser?.replace(/\s+/g, ' ').trim().slice(0, 60) || sessionId);
+  const task: TaskRecord = {
+    id: randomUUID(), projectId: taskProjectId, title, status: 'completed',
+    createdAt: meta?.createdAt || (typeof payload.createdAt === 'string' ? payload.createdAt : '') || now,
+    updatedAt: meta?.lastActiveAt || (typeof payload.updatedAt === 'string' ? payload.updatedAt : '') || meta?.createdAt || now,
+    changedFiles: [], sessionId,
+  };
+  discardEmptyDrafts(task.id);
+  state.tasks.unshift(task);
+  state.selectedTaskId = task.id;
+  if (taskProjectId) state.selectedProjectId = taskProjectId;
+  saveState(); broadcastState();
+  // 接管不预热 host：用户可能只是想看历史，敲下第一句话时 ensureAgent 会按该会话恢复。
+  return { ok: true, state, task, ...await currentTaskWorkspace(task) };
+}
+
+let mobileServer: MobileServer | null = null;
+function mobileWebRoot(): string {
+  // 包内（asar）与开发态都走同一解析：server.js 的兄弟目录就是 web/。
+  const req = createRequire(import.meta.url);
+  const serverEntry = req.resolve('@mocode/mobile-app/server');
+  return path.join(path.dirname(serverEntry), '..', 'web');
+}
+function mobileServerFor(): MobileServer {
+  if (mobileServer) return mobileServer;
+  mobileServer = new MobileServer({
+    userDataDir: app.getPath('userData'),
+    webRoot: mobileWebRoot(),
+    host: {
+      bootstrap: () => ({
+        device: os.hostname(),
+        projects: state.projects.map((p) => ({ id: p.id, name: p.name, root: p.root })),
+        workspaces: listAllWorkspaces(),
+        tasks: state.tasks as unknown as MobileTaskSummary[],
+        selectedTaskId: state.selectedTaskId ?? null,
+      }),
+      openTask: async (taskId) => {
+        const task = taskById(taskId);
+        if (!task) return null;
+        return { ...await currentTaskWorkspace(task), projectName: workspaceForTask(task)?.name ?? '' };
+      },
+      sessions: (projectId) => {
+        const project = projectId === '__scratch__' ? scratchProject() : state.projects.find((item) => item.id === projectId);
+        return project ? listProjectSessions(project.root, 60) : [];
+      },
+      createTask: (title, projectId) => createTaskRecord(title, projectId),
+      adopt: (payload) => adoptSession(payload),
+      send: (value) => handleAgentSend(value),
+      voiceStatus: () => ({ ready: voiceModelStatus().ready }),
+      transcribe: async (samples, sampleRate) => {
+        if (!voiceModelStatus().ready) return { ok: false, message: tMain('voice.errNoModel') };
+        try {
+          // 与桌面 IPC 同口径：同步解码前先让出事件循环，别卡主进程重绘。
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          return { ok: true, text: transcribe(samples, sampleRate) };
+        } catch (error) {
+          console.error('[voice] mobile transcribe failed:', error);
+          return { ok: false, message: tMain('voice.errTranscribe') };
+        }
+      },
+    },
+  });
+  return mobileServer;
+}
+
 function installIpc(): void {
   ipcMain.handle('work:get-state', () => state);
+  ipcMain.handle('work:mobile-pair', async () => {
+    try { return { ok: true, ...await mobileServerFor().pair() }; }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  });
+  ipcMain.handle('work:mobile-pair-for-address', async (_event, address: string) => {
+    if (typeof address !== 'string' || !/^\d+\.\d+\.\d+\.\d+$/.test(address)) return { ok: false, message: 'invalid address' };
+    try { return { ok: true, ...await mobileServerFor().pair(address) }; }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  });
+  ipcMain.handle('work:mobile-pair-status', () => (mobileServer ? mobileServer.status() : { running: false }));
+  ipcMain.handle('work:mobile-revoke', async () => {
+    try { return { ok: true, ...await mobileServerFor().revoke() }; }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  });
+  ipcMain.handle('work:mobile-stop', () => { mobileServer?.stop(); mobileServer = null; return { ok: true }; });
+  ipcMain.handle('work:mobile-apk', () => {
+    const candidates = [
+      app.isPackaged ? path.join(process.resourcesPath, 'mobile', 'MoCode.apk') : '',
+      path.join(__dirname, '..', '..', 'mobile-app', 'release', 'MoCode.apk'),
+    ].filter(Boolean);
+    const target = candidates.find((candidate) => existsSync(candidate));
+    if (!target) return { ok: false, message: 'MoCode.apk is missing from this installation.' };
+    shell.showItemInFolder(target);
+    return { ok: true, path: target };
+  });
   ipcMain.handle('work:schedule-list', () => allDesktopSchedules());
   ipcMain.handle('work:schedule-save', (_event, payload: Record<string, unknown>) => {
     // projectId 允许为空串 = 不绑定工作空间；只校验填进来的那个 id 真的存在。
@@ -2801,28 +3039,8 @@ function installIpc(): void {
   // 界面不再提供任何切换（两套 Host 不共享 history，中途换内核会让上下文错位）。
   // 这类任务的 projectId 恒为 ''（无工作空间）：Super Agent 的落点是它派活的那些隔离 lane，
   // 自己不需要一个 cwd 会话目录，落 scratch 只为满足 host 的 cwd 约定。
-  ipcMain.handle('work:create-task', async (_event, title: string, projectId?: string, executionMode?: 'single' | 'supervisor') => {
-    const now = new Date().toISOString();
-    let targetProjectId: string;
-    if (typeof projectId === 'string') {
-      targetProjectId = projectId && state.projects.some((item) => item.id === projectId) ? projectId : '';
-    } else {
-      targetProjectId = selectedProject().id;
-    }
-    const task: TaskRecord = {
-      id: randomUUID(), projectId: targetProjectId, title: title.slice(0, 160), status: 'queued',
-      createdAt: now, updatedAt: now, changedFiles: [],
-      ...(executionMode === 'supervisor' ? { executionMode: 'supervisor' as const } : {}),
-    };
-    // 新建即意味着「上一个空草稿没人要了」：连点两个空间的 + 不该在两个空间下各留一条空任务。
-    discardEmptyDrafts(task.id);
-    state.tasks.unshift(task); state.selectedTaskId = task.id;
-    if (targetProjectId) state.selectedProjectId = targetProjectId;
-    saveState(); broadcastState();
-    if (task.executionMode === 'supervisor') ensureSupervisorAgent(task);
-    else ensureAgent(task);
-    return { state, task };
-  });
+  ipcMain.handle('work:create-task', async (_event, title: string, projectId?: string, executionMode?: 'single' | 'supervisor') =>
+    createTaskRecord(title, projectId, executionMode));
   /**
    * 关联 / 解除任务的工作空间 —— 「任务」与「空间」两个分组之间的唯一通路。
    * projectId 传 '' = 纯任务（落到 userData/scratch）；传项目 id = 归入该空间。
@@ -3169,18 +3387,7 @@ function installIpc(): void {
    * 为什么不让渲染层自己读注册表：注册表在用户主目录（`~/.mocode/workspaces.jsonl`），
    * 渲染进程既没有 fs 权限，也不该有一份自己的路径解析逻辑。
    */
-  ipcMain.handle('work:workspaces', () => {
-    const byRoot = new Map<string, { name: string; root: string }>();
-    const add = (root: string, name?: string): void => {
-      if (!root || !existsSync(root) || isNoiseWorkspace(root)) return;
-      const resolved = path.resolve(root);
-      const key = resolved.toLowerCase();
-      if (!byRoot.has(key)) byRoot.set(key, { name: name || path.basename(resolved) || resolved, root: resolved });
-    };
-    for (const project of state.projects) add(project.root, project.name);
-    for (const entry of readWorkspaceRegistry()) add(entry.root, entry.name);
-    return [...byRoot.values()].sort((left, right) => left.name.localeCompare(right.name));
-  });
+  ipcMain.handle('work:workspaces', () => listAllWorkspaces());
   /**
    * 侧栏内联区要用的「每个空间最近几条会话」——一次 IPC 批量取回。
    *
@@ -3222,45 +3429,7 @@ function installIpc(): void {
     return project && SESSION_DIR_RE.test(sessionId) ? { project, projectId, sessionId } : null;
   }
 
-  /**
-   * 接管一条终端历史会话：在对应空间里建一个绑定该 sessionId 的任务。
-   * 归档恢复也走这里，确保恢复后就是可打开、可继续对话的同一条会话。
-   */
-  const adoptSession = async (payload: { projectId?: unknown; sessionId?: unknown; title?: unknown; createdAt?: string; updatedAt?: string }) => {
-    const projectId = typeof payload?.projectId === 'string' ? payload.projectId : '';
-    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
-    const project = projectId === '__scratch__' ? scratchProject() : state.projects.find((item) => item.id === projectId);
-    if (!project || !SESSION_DIR_RE.test(sessionId)) return { ok: false, message: tMain('main.task.projectNotExist') };
-    const taskProjectId = projectId === '__scratch__' ? '' : projectId;
-    const existing = state.tasks.find((task) => task.projectId === taskProjectId && task.sessionId === sessionId);
-    if (existing) {
-      // 接管一条已有会话 = 离开当前那个空草稿，把它收走。
-      discardEmptyDrafts(existing.id);
-      state.selectedTaskId = existing.id;
-      saveState(); broadcastState();
-      return { ok: true, state, task: existing, ...await currentTaskWorkspace(existing) };
-    }
-    const meta = listProjectSessions(project.root, 400).find((item) => item.id === sessionId);
-    const now = new Date().toISOString();
-    const title = typeof payload?.title === 'string' && payload.title.trim()
-      ? payload.title.trim().slice(0, 160)
-      : (meta?.firstUser?.replace(/\s+/g, ' ').trim().slice(0, 60) || sessionId);
-    const task: TaskRecord = {
-      id: randomUUID(), projectId: taskProjectId, title, status: 'completed',
-      // 排序键沿用该会话自己的最后活动时间，**不是 now**：接管只是「打开看一眼」，
-      // 用 now 会把一条几个月前的旧会话顶到正在跑的任务上面（用户报的就是这个）。
-      createdAt: meta?.createdAt || (typeof payload.createdAt === 'string' ? payload.createdAt : '') || now,
-      updatedAt: meta?.lastActiveAt || (typeof payload.updatedAt === 'string' ? payload.updatedAt : '') || meta?.createdAt || now,
-      changedFiles: [], sessionId,
-    };
-    discardEmptyDrafts(task.id);
-    state.tasks.unshift(task);
-    state.selectedTaskId = task.id;
-    if (taskProjectId) state.selectedProjectId = taskProjectId;
-    saveState(); broadcastState();
-    // 接管不预热 host：用户可能只是想看历史，敲下第一句话时 ensureAgent 会按该会话恢复。
-    return { ok: true, state, task, ...await currentTaskWorkspace(task) };
-  };
+  // 接管逻辑已抽到模块级 adoptSession（手机点开历史会话同源），这里只接 IPC。
   ipcMain.handle('work:adopt-session', (_event, payload: { projectId?: unknown; sessionId?: unknown; title?: unknown }) => adoptSession(payload));
 
   ipcMain.handle('work:archived-sessions', () =>
@@ -3847,84 +4016,7 @@ function installIpc(): void {
     const bounds = targetWindow.getBounds();
     submenu.popup({ window: targetWindow, x: bounds.x + Math.round(clientX), y: bounds.y + Math.round(clientY) });
   });
-  ipcMain.on('work:agent-send', (_event, value: Record<string, unknown>) => {
-    const id = typeof value.id === 'string' ? value.id : randomUUID();
-    const task = taskById(id);
-    if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
-    // Super Agent 任务走自己的实例。识别依据是任务记录，不是渲染层临时传的字段：
-    // 重开应用后渲染层早就忘了上次选过什么，而任务记录里的 executionMode 一直在。
-    const wantsSupervisor = task.executionMode === 'supervisor' || value.executionMode === 'supervisor';
-    if (wantsSupervisor && !handleSupervisorCommand(task, value)) return;
-    // 停止指令落到「还没有 agent 实例」的任务上：就地收敛成已停止并回一条 run_aborted，
-    // 不为一条「停止」冷启动一个 host，也不能什么都不做（界面会一直停在运行态）。
-    if (value.type === 'cancel' && !agents.has(id)) {
-      if (task.status === 'running' || task.status === 'waiting') {
-        task.status = 'cancelled';
-        markTaskActivity(task);
-        saveState();
-        broadcastState();
-      }
-      const aborted = { type: 'event', event: 'run_aborted', requestId: id, payload: {} };
-      recordRecoveryEvent(id, aborted);
-      pushRenderer('work:agent-event', aborted);
-      return;
-    }
-    // 用户消息提交与 run 执行分开：运行中发送的消息先排队，置顶时间必须记在点击发送时，
-    // 不能等稍后出队。此控制事件仅更新排序键，不转发给 host，也不改变任务运行状态。
-    if (value.type === 'user_message') {
-      task.updatedAt = new Date().toISOString();
-      saveState();
-      broadcastState();
-      return;
-    }
-    // 撤回一条排在下一轮的消息：这条从没执行过，所以恢复日志里那条 user 记录也要摘掉 ——
-    // 否则重启后回放会凭空长出一条用户从没让它跑过的话。只摘这一条，不用 truncate：
-    // 后面还排着别的消息时，截断会把它们一起砍掉。
-    if (value.type === 'drop_next_turn') {
-      // 没有实例 = 那个 host 的排队队列本来就是空的，没有可摘的；不能为一次撤回冷启动一个 host。
-      const live = agents.get(id);
-      if (!live) {
-        // 恢复日志仍要摘：界面上的那条已经撤掉了，别让它重启后诈尸。
-        const retracted = Number(value.userIndex);
-        if (Number.isInteger(retracted) && retracted >= 0) taskRecovery(id).dropUser(retracted);
-        return;
-      }
-      const retracted = Number(value.userIndex);
-      if (Number.isInteger(retracted) && retracted >= 0) taskRecovery(id).dropUser(retracted);
-      return void live.send({ type: 'drop_next_turn', id, index: Number(value.index) || 0 });
-    }
-    if (value.type === 'run') {
-      const regenerate = value.regenerate === true;
-      const userIndex = Number(value.userIndex);
-      if (regenerate && Number.isInteger(userIndex) && userIndex >= 0) {
-        // host 协议只认识普通 run：先在主进程裁掉目标用户轮及其旧回答，再让 run 重新追加
-        // 同一条用户消息。只裁 UI 日志会让旧 assistant/tool 留在 host，续跑还会重复 user。
-        const rolled = rollbackSession(task, userIndex);
-        if (!rolled.ok) { reportTaskError(id, rolled.message ?? tMain('main.rollback.noHistory')); return; }
-        const previousAgent = agents.get(id);
-        if (previousAgent) { previousAgent.stop(); agents.delete(id); }
-        // UI 日志保留目标 user（renderer 没有删它），与磁盘会话的“删除后重发”殊途同归。
-        taskRecovery(id).regenerate(userIndex);
-      } else if (typeof value.prompt === 'string') {
-        const attachments = Array.isArray(value.attachments)
-          ? value.attachments.filter((item): item is RecoveryAttachment => !!item && typeof item.name === 'string' && (typeof item.dataUrl === 'string' || typeof item.text === 'string'))
-          : [];
-        taskRecovery(id).user(value.prompt, attachments);
-      }
-      task.status = 'running';
-      // 上一次的失败原因就此作废，否则侧栏会挂着「上次运行未正常结束」而状态却是正在运行。
-      task.lastError = undefined;
-      saveState();
-      broadcastState();
-    }
-    // 关键：这条指令绝不能因为「表里没有实例」被丢掉。run / compact 就地补实例（懒启动 host）；
-    // 只有 approval 必须打到原来那个 host 上（那个 host 才有等待中的审批）。
-    const agent = agents.get(id) ?? (value.type === 'approval' ? null : ensureAgent(task));
-    if (!agent) { reportTaskError(id, tMain('main.task.notRunning')); return; }
-    const { regenerate: _regenerate, userIndex: _userIndex, ...rest } = value;
-    const command: Record<string, unknown> = { ...rest, id };
-    void agent.send(command as HostCommand);
-  });
+  ipcMain.on('work:agent-send', (_event, value: Record<string, unknown>) => handleAgentSend(value));
   /**
    * 面板命令（会话 / 回滚 / 改动 / 用量 / 记忆 / 设置）。
    *
@@ -4280,6 +4372,11 @@ app.whenReady().then(async () => {
   // 隐藏菜单栏 ≠ 卸载应用菜单：后者会带走标准复制/粘贴快捷键与菜单行为。
   Menu.setApplicationMenu(appMenu);
   state = await loadState();
+  // 已配对过的手机：启动即静默恢复服务（复用 token+端口），电脑重启后手机自动重连，
+  // 不需要用户再进「手机接入」页点一次。失败静默 —— 页面里手动生成二维码仍是兜底。
+  if (existsSync(path.join(app.getPath('userData'), 'mobile-pair.json'))) {
+    void mobileServerFor().pair().catch(() => { /* 端口被占等异常留给页面手动重试 */ });
+  }
   // 存量数据修正：旧版接管历史会话时把 updatedAt 写成 now（真机上还成批写坏），
   // 于是「点开看一眼」的旧会话会长期霸占置顶区。启动时用会话文件的 mtime 对账一次。
   try { repairTaskSortKeys(); } catch { /* 修不了就按原数据渲染，排序本身已不再依赖这次修正 */ }
@@ -4378,10 +4475,12 @@ app.on('child-process-gone', (_event, details) => {
 let hostsStoppedForQuit = false;
 let stoppingHostsForQuit = false;
 app.on('before-quit', (event) => {
-  if (hostsStoppedForQuit || agents.size === 0) return;
+  if (hostsStoppedForQuit || (agents.size === 0 && !mobileServer)) return;
   event.preventDefault();
   if (stoppingHostsForQuit) return;
   stoppingHostsForQuit = true;
+  mobileServer?.stop();
+  mobileServer = null;
   void Promise.allSettled([...agents.values()].map((agent) => agent.stop())).then(() => {
     hostsStoppedForQuit = true;
     app.quit();

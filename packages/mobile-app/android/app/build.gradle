@@ -1,0 +1,43 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.mocode.mobile'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'com.mocode.mobile'
+        minSdk 26
+        targetSdk 36
+        versionCode 5
+        versionName '1.1.1'
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('MOCODE_RELEASE_KEYSTORE') ?: '../../../.mocode/android-tools/mocode-upload.jks')
+            storePassword System.getenv('KEYSTORE_PASSWORD') ?: ''
+            keyAlias 'mocode'
+            keyPassword System.getenv('KEYSTORE_PASSWORD') ?: ''
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.zxing:core:3.5.3'
+}

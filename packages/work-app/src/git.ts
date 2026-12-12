@@ -92,6 +92,9 @@ function runGit(root: string, args: string[]): Promise<GitResult> {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
       timeout: 20_000,
+      // 中文版 Windows 上 git 的本地化报错是 GBK，按 utf8 解码会变乱码把真错误吞掉；
+      // 强制 C locale 让 git 只说英文（ASCII），任何解码都不会乱。
+      env: { ...process.env, LC_ALL: 'C' },
     }, (error, stdout, stderr) => {
       const code = typeof (error as NodeJS.ErrnoException | null)?.code === 'number'
         ? Number((error as NodeJS.ErrnoException).code)
@@ -842,7 +845,8 @@ function escapeGlob(relative: string): string {
 /** 需要往 stdin 灌数据的 git 调用（check-ignore --stdin）。runGit 只覆盖一次性参数。 */
 function runGitWithInput(root: string, args: string[], input: string): Promise<GitResult> {
   return new Promise((resolve) => {
-    const child = spawn('git', args, { cwd: root, windowsHide: true });
+    // 同 runGit：C locale 避免 GBK 报错被 utf8 解成乱码。
+    const child = spawn('git', args, { cwd: root, windowsHide: true, env: { ...process.env, LC_ALL: 'C' } });
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');

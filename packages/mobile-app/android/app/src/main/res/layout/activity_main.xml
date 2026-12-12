@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <WebView
+        android:id="@+id/webview"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:id="@+id/offline"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:padding="32dp"
+        android:background="#F7F7F8"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/offline_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/offline_title"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:textColor="#1A1A1A" />
+
+        <TextView
+            android:id="@+id/offline_hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="@string/offline_hint"
+            android:textSize="14sp"
+            android:textColor="#8A8F99" />
+
+        <Button
+            android:id="@+id/retry"
+            android:layout_width="200dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="28dp"
+            android:text="@string/retry"
+            android:textColor="#FFFFFF"
+            android:backgroundTint="#4D5EF9" />
+
+        <Button
+            android:id="@+id/rescan"
+            android:layout_width="200dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="12dp"
+            android:text="@string/rescan"
+            android:textColor="#4D5EF9"
+            android:backgroundTint="#EEF0FF" />
+
+        <Button
+            android:id="@+id/paste"
+            android:layout_width="200dp"
+            android:layout_height="48dp"
+            android:layout_marginTop="12dp"
+            android:text="@string/paste_title"
+            android:textColor="#4D5EF9"
+            android:backgroundTint="#EEF0FF" />
+    </LinearLayout>
+</FrameLayout>

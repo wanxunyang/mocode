@@ -1,0 +1,35 @@
+{
+  "name": "@mocode/mobile-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-built MoCode phone web client: LAN HTTP+WS server and static UI, hosted by the desktop app.",
+  "type": "module",
+  "main": "dist/server.js",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
+  "files": [
+    "dist",
+    "web"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "ws": "8.21.0"
+  },
+  "devDependencies": {
+    "@types/qrcode": "1.5.5",
+    "@types/ws": "8.5.13",
+    "typescript": "5.7.2"
+  }
+}

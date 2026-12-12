@@ -1818,7 +1818,8 @@ textarea::placeholder { color: var(--text-subtle); }
 .tool-group > summary::marker { content: ""; }
 .tool-group > summary:hover { background: var(--color-paper-3); }
 .tool-group .tool-kind { color: var(--color-subtle); }
-.tool-group.tool-group-running .tool-kind { color: var(--color-running); }
+/* 运行中图标已由 paintToolGroup 换成 loader，这里让它真转起来（终端类工具也看得见圈）。 */
+.tool-group.tool-group-running .tool-kind { color: var(--color-running); animation: spin 1s linear infinite; }
 .tool-group.tool-group-failed .tool-kind { color: var(--color-fail); }
 .tool-group .tool-name { color: var(--color-ink-soft); }
 /* 集合行运行中的活动前缀（探索中 / 工作中）：压在最新工具名前面，比工具名再淡一档。 */
@@ -2946,6 +2947,10 @@ select.field-input { appearance: none; cursor: pointer; background-image: linear
 .mobile-notes { margin: 0; padding-left: 18px; color: var(--color-subtle); font-size: var(--text-xs); line-height: 1.7; }
 .mobile-notes li + li { margin-top: 2px; }
 .mobile-notes code { padding: 0 3px; border-radius: var(--radius-sm); background: var(--color-paper-3); font-family: var(--font-outlier); }
+.mobile-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs); margin-top: var(--space-sm); }
+.mobile-actions button { display: inline-flex; align-items: center; gap: var(--space-2xs); }
+.mobile-qr { width: 284px; max-width: 100%; margin-top: var(--space-sm); overflow: hidden; border-radius: var(--radius-md); background: #fff; }
+.mobile-qr svg { display: block; width: 100%; height: auto; }
 
 /* ── 数据面板（会话 / 回滚 / 用量 / 记忆）──
  * 与 Skills / MCP 共用 #extensions-view 整页容器，所以排版沿用 .settings-block + 自定义行。 */

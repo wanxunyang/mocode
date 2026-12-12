@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#ffffff">
+<title>MoCode</title>
+<link rel="stylesheet" href="shared/conversation.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 侧栏：空间 + 会话（豆包式抽屉） -->
+  <aside id="drawer" class="drawer">
+    <div class="drawer-head">
+      <div class="brand"><span class="brand-dot"></span><b>MoCode</b></div>
+      <button id="drawer-close" class="icon-btn" aria-label="关闭">✕</button>
+    </div>
+    <div class="device-row"><span class="device-dot" id="device-dot"></span><span id="device-name">未连接</span></div>
+    <div class="drawer-section">
+      <div class="drawer-title">空间</div>
+      <div id="space-list" class="space-list"></div>
+    </div>
+    <div class="drawer-section grow">
+      <div class="drawer-title">会话 <button id="new-task" class="mini-btn">＋ 新建</button></div>
+      <div id="task-list" class="task-list"></div>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim hidden"></div>
+
+  <!-- 主区 -->
+  <main id="main">
+    <header class="topbar">
+      <button id="menu-btn" class="icon-btn" aria-label="菜单">☰</button>
+      <div class="topbar-title">
+        <b id="chat-title">全部任务</b>
+        <span id="chat-sub" class="chat-sub"></span>
+      </div>
+      <span id="conn-pill" class="conn-pill offline">离线</span>
+    </header>
+
+    <!-- 会话流 -->
+    <section id="chat" class="chat hidden">
+      <div id="messages" class="messages"></div>
+      <div id="approval" class="approval hidden"></div>
+      <div class="composer">
+        <div id="run-banner" class="run-banner hidden"><span class="spinner"></span><span id="run-text">正在执行…</span><button id="stop-btn" class="stop-btn">停止</button></div>
+        <div id="attach-row" class="attach-row hidden"></div>
+        <div id="rec-hint" class="rec-hint hidden">正在录音，点麦克风结束</div>
+        <div class="composer-shell">
+          <textarea id="input" rows="1" placeholder="发消息，让电脑上的 MoCode 继续干活…"></textarea>
+          <div class="composer-bar">
+            <button id="attach-btn" class="tool-btn" aria-label="添加图片或文件">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <span class="composer-flex"></span>
+            <button id="mic-btn" class="tool-btn hidden" aria-label="语音输入">
+              <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            </button>
+            <button id="send-btn" class="send-btn" aria-label="发送">
+              <svg viewBox="0 0 20 20" width="19" height="19" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path d="M10 2.5 16.5 17 10 14 3.5 17Z"/><path d="M10 2.5V14" fill="none" stroke="#fff" stroke-width="1.1"/></svg>
+            </button>
+          </div>
+        </div>
+        <input id="file-input" type="file" multiple accept="image/*,text/*,.md,.json,.js,.ts,.tsx,.py,.java,.kt,.go,.rs,.c,.cpp,.h,.css,.html,.yml,.yaml,.toml,.log,.csv,.txt" hidden>
+      </div>
+    </section>
+
+    <!-- 列表页（未选中会话时） -->
+    <section id="home" class="home">
+      <div class="home-hero">
+        <div class="hero-title">这台电脑的任务</div>
+        <div class="hero-sub" id="hero-sub">连接后可查看会话、发送指令、处理审批</div>
+      </div>
+      <div id="home-list" class="home-list"></div>
+      <button id="fab" class="fab" aria-label="新建会话">＋</button>
+    </section>
+  </main>
+
+  <!-- 新建会话：选空间 -->
+  <div id="new-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-title">新建会话</div>
+      <div class="modal-sub">选择工作空间，任务会在这台电脑的该目录下执行</div>
+      <div id="new-spaces" class="new-spaces"></div>
+      <input id="new-title" class="new-title" placeholder="会话标题（可留空）">
+      <div class="modal-actions">
+        <button id="new-cancel" class="ghost-btn">取消</button>
+        <button id="new-create" class="primary-btn">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+</div>
+<script src="shared/conversation.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

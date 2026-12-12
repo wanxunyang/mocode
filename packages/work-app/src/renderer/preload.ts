@@ -89,8 +89,15 @@ contextBridge.exposeInMainWorld('mocode', {
   openPath: (target: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:open-path', target, base),
   /** 用系统默认程序打开一个文件（右键「用默认程序打开」）。 */
   openExternal: (target: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:open-external', target, base),
-  /** 用系统浏览器打开一个 http(s) 链接（手机接入的下载入口）。 */
+  /** 用系统浏览器打开一个 http(s) 链接。 */
   openUrl: (url: string): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:open-url', url),
+  // 手机接入：内嵌局域网服务的配对二维码 / 状态 / 撤销。
+  mobilePair: (): Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }> => ipcRenderer.invoke('work:mobile-pair'),
+  mobilePairStatus: (): Promise<{ running: boolean; port?: number; clients?: number; url?: string }> => ipcRenderer.invoke('work:mobile-pair-status'),
+  mobileRevoke: (): Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }> => ipcRenderer.invoke('work:mobile-revoke'),
+  mobileStop: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:mobile-stop'),
+  mobileApk: (): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:mobile-apk'),
+  mobilePairForAddress: (address: string): Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }> => ipcRenderer.invoke('work:mobile-pair-for-address', address),
   /** 解析路径：返回磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
   pathInfo: (payload: { path: string; base?: string }): Promise<{ ok: boolean; path?: string; relative?: string; message?: string }> => ipcRenderer.invoke('work:path-info', payload),
   removeProject: (projectId: string): Promise<{ state: ProjectState; removed: string } | null> => ipcRenderer.invoke('work:remove-project', projectId),

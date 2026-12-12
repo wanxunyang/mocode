@@ -8,12 +8,12 @@
   "main": "dist/main.js",
   "scripts": {
     "clean:build": "node -e \"const fs=require('node:fs'); for (const dir of ['dist','dist-preload-tmp']) fs.rmSync(dir,{recursive:true,force:true})\"",
-    "build": "npm run clean:build && tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node copy-static.mjs",
+    "build": "npm run clean:build && tsc -p tsconfig.json && tsc -p tsconfig.preload.json && node copy-static.mjs && node scripts/build-mobile-shared.mjs",
     "prestart": "npm run build:electron",
     "start": "electron dist/main.js",
     "typecheck": "tsc --noEmit",
     "check:pet": "npm run build && node scripts/check-pet.mjs",
-    "build:electron": "npm --prefix ../.. run build && npm run build",
+    "build:electron": "npm --prefix ../.. run build && npm run build --workspace @mocode/mobile-app && npm run build",
     "stage:host": "node scripts/stage-host.mjs",
     "clean:pack": "node scripts/clean-pack.mjs",
     "pack:dir": "node scripts/clean-pack.mjs dir && npm run build:electron && npm run stage:host && electron-builder --dir -c.npmRebuild=false && node scripts/verify-pack.mjs",
@@ -37,9 +37,11 @@
   },
   "dependencies": {
     "@huggingface/tokenizers": "0.2.0",
+    "@mocode/mobile-app": "0.1.0",
     "@mocode/runtime": "0.1.0",
     "dotenv": "16.0.0",
     "mammoth": "1.13.0",
+    "qrcode": "1.5.4",
     "node-pty": "^1.1.0",
     "onnxruntime-node": "1.23.2",
     "pdfjs-dist": "3.11.174",
@@ -56,6 +58,10 @@
       {
         "from": "build/mocode-ai",
         "to": "mocode-ai"
+      },
+      {
+        "from": "../mobile-app/release/MoCode.apk",
+        "to": "mobile/MoCode.apk"
       }
     ],
     "asar": true,

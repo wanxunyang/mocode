@@ -49,6 +49,17 @@ packages/work-app/build/
 /rust/target/
 /rust/target-*/
 
+# Android 构建缓存与产物：Gradle 守护进程会独占 .gradle 下的锁文件，
+# 一旦入库 git 连 hash 都会失败（Permission denied），提交整个卡死。
+# APK 发布件例外：packages/mobile-app/release/MoCode.apk 被 electron-builder
+# extraResources 引用，须入库（见 work-app/package.json build.extraResources）。
+packages/mobile-app/android/.gradle/
+packages/mobile-app/android/build/
+packages/mobile-app/android/app/build/
+packages/mobile-app/android/local.properties
+# 本地诊断临时文件
+trace_tail.txt
+
 # 编辑器与 OS 产物
 .vscode/
 .idea/

@@ -1,0 +1,1307 @@
+/* MoCode · Design Tokens v2
+ * ─────────────────────────────────────────────────────────
+ * 结构: 字体 → 排版 → 品牌色相 → 语义色(面/字/边/状态) → 间距 → 圆角 → 阴影 → 动效 → 层级
+ * 维度: data-theme = light | dark        (明度, 由「外观 · 主题」切换)
+ *        data-accent = moss|indigo|...   (色相, 由「外观 · 主题色」切换)
+ *        → 2 × 6 = 12 套外观, 全部由下面 ~20 个变量派生, 不复制色板。
+ *
+ * 三条改之前必须先读的硬约束:
+ *  1. **中文不许出现伪粗体**。仓库只打包 Geist 400/500(latin 子集), 系统雅黑只有 400/700,
+ *     于是 `font-weight: 500/600` 的中文会命中**雅黑 Bold** —— 又黑又笨, 廉价感的最大来源。
+ *     解法: 自建 "MoHan" 家族, 400~700 四档全部指向同一 Regular 字体(见下方 @font-face),
+ *     再叠 `font-synthesis: none`, 中文恒定 Regular、Latin 也不再被描边加粗。
+ *     层级改用「字号 + 颜色 + 字距」表达, 而不是靠把字加粗。
+ *  2. **--font-display 不再指向衬线**。Fraunces 只有 latin-600/700 子集, 中文回退到
+ *     Noto Serif SC / Georgia → markdown 标题变宋体。display 与 body 现为同一家族。
+ *  3. **最小字号 11px**。9px/10px 的 mono 小字 + 大写 + 大字距是"开发者工具廉价风"的
+ *     典型特征, tokens 里已无 9/10 两档, 别再把它们写回具体规则。 */
+
+/* ── 中文去伪粗字族 ───────────────────────────────────────
+ * 四档字重指向同一 Regular: 系统字族里没有 Medium 时(雅黑 / PingFang 都只有 Regular+Bold),
+ * CSS 字重匹配会把 500/600 推到 Bold。这里用 @font-face 把每一档显式绑定到 Regular 文件,
+ * 让中文在任何字重下都保持常规笔画。local() 逐台机器取系统字体,不打包、离线可用;
+ * 全部 miss 时整个家族失效,自动落到 --font-sans 后面的系统兜底栈。 */
+@font-face { font-family: "MoHan"; font-style: normal; font-weight: 400; font-display: swap; src: local("PingFang SC"), local("Microsoft YaHei UI"), local("Microsoft YaHei"), local("微软雅黑"), local("HarmonyOS Sans SC"), local("Source Han Sans SC"), local("Noto Sans SC"); }
+@font-face { font-family: "MoHan"; font-style: normal; font-weight: 500; font-display: swap; src: local("PingFang SC"), local("Microsoft YaHei UI"), local("Microsoft YaHei"), local("微软雅黑"), local("HarmonyOS Sans SC"), local("Source Han Sans SC"), local("Noto Sans SC"); }
+@font-face { font-family: "MoHan"; font-style: normal; font-weight: 600; font-display: swap; src: local("PingFang SC"), local("Microsoft YaHei UI"), local("Microsoft YaHei"), local("微软雅黑"), local("HarmonyOS Sans SC"), local("Source Han Sans SC"), local("Noto Sans SC"); }
+@font-face { font-family: "MoHan"; font-style: normal; font-weight: 700; font-display: swap; src: local("PingFang SC"), local("Microsoft YaHei UI"), local("Microsoft YaHei"), local("微软雅黑"), local("HarmonyOS Sans SC"), local("Source Han Sans SC"), local("Noto Sans SC"); }
+
+/* 打包字体:Geist / Geist Mono 只含 latin 子集(仓库内 woff2),中文自动落到 MoHan。 */
+:root {
+  /* ── Type ───────────────────────────────────────────────
+   * 界面字体 = 系统 UI 字体的观感 + 打包字体的一致性:
+   *   Latin/数字 → Geist(打包, 400/500 两档真实字重)
+   *   中文       → MoHan(去伪粗) → 系统雅黑 UI / 苹方
+   * 这比"直接 system-ui"更可控,又比"纯打包字体"更贴近本机标准字体。 */
+  --font-sans: "Geist", "MoHan", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: "Geist Mono", "MoHan", ui-monospace, "Cascadia Mono", "Sarasa Mono SC", Consolas, monospace;
+  /* display 与 sans 同族:没有打包 Fraunces 的 400 档,中文标题会掉进衬线(宋体)。
+     标题层级由字号/字距/颜色承担,不靠换字族。 */
+  --font-display: var(--font-sans);
+  --font-body: var(--font-sans);
+  --font-outlier: var(--font-mono);
+
+  /* ── Brand hue · 主题色 ────────────────────────────────
+   * 只换色相与彩度,整套 accent 由这两个变量派生(data-accent 覆盖之)。 */
+  --brand-h: 158;
+  --brand-c: 0.098;
+
+  /* ── Colour · light(默认浅色) ───────────────────────── */
+  /* 面:content = 纸(主区), app = 框架(侧栏/顶栏), raised = 卡片, sunken = 凹陷(代码块) */
+  --surface-content: oklch(100% 0 0);
+  --surface-app: oklch(97.2% 0.004 var(--brand-h));
+  --surface-raised: oklch(100% 0 0);
+  --surface-sunken: oklch(97.4% 0.003 var(--brand-h));
+  --surface-hover: oklch(94.6% 0.006 var(--brand-h));
+  --surface-press: oklch(92.4% 0.008 var(--brand-h));
+
+  /* 文字:四级就够,别再发明第五级 */
+  --text-strong: oklch(21% 0.01 var(--brand-h));
+  --text-default: oklch(33% 0.012 var(--brand-h));
+  --text-muted: oklch(50% 0.012 var(--brand-h));
+  --text-subtle: oklch(63% 0.01 var(--brand-h));
+
+  /* 边:三档。subtle 用于面与面的分隔,default 用于控件描边 */
+  --border-subtle: oklch(93% 0.005 var(--brand-h));
+  --border-default: oklch(89.5% 0.006 var(--brand-h));
+  --border-strong: oklch(79% 0.01 var(--brand-h));
+
+  /* 品牌色:accent 实底(按钮/指示), soft 浅底(选中态), ink 浅底上的文字 */
+  --color-accent: oklch(48% var(--brand-c) var(--brand-h));
+  --color-accent-hover: oklch(42% var(--brand-c) var(--brand-h));
+  --color-accent-ink: oklch(38% calc(var(--brand-c) * 0.9) var(--brand-h));
+  --color-accent-soft: oklch(96% 0.032 var(--brand-h));
+  --color-accent-ring: oklch(48% var(--brand-c) var(--brand-h) / 0.16);
+  --color-focus: oklch(48% var(--brand-c) var(--brand-h));
+  --color-scrim: oklch(20% 0.01 var(--brand-h) / 0.32);
+  --text-on-accent: oklch(99% 0 0);
+
+  /* 状态色:语义固定,不随主题色漂移 */
+  --color-running: oklch(56% 0.13 235);
+  --color-success: oklch(52% 0.09 158);
+  --color-warn: oklch(64% 0.13 72);
+  --color-fail: oklch(54% 0.16 25);
+  --color-fail-ink: oklch(44% 0.17 25);
+  --color-idle: oklch(66% 0 0);
+
+  /* ── Space · 4pt base ───────────────────────────────── */
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.25rem;
+  --space-2xl: 3.5rem;
+  --space-3xl: 5.5rem;
+
+  /* ── Type scale ───────────────────────────────────────
+   * 下限 11px:9/10px 的标签在任何 DPI 下都糊,且与正文拉不开层次。 */
+  --text-2xs: 0.6875rem; /* 11 · 元信息/角标 */
+  --text-xs: 0.75rem;    /* 12 · 次级说明 */
+  --text-sm: 0.8125rem;  /* 13 · 界面正文(侧栏/菜单/表单) */
+  --text-md: 0.9375rem;  /* 15 · 会话正文 */
+  --text-lg: 1.0625rem;  /* 17 */
+  --text-xl: 1.3125rem;  /* 21 */
+  --text-2xl: 1.625rem;  /* 26 */
+  --text-3xl: 2rem;      /* 32 */
+  --text-display-s: 2.125rem; /* 34 · 空态字标 */
+
+  /* 行高 */
+  --leading-tight: 1.3;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.7;
+
+  /* ── Motion ─────────────────────────────────────────── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --dur-long: 420ms;
+
+  /* ── Depth ────────────────────────────────────────────
+   * 三层阴影都带一层 1px 的"贴地"暗边 + 一层扩散,避免廉价的大面积灰块感。
+   * ⚠ hover 一律只换面/描边,**不做位移**(translateY):位移过的元素与它自己的
+   *   阴影/描边会错位,用户看到的就是"阴影脱离按钮"。 */
+  --shadow-whisper: 0 1px 2px oklch(20% 0 0 / 0.05);
+  --shadow-soft: 0 1px 2px oklch(20% 0 0 / 0.04), 0 4px 12px -2px oklch(20% 0 0 / 0.07);
+  --shadow-raised: 0 1px 2px oklch(20% 0 0 / 0.04), 0 12px 32px -8px oklch(20% 0 0 / 0.14);
+  --shadow-1: var(--shadow-whisper);
+  --shadow-2: var(--shadow-soft);
+  --shadow-3: var(--shadow-raised);
+  --ring-focus: 0 0 0 3px var(--color-accent-ring);
+
+  /* ── Z-index ────────────────────────────────────────── */
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-page: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+
+  /* ── Rules & radii ──────────────────────────────────── */
+  --rule-hair: 1px solid var(--border-subtle);
+  --rule-soft: 1px solid var(--border-subtle);
+  --rule-strong: 1px solid var(--border-default);
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 999px;
+
+  /* ── legacy bridge ─────────────────────────────────────
+   * style.css 里大量旧名仍在用,这里统一映射到新语义层,避免两处改色。 */
+  --color-paper: var(--surface-content);
+  --color-paper-2: var(--surface-app);
+  --color-paper-3: var(--surface-hover);
+  --color-rule: var(--border-default);
+  --color-rule-soft: var(--border-subtle);
+  --color-neutral: var(--text-muted);
+  --color-muted: var(--text-muted);
+  --color-subtle: var(--text-subtle);
+  --color-ink: var(--text-strong);
+  --color-ink-soft: var(--text-default);
+  --ink: var(--text-strong);
+  --muted: var(--text-muted);
+  --line: var(--border-default);
+  --blue: var(--color-accent);
+  --shadow: var(--shadow-raised);
+}
+
+/* ── Accent · 主题色(6 套) ────────────────────────────────
+ * 只改色相与彩度,明度由 light/dark 各自的派生式决定,新增主题色加一行即可。 */
+:root[data-accent="moss"] { --brand-h: 158; --brand-c: 0.098; } /* 墨绿 · 默认,与品牌墨迹同调 */
+:root[data-accent="indigo"] { --brand-h: 272; --brand-c: 0.135; } /* 靛蓝 */
+:root[data-accent="ocean"] { --brand-h: 228; --brand-c: 0.115; } /* 海蓝 */
+:root[data-accent="clay"] { --brand-h: 48; --brand-c: 0.115; } /* 陶土 */
+:root[data-accent="violet"] { --brand-h: 322; --brand-c: 0.125; } /* 紫罗兰 */
+:root[data-accent="graphite"] { --brand-h: 265; --brand-c: 0.008; } /* 石墨 · 近中性 */
+
+/* ── Colour · dark ───────────────────────────────────────
+ * 深底:框架(侧栏)比主区更暗 —— 与浅色"框架比纸深"是同一条层次逻辑的反相,
+ * 保证两种明度下侧栏与主区都有可辨的面差。 */
+:root[data-theme="dark"] {
+  --surface-content: oklch(18.5% 0.006 var(--brand-h));
+  --surface-app: oklch(14.8% 0.008 var(--brand-h));
+  --surface-raised: oklch(21.5% 0.008 var(--brand-h));
+  --surface-sunken: oklch(13.5% 0.006 var(--brand-h));
+  --surface-hover: oklch(25% 0.012 var(--brand-h));
+  --surface-press: oklch(28% 0.014 var(--brand-h));
+
+  --text-strong: oklch(97% 0 0);
+  --text-default: oklch(89% 0.006 var(--brand-h));
+  --text-muted: oklch(72% 0.008 var(--brand-h));
+  --text-subtle: oklch(58% 0.008 var(--brand-h));
+
+  --border-subtle: oklch(27% 0.01 var(--brand-h));
+  --border-default: oklch(32% 0.012 var(--brand-h));
+  --border-strong: oklch(44% 0.014 var(--brand-h));
+
+  /* 深底上 accent 提亮,保证白字/深字都有对比 */
+  --color-accent: oklch(72% calc(var(--brand-c) * 0.95) var(--brand-h));
+  --color-accent-hover: oklch(78% calc(var(--brand-c) * 0.95) var(--brand-h));
+  --color-accent-ink: oklch(88% calc(var(--brand-c) * 0.6) var(--brand-h));
+  --color-accent-soft: oklch(28% 0.045 var(--brand-h));
+  --color-accent-ring: oklch(72% var(--brand-c) var(--brand-h) / 0.28);
+  --color-focus: oklch(78% calc(var(--brand-c) * 0.8) var(--brand-h));
+  --color-scrim: oklch(0% 0 0 / 0.55);
+  --text-on-accent: oklch(16% 0.02 var(--brand-h));
+
+  --color-running: oklch(74% 0.12 235);
+  --color-success: oklch(74% 0.1 158);
+  --color-warn: oklch(78% 0.13 72);
+  --color-fail: oklch(70% 0.15 25);
+  --color-fail-ink: oklch(78% 0.14 25);
+  --color-idle: oklch(58% 0 0);
+
+  --shadow-whisper: 0 1px 2px oklch(0% 0 0 / 0.3);
+  --shadow-soft: 0 1px 2px oklch(0% 0 0 / 0.28), 0 4px 14px -2px oklch(0% 0 0 / 0.4);
+  --shadow-raised: 0 1px 2px oklch(0% 0 0 / 0.3), 0 14px 36px -8px oklch(0% 0 0 / 0.55);
+}
+
+/* color-scheme: 让原生控件(滚动条 / 输入光标 / 表单)跟随主题 */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* 壁纸态：输出区（markdown 正文）里的“小块实色面”也透出壁纸。
+ * 行内代码、代码块、引用块、表头与斑马纹原本都是实色 --surface-sunken —— 主区已经透了，
+ * 它们读作一串贴在图上不透明的白（深色主题下是黑）补丁。口径与输入卡一致：
+ * 跟随「表面不透明度」滑块，但用 max() 钉住下限，代码仍须一眼可与正文分开。
+ * 只作用于会话区的 .md-rendered（.workspace 限定）：
+ * 检查器里的文档预览(.file-doc)是一块浮在面板上的阅读面，仍保持实色。 */
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered :is(code, .md-code, blockquote, th) {
+  background: color-mix(in oklab, var(--surface-sunken) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+
+/* 代码块内部的 code 本身不该再叠一层底（否则与块底色叠加变浑）。 */
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered pre.md-code-body code { background: transparent; }
+
+/* 壁纸态：会话区里其余**实心**面。分三档是因为它们原本取的是三个不同的表面令牌，
+ * 不能统一写一个 —— 深色主题下 app / raised / sunken 是三档不同的明度，混用会把层次抹平。
+ *
+ * 口径与输入卡一致：跟随「表面不透明度」滑块，min 50% 兜底（这些面里都有要读的文字）。
+ *
+ * 刻意留在名单外的两类：
+ *  1. 所有浮层文字面 —— composer 下拉、模型列表、右键菜单、弹窗、toast、
+ *     会话导航气泡、搜索面板。它们本身叠在主区之上，再透就没有可读的底了。
+ *  2. 检查器 / 扩展页 / 终端 —— 不是贴在壁纸上的会话内容，且 xterm 自己取色画底。 */
+/* 用户气泡：原本是 --surface-app，与侧栏同面。 */
+:root[data-wallpaper="on"] .message.user .message-body {
+  background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+
+/* 「本轮改动」卡、计划卡、跳转胶囊，以及输入卡附近的几块实心面。
+ * 审批卡的按钮**不**跟着透：.approve 是 accent 实心按钮，一旦被降成半透明 raised，
+ * 白字落在浅底上就直接消失（实测壁纸态下按钮文字读不出来）。 */
+:root[data-wallpaper="on"] .changes-bar-card,
+:root[data-wallpaper="on"] .plan-card,
+:root[data-wallpaper="on"] .sv-card,
+:root[data-wallpaper="on"] .sv-detail,
+:root[data-wallpaper="on"] .jump-to-latest,
+:root[data-wallpaper="on"] .empty-chip,
+/* 每轮回答末尾的「下一步」候选胶囊：与空态胶囊同档，同样是一排浮在壁纸上的小药丸。 */
+:root[data-wallpaper="on"] .suggestion-chip,
+:root[data-wallpaper="on"] .message-editor-actions button {
+  background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+
+/* 用户气泡里的「编辑」态输入框与审批卡里的文本框：与气泡同面，跟随同一档。 */
+:root[data-wallpaper="on"] .message-editor-input,
+:root[data-wallpaper="on"] .approval-input,
+:root[data-wallpaper="on"] .approval-panel pre,
+:root[data-wallpaper="on"] .tool-ask-answer.is-cancelled {
+  background: color-mix(in oklab, var(--surface-app) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+
+/* 选中态用的是 accent-soft，和侧栏选中条同一口径。 */
+:root[data-wallpaper="on"] .composer-mode-badge,
+:root[data-wallpaper="on"] .tool-ask-option.is-chosen {
+  background: color-mix(in oklab, var(--color-accent-soft) 45%, transparent);
+}
+
+/* 会话流里的系统提示条（上下文压缩分隔等）与失败行：同样是 --surface-sunken 的整块实色。 */
+:root[data-wallpaper="on"] .workspace .thread-notice,
+:root[data-wallpaper="on"] .workspace .message-error {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+
+/* 工具卡本体（--surface-sunken）与它的小徽标、附件片。
+ * 工具卡是会话里「层数最多」的一类面（组 → 卡 → 代码块三层叠在一起），
+ * 每层各自透一点，叠起来仍然读得很实。所以这一档压得最狠：
+ * 默认 72% 下只剩 27%，几乎就是壁纸上的一层薄雾。
+ * 描边也跟着透 —— 实心 1px 是整个卡片里最“贴上去”的东西。
+ * 下限 20%：再低，摘要文字和壁纸细节混在一起，一屏十几条就分不清行界。 */
+:root[data-wallpaper="on"] .tool-entry,
+:root[data-wallpaper="on"] .attachment-chip,
+:root[data-wallpaper="on"] .changes-bar-badge {
+  background: color-mix(in oklab, var(--surface-sunken) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
+}
+
+:root[data-wallpaper="on"] .tool-entry { border-color: color-mix(in oklab, var(--color-rule-soft) 55%, transparent); }
+
+/* 工具卡内部的所有代码/列表面 —— 展开区（参数、结果、diff、预览）、终端块、
+ * 文件清单、grep 分组、工具内的计划与搜索列表、kv 表、ask 选项、
+ * 以及 sub-agent 的进度清单与步骤表。
+ * 它们叠在已透明的工具卡上，所以这一档下限抬到 30%：再低就出现「透上透」的双重削弱，
+ * 等宽长行开始与壁纸细节混在一起。 */
+:root[data-wallpaper="on"] .tool-detail pre,
+:root[data-wallpaper="on"] .tool-preview,
+:root[data-wallpaper="on"] .tool-diff,
+:root[data-wallpaper="on"] .tool-diff-note,
+:root[data-wallpaper="on"] .tool-term,
+:root[data-wallpaper="on"] .tool-filelist,
+:root[data-wallpaper="on"] .tool-grep-group,
+:root[data-wallpaper="on"] .tool-plan,
+:root[data-wallpaper="on"] .tool-search,
+:root[data-wallpaper="on"] .tool-kv,
+:root[data-wallpaper="on"] .tool-ask-options,
+:root[data-wallpaper="on"] .tool-progress,
+:root[data-wallpaper="on"] .tool-sub-steps {
+  background: color-mix(in oklab, var(--surface-raised) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+
+/* 上面那些块里的二级底色（终端命令头与输出标记、grep 文件头）原本是 --surface-sunken。 */
+:root[data-wallpaper="on"] .tool-term-cmd,
+:root[data-wallpaper="on"] .tool-term-badge,
+:root[data-wallpaper="on"] .tool-grep-head {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 38%)), transparent);
+}
+
+/* 悬停/按下态同理：--surface-hover / --surface-press / --color-paper-3 都是实色，
+ * 压在已透明的卡片上会冒出一个个不透明的洞。会话区内的悬停一律降到 30-40%。 */
+:root[data-wallpaper="on"] .workspace :is(.tool-entry, .tool-group, .tool-sub-step) > summary:hover,
+:root[data-wallpaper="on"] .workspace .changes-bar-row:hover,
+:root[data-wallpaper="on"] .workspace .changes-bar-all:hover,
+:root[data-wallpaper="on"] .workspace .md-code-copy:hover,
+:root[data-wallpaper="on"] .workspace .tool-fill:hover,
+:root[data-wallpaper="on"] .workspace .message-actions button:hover {
+  background: color-mix(in oklab, var(--color-paper-3) 30%, transparent);
+}
+
+:root[data-wallpaper="on"] .message.user .file-attachment {
+  background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
+}
+
+:root[data-wallpaper="on"] .workspace .message-body.md-rendered tr:nth-child(even) td {
+  background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
+}
+
+@keyframes plan-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+/* ── 本轮改动清单（挂在每条助手消息尾部）──────────────────────
+ * 「这一轮 agent 改了哪些文件」属于那条回答本身：跟着消息走，往回翻聊天记录就能看到
+ * 每轮各自的手笔（早年只留最新一轮的全局卡片，问到第二轮时第一轮就查不到了）。
+ *
+ * 结构：一条卡片 = 一行标题（本轮改动 · N 个文件 + 全部改动）+ 一串长条。
+ * 单条长条的信息优先级：文件名 > 目录 > +N/-N —— 用户扫的是「动了哪个文件」，
+ * 目录只用弱化色跟在后面区分同名文件，不抢先占注意力。 */
+/* 卡片是 .message-content 的最后一个子节点（正文 / 工具行之后、操作按钮之前）：
+   宽度随正文列（= .conversation 内容盒 = 与 .composer 同宽），不需要自己再算 gutter。
+   不放进 grid 第 2 行 —— 那一行在没改文件的轮次里是空的，但空行仍会吃两次 row-gap。 */
+.message-changes { margin-top: var(--space-sm); }
+
+/* ── 本轮「下一步」候选 ─────────────────────────────────────
+ * 跟着那一轮助手消息走，且排在操作按钮**下面**（.message 的 grid 第 3 行）：
+ * 属于这一轮回答的收尾，不在「复制 / 重新生成 / 分叉」那一行之上插队。
+ * 只给选项、不给标题 —— 一排胶囊本身就表达「可以接着问这些」，
+ * 再加一行「下一步」只会多占一行文字而没有多给信息。
+ * 点一下把原文填进输入框（不发送），按不按回车仍归用户。 */
+.message.assistant > .message-suggestions { grid-area: 3 / 1; justify-self: start; margin-top: var(--space-2xs); display: flex; flex-wrap: wrap; gap: var(--space-2xs); }
+
+/* 入场动画只播一次：A 档先出、LLM 档随后原地替换时不该再闪一遍。 */
+.message-suggestions.is-entering { animation: plan-in var(--dur-short) var(--ease-out) both; }
+
+.changes-bar-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
+
+/* 入场动画只在卡片第一次出现时播：容器带 is-entering，折叠 / 展开的重画不该再闪一次。 */
+.message-changes.is-entering .changes-bar-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
+
+.changes-bar-head { display: flex; align-items: center; gap: var(--space-xs); padding: 2px var(--space-xs) 2px var(--space-sm); border-bottom: var(--rule-soft); }
+
+/* 标题行整行就是折叠开关（与计划面板同构）：caret 指方向，右侧「全部改动」独立成按钮。 */
+.changes-bar-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--space-2xs); padding: 4px 2px; border-radius: var(--radius-sm); text-align: left; transition: color var(--dur-micro) var(--ease-out); }
+
+.changes-bar-toggle:hover { color: var(--text-strong); }
+
+.changes-bar-toggle:hover .changes-bar-title { color: var(--text-strong); }
+
+.changes-bar-caret { flex: 0 0 14px; width: 14px; height: 14px; display: grid; place-items: center; color: var(--color-subtle); }
+
+.changes-bar-caret .icon { width: 12px; height: 12px; }
+
+.changes-bar-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--color-ink-soft); font-size: var(--text-2xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; transition: color var(--dur-micro) var(--ease-out); }
+
+.changes-bar-all { flex: 0 0 auto; padding: 2px 8px; border-radius: var(--radius-full); color: var(--color-accent-ink); font-size: var(--text-2xs); transition: background var(--dur-micro) var(--ease-out); }
+
+.changes-bar-all:hover { background: var(--surface-hover); }
+
+/* 长条列表：文件多时自己滚，高度上限按「大约 6 条」定 —— 一次重构改二三十个文件时，
+ * 不能让这块把输入卡挤出屏幕。 */
+.changes-bar-list { margin: 0; padding: 2px; list-style: none; max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
+
+.changes-bar-list.hidden { display: none; }
+
+.changes-bar-row { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 30px; padding: 4px var(--space-xs); border-radius: var(--radius-sm); color: var(--color-muted); text-align: left; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.changes-bar-row:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+.changes-bar-mark, .changes-bar-go { flex: 0 0 14px; width: 14px; height: 14px; color: var(--color-subtle); }
+
+.changes-bar-go { opacity: 0; transition: opacity var(--dur-micro) var(--ease-out); }
+
+.changes-bar-row:hover .changes-bar-go { opacity: 1; }
+
+.changes-bar-name { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
+
+.changes-bar-row:hover .changes-bar-name { color: var(--text-strong); }
+
+/* 目录前缀：跟在文件名后面，弱化成「它在哪个目录」。可压缩到几乎消失 —— 用户扫的是文件名。 */
+.changes-bar-dir { flex: 0 1 auto; min-width: 0; margin-left: -2px; overflow: hidden; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); opacity: 0.85; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
+
+.changes-bar-stat { flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
+
+.changes-bar-stat .diff-add { color: var(--color-success); }
+
+.changes-bar-stat .diff-del { color: var(--color-fail); }
+
+.changes-bar-badge { padding: 1px 5px; border-radius: var(--radius-xs); background: var(--surface-sunken); color: var(--color-subtle); font-family: var(--font-body); font-size: var(--text-2xs); }
+
+/* 窄滚动条（6px 槽）统一修拇指可见性。
+ * 全局 ::-webkit-scrollbar-thumb 带 `border: 3px solid transparent` + `background-clip: content-box`，
+ * 6px 槽扣掉两侧 3px 后内容盒宽度 = 0 —— 拇指**完全不可见**（探针实测 visibleThumb=0），
+ * 于是模型下拉/文件树/工具输出这些列表看起来「没有滚动条、拉不动」。
+ * 槽已收窄到 6px，边框必须收到 1px 才留得下 4px 实体。 */
+.chip-picker-list::-webkit-scrollbar-thumb,
+.model-picker-list::-webkit-scrollbar-thumb,
+.tool-detail pre::-webkit-scrollbar-thumb,
+.inspector-content::-webkit-scrollbar-thumb,
+#search-results::-webkit-scrollbar-thumb,
+.message-body.md-rendered pre.md-code-body::-webkit-scrollbar-thumb { border-width: 1px; background-clip: content-box; }
+
+/* 消息列 = 撑满 .conversation 内容盒(其左右 padding 已做成与输入卡同边界),
+ * 不再自带宽高,避免与输入卡各算一套宽度。 */
+.message { display: flex; flex: 0 0 auto; gap: var(--space-md); width: 100%; padding: 0; margin: 0 0 var(--space-lg); align-self: center; align-items: flex-start; box-sizing: border-box; animation: msg-in var(--dur-short) var(--ease-out) both; }
+
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* 用户消息：纯气泡，无头像/标签，灰色背景右对齐 */
+.message.user { display: flex; flex-direction: row-reverse; width: 100%; padding: 0; margin: 0 0 var(--space-lg); align-self: center; box-sizing: border-box; animation: msg-in var(--dur-short) var(--ease-out) both; }
+
+.message.user .message-content { display: flex; flex-direction: column; align-items: flex-end; max-width: 80%; position: relative; }
+
+.message.user .message-body {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 11px 15px;
+  background: var(--surface-app);
+  border: var(--rule-hair);
+  color: var(--text-strong);
+  border-radius: var(--radius-lg);
+  text-align: left;
+  line-height: var(--leading-relaxed);
+  font-size: var(--text-md);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.user-message-preview { --preview-lines: 12; }
+
+.message-body:not(.is-expanded) .user-message-preview { max-height: calc(var(--preview-lines) * 1lh); overflow: clip; }
+
+.user-message-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  margin-top: var(--space-xs);
+  padding: 0;
+  color: var(--text-default);
+  font-size: var(--text-sm);
+}
+
+.user-message-toggle[hidden] { display: none; }
+
+.user-message-toggle:hover { color: var(--text-strong); }
+
+.user-message-toggle .icon { width: 14px; height: 14px; }
+
+.user-message-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+
+.user-message-ellipsis { color: var(--text-default); line-height: 1; }
+
+.message-body.is-expanded .user-message-ellipsis { display: none; }
+
+/* 用户消息的操作按钮 hover 时显示在气泡下方 */
+.message.user .message-label { padding: var(--space-2xs) 0 0; }
+
+/* 助手消息 = 署名行(头像 + 名称) | 正文 | 操作按钮，全部共享同一条左右边界。
+   头像并入 message-label，不再用独立的 28px 列把整轮正文向右推。
+   操作按钮独占第二行、左对齐；min-height 常驻 22px，hover 时不会顶动下面的消息。 */
+.message.assistant { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: var(--space-2xs); align-items: start; margin-bottom: var(--space-2xs); }
+
+/* 署名行与正文同字号(15px)：头像按 24px 等比跟上，视觉上才和 15px 的字一样大。 */
+.message.assistant .app-avatar { width: 24px; height: 24px; flex: 0 0 24px; object-fit: contain; }
+
+/* 署名行是头像与 MoCode 名称的组合，字号与正文(--text-md)一致。
+   margin-bottom 归零，与正文间距由 .message 的行距统一提供。 */
+.message.assistant .message-label { min-height: 24px; display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-bottom: 0; font-size: var(--text-md); letter-spacing: 0.02em; }
+
+.message.assistant .message-content { grid-area: 1 / 1; }
+
+.message.assistant .message-actions { grid-area: 2 / 1; justify-self: start; min-height: 22px; }
+
+/* 运行期一律不占按钮行:运行中根本不会显示按钮(wireMessageActions 只在 finalizeTurn 调用),
+   那 22px 常驻高度 + grid 行距 4px 纯属虚占 —— 用户看到的就是「工具行跑完 → 状态行」之间空一大截。
+   finalizeTurn 摘掉 is-streaming 时自动恢复,与 hover 的 22px 常驻高度接得上,不会跳变。 */
+.message.assistant.is-streaming { row-gap: 0; }
+
+.message.assistant.is-streaming > .message-actions { min-height: 0; }
+
+/* 被压缩提示行切断的前半轮（见 renderer.ts 的 sealTurn）：它不是一次完整回答，
+   没有复制 / 重新生成按钮，按钮行与行距都收掉，让它和普通段落一样紧贴提示行。 */
+.message.assistant.is-sealed { row-gap: 0; }
+
+.message.assistant.is-sealed > .message-actions { display: none; }
+
+/* 同一次 run 的后半轮（被压缩提示行切断的那一段，见 renderer.ts 的 isContinuationTurn）：
+   它不是新一轮提问，署名行（头像 + "MoCode"）隐掉，读起来是一次连续回答。 */
+.message.assistant.is-continuation > .message-content > .message-label { display: none; }
+
+/* 本轮一个字都还没吐(思考阶段):消息整块也不留底部 margin ——
+   此时它内部只有头像 + "MoCode" 标签,再往下垫一层就和状态行拉开一大截空白。
+   有正文或工具行之后这条不生效,间距交回 .message 的常规节奏。 */
+.message.assistant.is-streaming:not(:has(.tool-entry)):has(> .message-content > .message-body:empty) { margin-bottom: 0; }
+
+.message-content { min-width: 0; flex: 1; }
+
+/* 一轮里被工具行隔开的多个文字段之间留一点呼吸;首尾不留(由 .message 的 margin 统一管)。 */
+.message.assistant .message-content > .text-block + .text-block { margin-top: var(--space-sm); }
+
+.message-label { color: var(--text-muted); font-size: var(--text-xs); margin: 0 0 var(--space-2xs); font-weight: 500; letter-spacing: 0.01em; font-family: var(--font-body); }
+
+.message-body { white-space: pre-wrap; line-height: var(--leading-relaxed); color: var(--text-strong); font-size: var(--text-md); word-break: break-word; overflow-wrap: anywhere; }
+
+/* 流式光标:只跟在"当前正在写的那段文字"后面 —— 也就是 .message-content 的最后一个
+   block 是文字段时(工具行插进来后会自动成为 last-child,光标随之让位,符合直觉)。 */
+.message.assistant.is-streaming .message-content > .message-body:last-child::after { content: ""; display: inline-block; width: 7px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--color-accent); animation: caret-blink 1s steps(2, end) infinite; }
+
+/* 还没吐出第一个 token 时不画光标:那段的高度是 0,光标会孤零零挂在 "MoCode" 标签下面,
+   和紧跟其后的状态行重复表达「在干活」。 */
+.message.assistant.is-streaming .message-content > .message-body:empty::after { content: none; }
+
+.message.assistant .stream-caret { display: none; }
+
+@keyframes caret-blink { 50% { opacity: 0; } }
+
+/* ── 工具调用行(collapsible tool row)─────────────────────
+ * 形态对齐主流 coding agent:一行摘要(动词 + 对象 + 状态),默认折叠,
+ * 点开才看参数/结果;同一轮里与文字段按发生顺序交错排列。 */
+.tool-entry {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: var(--space-2xs) 0;
+  border: 1px solid var(--color-rule-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  overflow: hidden;
+  font-family: var(--font-outlier);
+  animation: msg-in var(--dur-short) var(--ease-out) both;
+}
+
+.tool-entry.tool-running { border-color: color-mix(in oklch, var(--color-running) 35%, var(--color-rule-soft)); }
+
+.tool-entry summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 10px 5px 8px;
+  color: var(--text-default);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  list-style: none;
+  user-select: none;
+  cursor: pointer;
+  transition: background var(--dur-micro) var(--ease-out);
+}
+
+.tool-entry summary::-webkit-details-marker { display: none; }
+
+.tool-entry summary::marker { content: ""; }
+
+.tool-entry summary:hover { background: var(--color-paper-3); }
+
+.tool-entry.tool-empty summary { cursor: default; }
+
+.tool-entry.tool-empty summary:hover { background: transparent; }
+
+/* ⚠ setIcon(icons.ts) 是把占位 span **整体替换**成 <svg>,并把 span 的 class 搬到 svg 上 ——
+ * 所以 tool-chevron / tool-kind 最终是 svg 自己的 class,不是它的父节点。
+ * 以前写成 `.tool-kind > svg` 的选择器一条都命中不了,图标就按 SVG 属性
+ * width=20/height=20 原尺寸渲染;而各图标墨量占 viewBox 的比例天差地别
+ * (chevron 0.20×0.40、terminal 0.75×0.65),同一个 20px 盒子里的实际笔画
+ * 于是差出 3~4 倍 —— 这就是工具行「箭头小、图标大」的根因。
+ * 现在直接命中 svg 自身,并把盒子统一到 14px(30px 行高 / 12px 文字的同档)。 */
+.tool-chevron, .tool-kind { display: block; flex: 0 0 14px; width: 14px; height: 14px; color: var(--color-subtle); }
+
+.tool-chevron { transition: transform var(--dur-micro) var(--ease-out); }
+
+.tool-entry[open] .tool-chevron { transform: rotate(90deg); }
+
+.tool-entry.tool-empty .tool-chevron { visibility: hidden; }
+
+.tool-entry.tool-running .tool-kind { color: var(--color-running); }
+
+.tool-name { flex: 0 0 auto; color: var(--color-ink-soft); font-family: var(--font-body); font-size: var(--text-xs); font-weight: 500; }
+
+/* 路径 / 命令等"对象":可压缩,占满剩余宽度,单行截断 */
+.tool-target { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--color-subtle); font-size: var(--text-2xs); text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
+
+/* 文件类工具（read/write/edit）的路径可点：点了在右侧面板预览。
+   视觉上只多一条虚线下划，不让它从"一行工具摘要"变成按钮 —— 行高与折叠节奏保持不变。 */
+.tool-target-file { color: var(--color-accent-ink); text-decoration: underline dotted; text-underline-offset: 3px; cursor: pointer; }
+
+.tool-target-file:hover { color: var(--color-accent); text-decoration-style: solid; }
+
+.tool-meta { flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; color: var(--color-subtle); font-size: var(--text-2xs); white-space: nowrap; }
+
+.tool-dot { width: 5px; height: 5px; border-radius: var(--radius-full); background: var(--color-running); animation: tool-pulse 1.1s ease-in-out infinite; }
+
+/* 折叠行上的改动量(+N -M):文件编辑不展开也能看出改了多少,与终端 Update 头行同义。 */
+.tool-changes { display: inline-flex; gap: 4px; font-variant-numeric: tabular-nums; }
+
+/* run_command 行上的「填入终端」:把这条命令送回终端面板(不回车)。
+ * 平时压到很低的存在感 —— 它只是复现入口,不该跟状态文本抢注意力;悬停整行才显形。 */
+.tool-fill { flex: 0 0 auto; width: 20px; height: 20px; display: grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-subtle); opacity: 0; transition: opacity var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.tool-fill svg { width: 13px; height: 13px; }
+
+.tool-entry summary:hover .tool-fill { opacity: 1; }
+
+.tool-fill:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+.tool-fill:focus-visible { opacity: 1; outline: 2px solid var(--color-focus); outline-offset: 1px; }
+
+.tool-changes .diff-add { color: var(--color-success); }
+
+.tool-changes .diff-del { color: var(--color-fail); }
+
+@keyframes tool-pulse { 50% { opacity: 0.25; } }
+
+.tool-entry.tool-done .tool-kind { color: var(--color-success); }
+
+/* 展开区:参数 / 结果两段,pre 自带滚动与高度上限,长输出不撑爆消息 */
+/* 缩进对齐 tool-kind 图标左缘:8(summary 左内距) + 14(chevron) + 6(gap) = 28。 */
+.tool-detail { padding: 0 var(--space-xs) var(--space-xs) 28px; }
+
+.tool-detail section + section { margin-top: var(--space-xs); }
+
+.tool-detail section > span { display: block; margin-bottom: var(--space-3xs); color: var(--color-subtle); font-family: var(--font-body); font-size: var(--text-2xs); letter-spacing: 0.01em; }
+
+.tool-detail pre { margin: 0; max-height: 260px; overflow: auto; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-ink-soft); font: inherit; font-size: var(--text-2xs); line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+
+.tool-detail pre::-webkit-scrollbar { width: 6px; height: 6px; }
+
+.tool-detail pre::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+
+/* ── 文件改动 diff 视图(edit_file / write_file)────────────────
+ * 正文是「行号 + gutter(+/-) + 代码」三列,新增行绿底、删除行红底、未改动行灰。
+ * 为什么不用 <pre> 装参数 JSON:那里面全是转义后的 \n 与 \"，看不出改了哪几行。
+ *
+ * ⚠ 这里**不再自带头行和边框**：折叠行已经写着「编辑文件 · 路径 · +N -N」，外层
+ * `.tool-entry` 本身就是一张卡片。两头都画 = 同一句话写两遍 + 框里套框（用户反馈）。
+ * 路径与改动量以折叠行为准，本视图只负责改动本身。
+ *
+ * 布局用 grid 而不是等宽拼接:行号宽度随位数变化(1→1000),grid 自动对齐;
+ * 代码列 minmax(0,1fr) 保证长行能换行,不把工具卡撑出横向滚动。 */
+.tool-diff { margin-top: var(--space-2xs); border-radius: var(--radius-sm); background: var(--surface-raised); overflow: hidden; }
+
+/* 「改动过大」「无可展示改动」这两种情况折叠行看不出来，仍各占一行提示。 */
+.tool-diff-note { margin-top: var(--space-2xs); padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-subtle); font-size: var(--text-2xs); font-style: italic; line-height: 1.6; }
+
+/* 块高恒定：行数再多也只长出滚动条，不撑高会话布局。
+   440px ≈ 25 行（--text-2xs 11px × line-height 1.6 ≈ 17.6px/行），
+   与 diff-view.ts 的 MAX_BODY_LINES 200 配合：常见改动一屏看完，超大改动内部滚动。 */
+.tool-diff-body { max-height: 440px; overflow: auto; }
+
+.tool-diff-body::-webkit-scrollbar { width: 6px; height: 6px; }
+
+.tool-diff-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+
+.tool-diff-row { display: grid; grid-template-columns: 3.5ch 1.4ch minmax(0, 1fr); column-gap: 6px; padding: 0 var(--space-xs); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; }
+
+.tool-diff-row .ln { color: var(--color-subtle); text-align: right; font-variant-numeric: tabular-nums; user-select: none; }
+
+.tool-diff-row .gut { color: var(--color-subtle); text-align: center; user-select: none; }
+
+.tool-diff-row code { min-width: 0; color: var(--color-ink-soft); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+
+.tool-diff-row.add { background: color-mix(in oklch, var(--color-success) 10%, transparent); }
+
+.tool-diff-row.add .ln, .tool-diff-row.add .gut { color: var(--color-success); }
+
+.tool-diff-row.del { background: color-mix(in oklch, var(--color-fail) 10%, transparent); }
+
+.tool-diff-row.del .ln, .tool-diff-row.del .gut { color: var(--color-fail); }
+
+.tool-diff-row.ellipsis { color: var(--color-subtle); font-style: italic; padding-top: 2px; padding-bottom: 2px; }
+
+.tool-diff-row.ellipsis code { color: var(--color-subtle); }
+
+/* 行内高亮复用 markdown 的 .hl-* 配色(代码块与 diff 同一套 token 颜色)。 */
+.tool-diff-row .hl-k { color: var(--color-accent-ink); font-weight: 500; }
+
+.tool-diff-row .hl-s { color: oklch(50% 0.12 30); }
+
+.tool-diff-row .hl-c { color: var(--color-subtle); font-style: italic; }
+
+.tool-diff-row .hl-n { color: oklch(48% 0.14 280); }
+
+:root[data-theme="dark"] .tool-diff-row .hl-k { color: var(--color-accent); }
+
+:root[data-theme="dark"] .tool-diff-row .hl-s { color: oklch(70% 0.14 30); }
+
+:root[data-theme="dark"] .tool-diff-row .hl-n { color: oklch(74% 0.14 280); }
+
+/* ── 工具结果的人读视图(tool-view.ts)────────────────────────
+ * 这些块回答的是「这次调用到底产出了什么」,不是「模型看到了什么字符串」:
+ * run_command → 终端形态;read_file/grep → 带行号的代码;glob → 文件列表;
+ * plan_update → 复选框清单;web_search → 结果列表;browser/dev_server → 键值对。
+ * 统一复用 .tool-diff-row 的行网格与高亮 token,不另起一套配色。 */
+.tool-preview { margin: 0; max-height: 320px; overflow: auto; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+
+.tool-preview-error { border-left: 2px solid var(--color-fail); color: var(--color-ink-soft); }
+
+/* 折叠行状态用红字:失败不必展开就能看见。 */
+.tool-entry.tool-failed .tool-meta { color: var(--color-fail); }
+
+.tool-entry.tool-failed .tool-kind { color: var(--color-fail); }
+
+.tool-entry.tool-failed { border-color: color-mix(in oklch, var(--color-fail) 30%, var(--color-rule-soft)); }
+
+/* run_command:命令行 + 输出。命令行走 $ 提示符,输出保留原始空白。 */
+.tool-term { border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); overflow: hidden; }
+
+.tool-term-cmd { display: flex; gap: 6px; padding: 4px var(--space-xs); border-bottom: var(--rule-soft); background: var(--surface-sunken); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; word-break: break-all; }
+
+.tool-term-prompt { flex: 0 0 auto; color: var(--color-success); user-select: none; }
+
+.tool-term-badge { padding: 2px var(--space-xs); border-bottom: var(--rule-soft); background: var(--surface-sunken); color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+
+.tool-term-out { margin: 0; max-height: 320px; overflow: auto; padding: var(--space-2xs) var(--space-xs); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; white-space: pre; overflow-x: auto; }
+
+/* glob:路径列表。 */
+.tool-filelist { margin: 0; padding: var(--space-2xs) var(--space-xs) var(--space-2xs) calc(var(--space-xs) + 1.2em); max-height: 320px; overflow: auto; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); }
+
+.tool-filelist li { color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.7; }
+
+.tool-file-path { word-break: break-all; }
+
+/* grep:每文件一组,组头是路径 + 命中数,正文复用了 diff 行网格。 */
+.tool-grep-group + .tool-grep-group { margin-top: var(--space-2xs); }
+
+.tool-grep-group { border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); overflow: hidden; }
+
+.tool-grep-head { padding: 3px var(--space-xs); border-bottom: var(--rule-soft); background: var(--surface-sunken); color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); word-break: break-all; }
+
+/* plan_update:复选框清单。完成态压暗并加删除线,当前步高亮。 */
+.tool-plan-head { margin-bottom: var(--space-3xs); color: var(--color-subtle); font-size: var(--text-2xs); }
+
+.tool-plan { margin: 0; padding: 0; list-style: none; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); }
+
+.tool-plan-step { display: flex; align-items: baseline; gap: 6px; padding: 3px var(--space-xs); font-size: var(--text-2xs); line-height: 1.6; }
+
+.tool-plan-step + .tool-plan-step { border-top: var(--rule-soft); }
+
+.tool-plan-mark { flex: 0 0 1ch; color: var(--color-subtle); user-select: none; }
+
+.tool-plan-title { flex: 0 0 auto; color: var(--color-ink-soft); font-weight: 500; }
+
+.tool-plan-detail { min-width: 0; color: var(--color-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tool-plan-step.is-done .tool-plan-mark { color: var(--color-success); }
+
+.tool-plan-step.is-done .tool-plan-title { color: var(--color-subtle); text-decoration: line-through; }
+
+.tool-plan-step.is-current { background: color-mix(in oklch, var(--color-accent) 8%, transparent); }
+
+.tool-plan-step.is-current .tool-plan-mark { color: var(--color-accent); }
+
+.tool-plan-step.is-current .tool-plan-title { color: var(--color-ink); }
+
+/* note_append:首行是元信息,正文是笔记内容。 */
+.tool-note-head { margin-bottom: var(--space-3xs); color: var(--color-subtle); font-size: var(--text-2xs); word-break: break-word; }
+
+/* web_search / web_fetch:标题 + 链接 + 摘要。 */
+.tool-search { margin: 0; padding: 0; list-style: none; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); }
+
+.tool-search-item { padding: var(--space-2xs) var(--space-xs); }
+
+.tool-search-item + .tool-search-item { border-top: var(--rule-soft); }
+
+.tool-search-title { color: var(--color-ink); font-size: var(--text-2xs); font-weight: 500; word-break: break-word; }
+
+.tool-search-index { display: inline-block; min-width: 1.6em; color: var(--color-subtle); font-variant-numeric: tabular-nums; }
+
+.tool-search-url { display: block; margin-top: 1px; color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); text-decoration: none; word-break: break-all; }
+
+.tool-search-url:hover { text-decoration: underline; }
+
+.tool-search-snippet { margin: 2px 0 0; color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.6; }
+
+.tool-fetch-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: var(--space-3xs); }
+
+.tool-fetch-meta { color: var(--color-subtle); font-size: var(--text-2xs); }
+
+/* browser / dev_server:JSON 转键值行。 */
+.tool-kv { border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); overflow: hidden; }
+
+.tool-kv-row { display: flex; gap: 8px; padding: 2px var(--space-xs); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.7; }
+
+.tool-kv-key { flex: 0 0 auto; min-width: 8ch; color: var(--color-subtle); }
+
+.tool-kv-value { min-width: 0; color: var(--color-ink-soft); word-break: break-all; }
+
+/* ask_human:模型提问的完整现场。四段横向对齐,不再是一坨转义 JSON:
+ *   问题(主,可换行)→ 上下文(次要,保留段落)→ 选项清单(带 description)→ 你的答复。
+ * 选项用编号 + 两行布局:label 是主行,description 是「选它意味着什么」的说明行;
+ * 用户选中的那条左侧加主题色并高亮 —— 折叠行摘要里也复述了这个值。 */
+.tool-ask { display: flex; flex-direction: column; gap: var(--space-2xs); }
+
+.tool-ask-question { color: var(--color-ink); font-size: var(--text-xs); font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
+
+.tool-ask-context { color: var(--color-ink-soft); font-size: var(--text-2xs); line-height: 1.65; overflow-wrap: anywhere; }
+
+.tool-ask-options { margin: 0; padding: 0; list-style: none; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); overflow: hidden; }
+
+.tool-ask-option { display: flex; align-items: baseline; gap: 8px; padding: var(--space-2xs) var(--space-xs); border-left: 2px solid transparent; }
+
+.tool-ask-option + .tool-ask-option { border-top: var(--rule-soft); }
+
+.tool-ask-option.is-chosen { border-left-color: var(--color-accent); background: var(--color-accent-soft); }
+
+.tool-ask-option-index { flex: 0 0 1.4em; text-align: right; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
+
+.tool-ask-option-body { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+
+.tool-ask-option-label { color: var(--color-ink-soft); font-size: var(--text-2xs); font-weight: 500; line-height: 1.6; overflow-wrap: anywhere; }
+
+.tool-ask-option.is-chosen .tool-ask-option-label { color: var(--color-accent-ink); }
+
+.tool-ask-option-detail { color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.6; overflow-wrap: anywhere; }
+
+.tool-ask-answer { display: flex; align-items: baseline; gap: 8px; padding: var(--space-2xs) var(--space-xs); border-left: 2px solid var(--color-success); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: color-mix(in srgb, var(--color-success) 8%, transparent); }
+
+.tool-ask-answer.is-cancelled { border-left-color: var(--color-subtle); background: var(--surface-sunken); }
+
+.tool-ask-answer-head { flex: 0 0 auto; color: var(--color-subtle); font-size: var(--text-2xs); }
+
+.tool-ask-answer-text { min-width: 0; color: var(--color-ink); font-size: var(--text-2xs); font-weight: 500; overflow-wrap: anywhere; }
+
+/* sub-agent 运行期进度:子 agent 内部每次工具调用一行,滚到最后 40 条。
+ * 这是 GUI 上唯一能看到「它正在干什么」的地方(终端走 batch 实时渲染)。 */
+.tool-progress { margin: 0 0 var(--space-3xs); padding: 0; list-style: none; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); max-height: 220px; overflow: auto; }
+
+.tool-progress li { display: flex; gap: 6px; padding: 2px var(--space-xs); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.7; }
+
+.tool-progress li + li { border-top: var(--rule-soft); }
+
+.tool-progress-mark { flex: 0 0 1ch; color: var(--color-accent-ink); user-select: none; }
+
+` 机器行；
+ * 旧会话只有 `▸` 行，仍走上面的 .tool-progress 清单。 */
+.tool-sub-steps { display: flex; flex-direction: column; margin: 0 0 var(--space-3xs); border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); max-height: 320px; overflow: auto; }
+
+.tool-sub-step { flex: 0 0 auto; }
+
+.tool-sub-step + .tool-sub-step { border-top: var(--rule-soft); }
+
+.tool-sub-step > summary { display: flex; align-items: center; gap: 6px; padding: 3px var(--space-xs); list-style: none; cursor: pointer; user-select: none; }
+
+.tool-sub-step > summary::-webkit-details-marker { display: none; }
+
+.tool-sub-step > summary::marker { content: ""; }
+
+.tool-sub-step > summary:hover { background: var(--color-paper-3); }
+
+/* 箭头只反映自身开合：.tool-entry[open] .tool-chevron 是后代选择器，外层卡片展开时会把
+ * 每条子步骤的箭头一起转正 —— 收起态的步骤会看着像已展开。两条规则成对覆盖。 */
+.tool-sub-step[open] > summary > .tool-chevron { transform: rotate(90deg); }
+
+.tool-sub-step:not([open]) > summary > .tool-chevron { transform: none; }
+
+.tool-sub-name { flex: 0 0 auto; color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); }
+
+.tool-sub-target { min-width: 0; flex: 1 1 auto; color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.tool-sub-state { flex: 0 0 auto; font-size: var(--text-2xs); }
+
+.tool-sub-state.is-running { color: var(--color-running); }
+
+.tool-sub-state.is-failed { color: var(--color-fail); }
+
+.tool-sub-step.is-failed { border-left: 2px solid color-mix(in oklch, var(--color-fail) 40%, transparent); }
+
+.tool-sub-section { display: flex; flex-direction: column; gap: 2px; padding: 0 var(--space-xs) var(--space-2xs) calc(var(--space-xs) + 20px); }
+
+.tool-sub-head { color: var(--color-subtle); font-size: var(--text-2xs); }
+
+.tool-sub-section .tool-preview { max-height: 240px; }
+
+.tool-sub-more { padding: 2px var(--space-xs); color: var(--color-subtle); font-size: var(--text-2xs); }
+
+/* ── 工具调用集合(两级折叠)────────────────────────────────
+ * 连续的工具调用(中间没有文字打断)折叠成一个集合:外层一行汇总,
+ * 展开才是各单行工具卡;文字输出会把集合打断,文字后的工具另起一组。
+ * 文件编辑(write_file/edit_file)不进集合,独立成行让用户第一眼看到。 */
+.tool-group { flex: 0 0 auto; width: 100%; margin: var(--space-2xs) 0; font-family: var(--font-outlier); }
+
+.tool-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px 4px 8px;
+  border-radius: var(--radius-md);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  list-style: none;
+  user-select: none;
+  cursor: pointer;
+  transition: background var(--dur-micro) var(--ease-out);
+}
+
+.tool-group > summary::-webkit-details-marker { display: none; }
+
+.tool-group > summary::marker { content: ""; }
+
+.tool-group > summary:hover { background: var(--color-paper-3); }
+
+.tool-group .tool-kind { color: var(--color-subtle); }
+
+/* 运行中图标已由 paintToolGroup 换成 loader，这里让它真转起来（终端类工具也看得见圈）。 */
+.tool-group.tool-group-running .tool-kind { color: var(--color-running); animation: spin 1s linear infinite; }
+
+.tool-group.tool-group-failed .tool-kind { color: var(--color-fail); }
+
+.tool-group .tool-name { color: var(--color-ink-soft); }
+
+/* 集合行运行中的活动前缀（探索中 / 工作中）：压在最新工具名前面，比工具名再淡一档。 */
+.tool-group .tool-phase { flex: 0 0 auto; color: var(--color-running); font-family: var(--font-body); font-size: var(--text-xs); font-weight: 500; }
+
+.tool-group .tool-phase::after { content: '·'; margin-left: 6px; color: var(--color-rule); }
+
+/* 展开区:左细线示意"这些行是一组",内部工具卡保持原样但行距收紧 */
+.tool-group-body { margin: 2px 0 var(--space-2xs) 0; padding-left: 21px; display: flex; flex-direction: column; }
+
+.tool-group-body .tool-entry { margin: 2px 0; }
+
+.tool-group .tool-chevron { color: var(--color-subtle); }
+
+/* 只旋转集合行自己的 chevron —— 后代选择器会误伤组内二级工具行的箭头,
+   导致它们在集合展开期间永远朝下(无论自身开合)。 */
+.tool-group[open] > summary .tool-chevron { transform: rotate(90deg); }
+
+/* ── 运行过程（一轮收口后折叠的旁白 + 工具行）─────────────
+ * 结构是 .tool-group 的一个变体：summary 复用集合行样式，body 里塞的是原来那些
+ * .text-block / .tool-group / .tool-entry 原节点（见 renderer.ts 的 foldRunProcess）。
+ * 只压掉嵌套一层带来的缩进叠加 —— 里面的集合行本身已经是二级结构了。 */
+.message-process > summary .tool-name { color: var(--text-muted); font-weight: 500; }
+
+.message-process-body { gap: 2px; }
+
+.message-process-body > .text-block {
+  color: var(--text-muted);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+}
+
+.message-process-body > .tool-group { margin: 0; }
+
+/* 组内工具行已经缩进过一次，这里再叠会在窄窗口下挤成一列竖排。 */
+.message-process-body > .tool-group > .tool-group-body { padding-left: 8px; }
+
+/* 折起来那一行不参与「正文段间距」：它替代的是整段过程，不是正文的一部分。 */
+.message.assistant .message-content > .message-process + .text-block { margin-top: var(--space-sm); }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.message.user .file-attachment { background: var(--surface-raised); }
+
+.diff-preview { color: var(--color-ink-soft); }
+
+/* ── 「改动」面板：一行一个文件，右侧是 +N/-N（与工具块的 .tool-changes 同一套配色）。 ── */
+.changes-list { display: grid; gap: 1px; }
+
+.changes-stat .diff-add { color: var(--color-success); }
+
+.changes-stat .diff-del { color: var(--color-fail); }
+
+@media (prefers-reduced-motion: reduce) {
+.message, .tool-entry, .approval-panel, .search-dialog, .search-panel, .toast, .cheatsheet-card { animation: none !important; opacity: 1; transform: none; }
+.message.assistant.is-streaming .message-body::after { animation: none; }
+}
+
+/* ── Markdown rendered message body ────────────────────── */
+.message-body { white-space: pre-wrap; line-height: var(--leading-relaxed); color: var(--text-strong); font-size: var(--text-md); word-break: break-word; overflow-wrap: anywhere; }
+
+.message-body.md-rendered { white-space: normal; }
+
+/* 失败行:写在会话流里(只弹 3 秒 toast 的话,用户回来就什么都看不到了)。
+   底色走中性面 + fail 色左规,文字用 fail-ink —— 浅/深主题各自调过亮度,两边都能读。 */
+.message-error {
+  margin: var(--space-xs) 0 0; padding: var(--space-2xs) var(--space-md);
+  border-left: 2px solid var(--color-fail); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface-sunken); color: var(--color-fail-ink);
+  font-size: var(--text-xs); line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+}
+
+.message-body.md-rendered > *:first-child { margin-top: 0; }
+
+.message-body.md-rendered > *:last-child { margin-bottom: 0; }
+
+.message-body.md-rendered p { margin: var(--space-xs) 0; line-height: 1.7; }
+
+/* 系统提示行（「上下文已压缩」这类）:属于会话流、不属于任何一轮对话。
+   刻意比错误行轻一档:左侧细规 + 中性面底 + 次级文字色,读起来是"记录"而不是"告警";
+   却又要能翻回去看见 —— 自动压缩若不落这一行,GUI 里它等于从未发生过。 */
+.thread-notice {
+  align-self: center; box-sizing: border-box; width: 100%;
+  padding: var(--space-2xs) var(--space-md);
+  border-left: 2px solid var(--border-strong); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface-sunken); color: var(--text-muted);
+  font-size: var(--text-xs); line-height: 1.6; font-variant-numeric: tabular-nums;
+  white-space: pre-wrap; word-break: break-word;
+}
+
+/* 标题：上面的间距恒大于下面（贴近它所统领的内容），层级之间再靠字号 + 一丝上提的色重区分。
+   h1/h2 带下划细线：长文档里它们就是章节边界，没有线时整页看不出分段。 */
+.message-body.md-rendered h1, .message-body.md-rendered h2, .message-body.md-rendered h3, .message-body.md-rendered h4, .message-body.md-rendered h5, .message-body.md-rendered h6 {
+  margin: var(--space-lg) 0 var(--space-2xs); font-family: var(--font-display); font-weight: 500; color: var(--color-ink); letter-spacing: -0.01em; line-height: 1.3;
+}
+
+.message-body.md-rendered h1 { font-size: var(--text-xl); }
+
+.message-body.md-rendered h2 { font-size: var(--text-lg); padding-bottom: var(--space-3xs); border-bottom: var(--rule-soft); }
+
+.message-body.md-rendered h1 { padding-bottom: var(--space-2xs); border-bottom: var(--rule-soft); }
+
+.message-body.md-rendered h3 { font-size: var(--text-md); }
+
+.message-body.md-rendered h4, .message-body.md-rendered h5, .message-body.md-rendered h6 { font-size: var(--text-sm); color: var(--color-ink-soft); }
+
+.message-body.md-rendered h5, .message-body.md-rendered h6 { color: var(--text-muted); }
+
+/* 列表：缩放进的行首对齐到圆点内侧，嵌套层不再叠加右移 —— 中文排版下两层以上很容易被推出正文宽度。 */
+.message-body.md-rendered ul, .message-body.md-rendered ol { margin: var(--space-2xs) 0; padding-left: var(--space-md); }
+
+.message-body.md-rendered li { margin: 3px 0; line-height: 1.7; }
+
+.message-body.md-rendered li > ul, .message-body.md-rendered li > ol { margin: 2px 0; }
+
+.message-body.md-rendered li > p { margin: 2px 0; }
+
+.message-body.md-rendered ul ul, .message-body.md-rendered ol ol, .message-body.md-rendered ul ol, .message-body.md-rendered ol ul { padding-left: var(--space-sm); }
+
+.message-body.md-rendered li::marker { color: var(--color-subtle); }
+
+.message-body.md-rendered blockquote { margin: var(--space-xs) 0; padding: var(--space-2xs) var(--space-md); border-left: 2px solid var(--color-accent); background: var(--surface-sunken); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; color: var(--color-ink-soft); }
+
+.message-body.md-rendered blockquote p { margin: 0; }
+
+.message-body.md-rendered hr { margin: var(--space-md) 0; border: 0; border-top: var(--rule-soft); }
+
+.message-body.md-rendered a { color: var(--color-accent-ink); text-decoration: underline; text-underline-offset: 2px; text-decoration-thickness: 1px; transition: color var(--dur-micro) var(--ease-out); }
+
+.message-body.md-rendered a:hover { color: var(--color-accent); }
+
+/* 文件路径链接（file-links.ts 生成）：虚线代表「在这里打开」，不抢正文的可读性。 */
+.message-body.md-rendered a.file-link { color: var(--color-accent-ink); text-decoration: underline dotted; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; border-radius: var(--radius-xs); }
+
+.message-body.md-rendered a.file-link:hover { color: var(--color-accent); background: var(--color-accent-soft); text-decoration-style: solid; }
+
+/* 产物链接（安装包 / 压缩包 / 二进制）：点击是「去文件夹拿」，不是「在这里读」。
+   用实线 + 文件夹图标区分于虚线预览链接 —— 用户点之前就该知道会跳出去。 */
+.message-body.md-rendered a.file-link-artifact { text-decoration-style: dashed; opacity: 0.95; }
+
+.message-body.md-rendered a.file-link-artifact::before { content: '📦\FE0E'; margin-right: 2px; font-size: 0.9em; }
+
+/* 目录链接（以 / 收尾）：点一下用文件管理器打开该目录，图标与「去文件夹拿」区分开。 */
+.message-body.md-rendered a.file-link-dir { text-decoration-style: dashed; }
+
+.message-body.md-rendered a.file-link-dir::before { content: '📂\FE0E'; margin-right: 2px; font-size: 0.9em; }
+
+/* 行内代码里的路径：底色由 code 提供，这里只把「可点」这件事表达出来 —— 
+   否则 `.exe` 路径看起来和普通代码片段一模一样，用户不会去点。 */
+.message-body.md-rendered code a.file-link { text-decoration: underline dotted; text-underline-offset: 2px; }
+
+.message-body.md-rendered strong { color: var(--color-ink); font-weight: 500; }
+
+.message-body.md-rendered em { font-style: italic; }
+
+.message-body.md-rendered del { color: var(--color-subtle); }
+
+.message-body.md-rendered code { font-family: var(--font-outlier); font-size: 0.92em; padding: 1px 5px; border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--color-accent-ink); }
+
+.message-body.md-rendered .md-task { display: inline-flex; align-items: center; gap: 6px; cursor: default; }
+
+.message-body.md-rendered .md-task input { margin: 0; cursor: default; }
+
+/* 文档预览容器（inspector 里看 .md）：复用同一套 .md-rendered 排版，
+   只把正文的字号降一档、左右留白收窄 —— 面板宽度只有正文栏的一半。 */
+.inspector-content .file-doc { font-size: var(--text-sm); padding: 0 0 var(--space-lg); }
+
+/* Tables —— 外层不套容器（渲染器只吐 <table>），所以宽表格靠 display:block 自己滚：
+   方案文档里「字段 / 取值 / 来源」这类三列表很容易超过正文宽度，不滚就会把气泡顶宽。 */
+.message-body.md-rendered table { display: block; width: max-content; max-width: 100%; margin: var(--space-sm) 0; overflow-x: auto; border-collapse: collapse; border: var(--rule-hair); border-radius: var(--radius-sm); font-size: var(--text-xs); }
+
+.message-body.md-rendered th, .message-body.md-rendered td { padding: 6px 10px; border-bottom: var(--rule-soft); border-right: var(--rule-soft); text-align: left; vertical-align: top; line-height: 1.55; }
+
+.message-body.md-rendered th:last-child, .message-body.md-rendered td:last-child { border-right: 0; }
+
+.message-body.md-rendered tr:last-child td { border-bottom: 0; }
+
+.message-body.md-rendered th { background: var(--surface-sunken); color: var(--text-strong); font-weight: 500; font-size: var(--text-xs); letter-spacing: 0.01em; }
+
+.message-body.md-rendered tr:nth-child(even) td { background: color-mix(in oklch, var(--surface-sunken) 55%, transparent); }
+
+/* Code block */
+.message-body.md-rendered .md-code { position: relative; margin: var(--space-xs) 0; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-sunken); overflow: hidden; }
+
+.message-body.md-rendered .md-code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px var(--space-2xs) 4px var(--space-xs); border-bottom: var(--rule-soft); color: var(--color-subtle); font-family: var(--font-outlier); font-size: var(--text-2xs); letter-spacing: 0.02em; text-transform: uppercase; }
+
+.message-body.md-rendered .md-code-lang { color: var(--color-accent-ink); font-weight: 500; }
+
+.message-body.md-rendered .md-code-copy { padding: 3px 8px; border-radius: var(--radius-sm); color: var(--color-subtle); font-family: var(--font-body); font-size: var(--text-2xs); letter-spacing: 0; text-transform: none; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.message-body.md-rendered .md-code-copy:hover { background: var(--color-paper-3); color: var(--color-ink); }
+
+.message-body.md-rendered .md-code-copy.copied { color: var(--color-success); }
+
+.message-body.md-rendered pre.md-code-body { margin: 0; padding: var(--space-xs) var(--space-md); max-height: 480px; overflow: auto; background: transparent; color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; white-space: pre; }
+
+.message-body.md-rendered pre.md-code-body::-webkit-scrollbar { width: 6px; height: 6px; }
+
+.message-body.md-rendered pre.md-code-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+
+.message-body.md-rendered pre.md-code-body code { padding: 0; background: transparent; color: inherit; font-size: inherit; }
+
+/* ── mermaid 图（mermaid.ts）────────────────────────────────
+ * 容器沿用 .md-code 的卡面（边框 / 圆角 / 头部 copy 按钮），只把正文换掉：
+ * 源码 <pre> 始终在 DOM 里兜底，画成功后由下面的规则收起。
+ * 三态由 data-mermaid-state 表达：pending（还没画，显示源码）/
+ * rendering（画图中，源码留着当占位）/ rendered（显示图）/ failed（源码 + 错误行）。 */
+.message-body.md-rendered .md-mermaid[data-mermaid-state="rendered"] > .md-mermaid-source { display: none; }
+
+/* 工具栏：缩小 / 倍率 / 放大 / 全屏（不加重置，按需求）。 */
+.md-mermaid-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 2px; padding: 4px var(--space-2xs); border-bottom: var(--rule-soft); color: var(--color-subtle); }
+
+.md-mermaid-toolbar button { min-width: 26px; height: 24px; padding: 0 6px; border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-sm); line-height: 1; display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.md-mermaid-toolbar button:hover { background: var(--surface-hover); color: var(--color-ink); }
+
+.md-mermaid-toolbar [data-mermaid-scale] { min-width: 44px; text-align: center; font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; }
+
+/* 画布保留滚动空间，图体居中；手动放大由 canvas.zoom 承担。 */
+.md-mermaid-stage { padding: var(--space-sm) var(--space-md); overflow: auto; text-align: center; min-height: 120px; }
+
+.md-mermaid-canvas { display: block; transform-origin: top left; transition: zoom var(--dur-micro) var(--ease-out); width: 100%; text-align: left; }
+
+/* Mermaid 已给出 SVG 的固有宽高：小图保持原尺寸，只有超出容器的大图才等比缩小。 */
+.md-mermaid-canvas svg { display: block; width: auto !important; max-width: 100% !important; height: auto; margin: 0 auto; }
+
+/* 图内必须回到 Mermaid 自己的排版规则。
+ * Mermaid 先把 SVG 挂到 document.body 下量标签尺寸（那里 p 的 line-height 是 normal），
+ * 量完再把同一段 svg 字符串插进 .message-body —— 这层正文有
+ *   `word-break: break-word` / `overflow-wrap: anywhere`  → 长标识符被劈行，标签比量的时候高；
+ *   `.md-rendered p { line-height: 1.7 }
+
+`（Mermaid 的标签内容就是 `span > p`）
+ *                                                        → 每行 24px 变 27.2px。
+ * 两者都让标签实际高度超出 foreignObject 的高度，字从节点框底漏出去。
+ * 所以这里把断行与行高拉回 Mermaid 量尺寸时的值（行高 inherit 自它内联的 1.5）。 */
+.md-mermaid-canvas, .md-mermaid-canvas foreignObject, .md-mermaid-canvas foreignObject > div, .md-mermaid-canvas foreignObject span {
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+}
+
+.md-mermaid-canvas foreignObject p {
+  margin: 0 !important;
+  line-height: inherit !important;
+}
+
+.md-mermaid-stage::-webkit-scrollbar { width: 6px; height: 6px; }
+
+.md-mermaid-stage::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: var(--radius-full); }
+
+/* 全屏预览：整窗遮罩 + 居中画布。图是从会话里的节点克隆来的，关掉不会把原图带走。 */
+.md-mermaid-fullscreen { position: fixed; z-index: var(--z-modal); inset: 0; display: flex; flex-direction: column; background: var(--color-scrim); backdrop-filter: blur(6px); }
+
+.md-mermaid-fullscreen.hidden { display: none; }
+
+.md-mermaid-fullscreen-toolbar { flex: 0 0 auto; position: relative; z-index: 2; display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); padding: var(--space-xs) var(--space-xs) var(--space-lg); pointer-events: auto; }
+
+.md-mermaid-fullscreen-toolbar button { min-width: 32px; height: 30px; padding: 0 9px; border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-md); line-height: 1; display: grid; place-items: center; box-shadow: var(--shadow-soft); cursor: pointer; pointer-events: auto; }
+
+.md-mermaid-fullscreen-toolbar button:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+.md-mermaid-fullscreen-toolbar [data-mermaid-fullscreen-scale] { min-width: 56px; text-align: center; color: var(--text-default); font-family: var(--font-outlier); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+
+/* cursor / touch-action：整块画布可按住拖动平移（指针事件在 mermaid.ts 里接线）。 */
+.md-mermaid-fullscreen-stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: var(--space-lg); overflow: hidden; cursor: grab; touch-action: none; pointer-events: auto; }
+
+.md-mermaid-fullscreen-stage:active { cursor: grabbing; }
+
+.md-mermaid-fullscreen-stage > svg { display: block; width: auto !important; height: auto; max-width: none !important; max-height: none !important; }
+
+/* 错误行：语法错时源码下面直接跟一句为什么，而不是让用户对着一块没画出来的图猜。 */
+.message-body.md-rendered .md-mermaid-error { padding: 4px var(--space-md) var(--space-xs); border-top: var(--rule-soft); color: var(--color-fail); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.5; white-space: pre-wrap; }
+
+/* 画图中：源码先压暗一点，读得出「这是过渡态」而不是最终样子。 */
+.message-body.md-rendered .md-mermaid[data-mermaid-state="rendering"] > .md-mermaid-source { opacity: 0.55; }
+
+/* Code highlight tokens —— 跟主品牌色一致,亮色用 ink-soft 文字,深色提亮 */
+.message-body.md-rendered .hl-k { color: var(--color-accent-ink); font-weight: 500; }
+
+.message-body.md-rendered .hl-s { color: oklch(50% 0.12 30); }
+
+.message-body.md-rendered .hl-c { color: var(--color-subtle); font-style: italic; }
+
+.message-body.md-rendered .hl-n { color: oklch(48% 0.14 280); }
+
+.message-body.md-rendered .hl-i { color: var(--color-ink-soft); }
+
+:root[data-theme="dark"] .message-body.md-rendered .hl-k { color: var(--color-accent); }
+
+:root[data-theme="dark"] .message-body.md-rendered .hl-s { color: oklch(70% 0.14 30); }
+
+:root[data-theme="dark"] .message-body.md-rendered .hl-n { color: oklch(74% 0.14 280); }
+
+/* ── Per-message actions (copy / regen / edit) ─────────
+   助手消息:按钮在消息左下方(grid 第 2 行,见 .message.assistant 那组规则);
+   用户消息:按钮在气泡下方、右对齐(label 挂在气泡之后)。 */
+.message-label { color: var(--text-muted); font-size: var(--text-xs); margin: 0 0 var(--space-2xs); font-weight: 500; letter-spacing: 0.01em; font-family: var(--font-body); display: flex; align-items: center; justify-content: space-between; gap: var(--space-2xs); }
+
+/* 按钮常驻可见：复制 / 重新生成 / 分叉是这条回答的操作入口，悬停才现身等于「藏起来就没有」。
+   它们仍是辅助动作 —— 靠 --text-subtle 的弱色保持层级，不与正文抢注意力。 */
+.message-actions { display: flex; gap: 2px; }
+
+.message-actions button { width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.message-actions button .icon { width: 15px; height: 15px; }
+
+.message-actions button:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+/* 用户消息的「复制 + 编辑」同样常驻（气泡右下）：铅笔是「改这条 / 退到这一步之前」的唯一入口，
+   藏起来等于没有。助手那条的三个按钮已统一成常驻，这里不再单独需要覆盖。 */
+
+/* ── 用户消息原地编辑 ─────────────────────────────────────
+ * 点铅笔 → 菜单 → 「编辑并重发」后,气泡位置换成输入框。
+ * 宽度跟气泡一样由内容撑,但给了 min-width 免得空消息变成一个细条;
+ * focus 时用强调色描边,和底部输入卡的视觉语言保持一致。 */
+.message-editor { display: flex; flex-direction: column; gap: var(--space-2xs); width: min(560px, 100%); }
+
+.message-editor-input {
+  display: block; width: 100%; box-sizing: border-box; resize: none;
+  padding: 11px 15px; border: var(--rule-hair); border-radius: var(--radius-lg);
+  background: var(--surface-app); color: var(--text-strong);
+  font-family: var(--font-body); font-size: var(--text-md); line-height: var(--leading-relaxed);
+  overflow-y: auto;
+}
+
+.message-editor-input:focus { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 2px color-mix(in oklch, var(--color-accent) 22%, transparent); }
+
+.message-editor-actions { display: flex; gap: var(--space-2xs); justify-content: flex-end; }
+
+.message-editor-actions button { padding: 5px var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-default); font-size: var(--text-xs); cursor: pointer; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+
+.message-editor-actions button:hover { background: var(--surface-hover); color: var(--text-strong); }
+
+.message-editor-actions button.primary { border-color: transparent; background: var(--color-accent); color: var(--text-on-accent); }
+
+.message-editor-actions button.primary:hover { background: color-mix(in oklch, var(--color-accent) 88%, black); }
+
+.message-editor-actions button:disabled { opacity: 0.5; cursor: default; }
+
+/* 编辑中的消息不再参与 hover 高亮(它的操作按钮已无意义)。 */
+.message.user.is-editing .message-actions { display: none; }
+
+@keyframes catalog-spin { to { transform: rotate(360deg); } }
+
+/* Markdown 本地图片与 Mermaid 同宽：精排 SVG 不能再以源码或破图图标呈现。 */
+.md-rendered img[data-doc-image], .md-rendered img[src^="data:image/"] { display: block; max-width: 100%; height: auto; margin: var(--space-sm) auto; border-radius: var(--radius-sm); }
+
+.md-rendered img[data-doc-image-error="true"] { padding: var(--space-md); border: var(--rule-hair); color: var(--color-subtle); background: var(--surface-sunken); }
+
+.doc-view-doc .md-code-body { max-height: none; }
+
+html, body { margin: 0; }
+body { font-family: var(--font-sans); color: var(--text-strong); background: var(--surface-content); }
+.app-avatar-fallback { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg, #ff7a3d, #e0561f); color: #fff; font-size: 13px; font-weight: 600; }
+.icon { width: 16px; height: 16px; }
+

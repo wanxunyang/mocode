@@ -6,7 +6,15 @@ import { isArtifactPath, kindOfPath, linkifyFilePaths } from './file-links.js';
 import { buildFileTreeIndex, compressDir, treeChildrenHtml, type FileTreeIndex } from './file-tree.js';
 
 import { buildFileChange, renderFileChangeHtml, summarizeFileChange, type FileChangeLabels } from './diff-view.js';
-import { buildToolView, type ToolViewLabels } from './tool-view.js';
+import { buildToolView, type ToolViewLabels, type ToolOutcomeInfo } from './tool-view.js';
+import {
+  STANDALONE_TOOLS, toolText, toolTargetText, toolFilePath,
+  toolOutcomeInfo, toolFailed,
+  toolMeta as toolMetaShared, paintToolGroup as paintToolGroupShared,
+  fileChangeDetail as fileChangeDetailShared, toolSummaryHtml, toolFallbackHtml,
+  unfoldProcess as unfoldProcessShared, foldRunProcess as foldRunProcessShared,
+  type ToolRenderLabels,
+} from './tool-render.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
 import { mountIcons, icon } from './icons.js';
@@ -277,8 +285,14 @@ declare global {
       openPath: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
       /** 用系统默认程序打开一个文件（右键「用默认程序打开」）。 */
       openExternal: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
-      /** 用系统浏览器打开 http(s) 链接（手机接入的下载入口）。 */
+      /** 用系统浏览器打开 http(s) 链接。 */
       openUrl: (url: string) => Promise<{ ok: boolean; message?: string }>;
+      mobilePair: () => Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }>;
+      mobilePairStatus: () => Promise<{ running: boolean; port?: number; clients?: number; url?: string }>;
+      mobileRevoke: () => Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }>;
+      mobileStop: () => Promise<{ ok: boolean }>;
+      mobileApk: () => Promise<{ ok: boolean; path?: string; message?: string }>;
+      mobilePairForAddress: (address: string) => Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }>;
       /** 解析路径：磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
       pathInfo: (payload: { path: string; base?: string }) => Promise<{ ok: boolean; path?: string; relative?: string; message?: string }>;
       removeProject: (projectId: string) => Promise<{ state: WorkState; removed: string } | null>;
@@ -555,6 +569,9 @@ interface TaskStream {
   steerSink: SteerSink | null;
 }
 const streams = new Map<string, TaskStream>();
+/** 本窗口的发送端标识：user_prompt 回声按它跳过自己已画过的气泡（跨端互显只补别人的）。 */
+const CLIENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID() : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function streamFor(taskId: string): TaskStream {
   let stream = streams.get(taskId);
@@ -2594,8 +2611,6 @@ const activeTools = new Map<string, HTMLDetailsElement>();
 const toolTurnOwners = new ToolTurnOwner<HTMLElement>();
 /** 工具 id → 开始时间,用于完成后显示耗时。 */
 const toolStartTimes = new Map<string, number>();
-/** 文件编辑类工具不进「工具调用集合」:改了什么必须让用户第一眼看到,不能埋进组里。 */
-const STANDALONE_TOOLS = new Set(['write_file', 'edit_file']);
 
 /**
  * 「干净会话」：文件编辑不再单独成行、也不自动展开 diff，而是当成普通工具并进工具调用集合。
@@ -2635,155 +2650,44 @@ function setFoldProcess(enabled: boolean): void {
   try { localStorage.setItem(FOLD_PROCESS_KEY, enabled ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
 }
 
-const PROCESS_SELECTOR = '.message-process';
-
-/** host 可以是 .message 也可以是它的 .message-content（续写时手上只有后者）。 */
-function processContainerOf(host: HTMLElement): HTMLElement | null {
-  if (host.classList.contains('message-process')) return host;
-  return host.querySelector<HTMLElement>(`:scope > ${PROCESS_SELECTOR}`)
-    ?? host.querySelector<HTMLElement>(`:scope > .message-content > ${PROCESS_SELECTOR}`);
-}
-
-/**
- * 把折叠区里的节点按原顺序放回 .message-content。
- * 续写前必须拆开：否则新到的工具行会挂进折叠区，用户只能看到一个不再增长的过程行。
- */
+/** 折叠/展开运行过程：共享核心在 tool-render.ts，桌面与手机同一实现。 */
 function unfoldProcess(host: HTMLElement): void {
-  const container = processContainerOf(host);
-  const content = container?.parentElement;
-  if (!container || !content) return;
-  const body = container.querySelector('.message-process-body') ?? container;
-  for (const node of Array.from(body.children)) content.insertBefore(node, container);
-  container.remove();
+  unfoldProcessShared(host);
 }
-
-/**
- * 收口时折叠过程，返回折叠容器（没折则 null）。
- *
- * 留最后一条正文在外面 = 用户看到的那句结论；纯工具轮（一句正文都没有）整轮折成一行，
- * 否则会话里就只剩一串工具行。改动卡片 / 错误行 / 系统提示行不参与折叠 ——
- * 它们是这一轮的「结果」而不是「过程」。
- */
 function foldRunProcess(message: HTMLElement): HTMLElement | null {
-  // 收口可能被走到多次（历史重放、迟到事件），先拆再折，绝不嵌套。
-  unfoldProcess(message);
-  if (!foldProcessMode) return null;
-  const content = message.querySelector<HTMLElement>(':scope > .message-content');
-  if (!content) return null;
-  const children = Array.from(content.children) as HTMLElement[];
-  let lastText = -1;
-  for (let i = children.length - 1; i >= 0; i -= 1) {
-    if (children[i].classList.contains('text-block')) { lastText = i; break; }
-  }
-  const isProcess = (node: HTMLElement): boolean =>
-    node.classList.contains('text-block') || node.classList.contains('tool-group') || node.classList.contains('tool-entry');
-  // 只折「最后一条正文之前」那一段：它是连续的，unfold 时按原位放回即可精确复原。
-  // 末段正文之后若还挂着工具行（跑到工具调用就结束的轮次），保持原样 —— 挪到结论上方
-  // 会把「先说的话」和「后做的事」摆反。
-  const end = lastText < 0 ? children.length : lastText;
-  const foldable = children.slice(0, end).filter(isProcess);
-  // 只有一行过程不值得折 —— 折出来和原来一样高，还多一次点击。
-  if (foldable.length < 2) return null;
-  const container = document.createElement('details');
-  container.className = `tool-group ${PROCESS_SELECTOR.slice(1)}`;
-  const body = document.createElement('div');
-  body.className = 'tool-group-body message-process-body';
-  container.append(body);
-  foldable[0].before(container);
-  for (const node of foldable) body.append(node);
-  const tools = container.querySelectorAll('.tool-entry').length;
-  const narrations = foldable.filter((node) => node.classList.contains('text-block')).length;
-  const meta = [tools ? t('status.ranTools', { n: tools }) : null, narrations ? t('tool.processNarration', { n: narrations }) : null]
-    .filter(Boolean).join(' · ');
-  const summary = document.createElement('summary');
-  summary.innerHTML = `<span class="tool-chevron" data-icon="chevron-right"></span>
-  <span class="tool-kind" data-icon="sparkles"></span>
-  <span class="tool-name">${escapeHtml(t('tool.process'))}</span>
-  <span class="tool-meta">${escapeHtml(meta)}</span>`;
-  container.prepend(summary);
-  mountIcons(summary);
-  // 改动卡片是这一轮的收尾：折叠后仍要落在最后一段正文下面，不能夹在过程与结论之间。
-  const card = content.querySelector<HTMLElement>(':scope > .message-changes');
-  if (card) content.append(card);
-  return container;
+  return foldRunProcessShared(message, {
+    enabled: foldProcessMode,
+    process: t('tool.process'),
+    ranTools: (n) => t('status.ranTools', { n }),
+    narration: (n) => t('tool.processNarration', { n }),
+  });
 }
 
-/** 工具名 → 折叠行上的图标。标签在调用时按当前语言实时翻译（见 toolMeta），保证切语言即时生效。 */
-const TOOL_ICONS: Record<string, string> = {
-  read_file: 'files', write_file: 'edit', edit_file: 'edit', run_command: 'terminal',
-  grep: 'search', glob: 'search', web_search: 'globe', web_fetch: 'globe',
-  browser: 'layout', computer: 'layout', screenshot: 'image', view_image: 'image',
-  'sub-agent': 'spark-bot', use_skill: 'sparkles', run_skill: 'sparkles',
-  plan_update: 'check', note_append: 'edit', ask_human: 'user', dev_server: 'loader',
-};
-/** 工具名 → 折叠行上的动词。标签随语言切换实时更新。 */
+/** 工具行文案注入：共享核心在 tool-render.ts，这里只把当前语言的译文喂给它。 */
+function toolRenderLabels(): ToolRenderLabels {
+  return {
+    toolLabel: (name) => t(`tool.${name}` as LocaleKey),
+    memory: t('tool.memory'),
+    // 译文里用 | 分隔多条候选，随机轮换增加多样性（见 tool-render 的 paintToolGroup）。
+    phaseExplore: t('status.toolPhaseExplore').split('|'),
+    phaseWork: t('status.toolPhaseWork').split('|'),
+    ranTools: (n) => t('status.ranTools', { n }),
+    groupItems: (n) => t('tool.groupItems', { n }),
+    toolGeneric: t('status.toolGeneric'),
+    running: t('tool.running'),
+    done: t('tool.done'),
+    failed: t('tool.statusFailed'),
+    args: t('tool.args'),
+    result: t('tool.result'),
+    truncated: t('tool.truncated'),
+    lines: (n) => t('tool.lines', { n }),
+    changedFiles: (n) => t('tool.summaryChangedFiles', { n }),
+    diff: fileChangeLabels(),
+  };
+}
+/** 工具名 → 折叠行上的动词/图标（共享核心 + 当前语言）。 */
 function toolMeta(name: string): { label: string; icon: string } {
-  if (name.startsWith('memory_')) return { label: t('tool.memory'), icon: 'sparkles' };
-  if (name in TOOL_ICONS) return { label: t(`tool.${name}` as LocaleKey), icon: TOOL_ICONS[name]! };
-  return { label: name, icon: 'wrench' };
-}
-/** 每个工具最有信息量的那个入参 key —— 折叠行上展示的值。 */
-const TOOL_ARG_KEYS: Record<string, string[]> = {
-  read_file: ['path', 'file_path', 'file'],
-  write_file: ['path', 'file_path', 'file'],
-  edit_file: ['path', 'file_path', 'file'],
-  run_command: ['command'],
-  grep: ['pattern'],
-  glob: ['pattern'],
-  web_search: ['query'],
-  web_fetch: ['url'],
-};
-function clip(value: string, max: number): string {
-  const flat = value.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
-/** 入参里带文件路径的工具 —— 折叠行上的路径因此可以点开预览。 */
-const FILE_PATH_TOOLS = new Set(['read_file', 'write_file', 'edit_file']);
-
-/**
- * 取工具入参里的**原始**文件路径（不截断）。
- * 与 toolTargetText 分开：展示用的那份会被 clip 成 120 字，拿去打开文件就找不到目标了。
- */
-function toolFilePath(name: string, args: string): string {
-  if (!FILE_PATH_TOOLS.has(name) || !args.trim()) return '';
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    const value = JSON.parse(args) as unknown;
-    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
-  } catch { return ''; }
-  if (!parsed) return '';
-  for (const key of TOOL_ARG_KEYS[name] ?? ['path']) {
-    const value = parsed[key];
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  return '';
-}
-
-/** 折叠行上的"对象"文本:路径 / 命令 / 关键词等,让工具行不只是一个工具名。 */
-const TOOL_ARG_KEYS_DEFAULT = ['path', 'file', 'filePath', 'command', 'query', 'pattern', 'url', 'name', 'target'];
-function toolTargetText(name: string, args: string): string {
-  const raw = args.trim();
-  if (!raw) return '';
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    const value = JSON.parse(raw) as unknown;
-    if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
-  } catch { /* 非 JSON 入参按纯文本处理 */ }
-  if (parsed) {
-    for (const key of TOOL_ARG_KEYS[name] ?? TOOL_ARG_KEYS_DEFAULT) {
-      const value = parsed[key];
-      if (typeof value === 'string' && value) return clip(value, 120);
-    }
-    const first = Object.values(parsed).find((value) => typeof value === 'string' && value);
-    if (typeof first === 'string' && first) return clip(first, 120);
-  }
-  return clip(raw, 120);
-}
-
-function toolText(value: unknown): string {
-  if (typeof value === 'string') return value;
-  if (value == null) return '';
-  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+  return toolMetaShared(name, toolRenderLabels());
 }
 
 /** 取 run_command 入参里的命令串（联动入口：回填到终端面板）。 */
@@ -2829,27 +2733,9 @@ function refreshToolGroup(group: HTMLElement): void {
   paintToolGroup(group);
 }
 
-/** 读取/搜索类工具 → 折叠行前缀「探索中」，其余 →「工作中」。 */
-const EXPLORE_TOOLS = new Set(['read_file', 'grep', 'glob', 'web_search', 'web_fetch', 'view_image', 'session_search']);
-
-/** 集合的折叠行跟随最新一次工具调用；完整历史仍留在展开区。 */
+/** 集合的折叠行跟随最新一次工具调用；共享核心在 tool-render.ts。 */
 function paintToolGroup(group: HTMLElement): void {
-  const entries = group.querySelectorAll<HTMLDetailsElement>(':scope > .tool-group-body > details.tool-entry');
-  const latest = entries[entries.length - 1];
-  if (!latest) return;
-  const latestSummary = latest.querySelector<HTMLElement>(':scope > summary');
-  const summary = group.querySelector<HTMLElement>(':scope > summary');
-  if (!latestSummary || !summary) return;
-  const running = latest.classList.contains('tool-running');
-  // 直接复用单行工具卡已经生成并转义过的摘要，避免集合行另维护一套参数与状态口径。
-  summary.innerHTML = latestSummary.innerHTML;
-  // 运行中时在工具名前面加活动前缀（探索中 / 工作中），让折叠行一眼看出「在干活」。
-  if (running) {
-    const phase = EXPLORE_TOOLS.has(latest.dataset.toolName ?? '') ? t('status.toolPhaseExplore') : t('status.toolPhaseWork');
-    summary.querySelector('.tool-name')?.insertAdjacentHTML('beforebegin', `<span class="tool-phase">${escapeHtml(phase)}</span>`);
-  }
-  group.classList.toggle('tool-group-running', running);
-  group.classList.toggle('tool-group-failed', latest.classList.contains('tool-failed'));
+  paintToolGroupShared(group, toolRenderLabels());
 }
 
 /** 文件改动的 diff 视图文案（每次渲染时按当前语言取，切语言即时生效）。 */
@@ -2868,47 +2754,8 @@ function fileChangeLabels(): FileChangeLabels {
  * 旧版 host 不发这些字段，那时只能回退到在 output 上嗅探 `错误:` 前缀 —— 保留该回退路径，
  * 但它只是兼容手段：前缀判断既漏（工具可以返回任意文案）又会误判（正文里讲到「错误:」）。
  */
-interface ToolOutcomeEnvelope {
-  status?: string;
-  code?: string;
-  changedFiles?: string[];
-  editStartLine?: number;
-  preWriteOld?: string | null;
-  multiHunks?: ReadonlyArray<{ oldStr: string; newStr: string; startLine: number }>;
-}
-
-/** 这些前缀由 tool-runtime 的错误出口产出；仅在拿不到结构化 status 时作为兜底判据。 */
-const TOOL_ERROR_PREFIXES = ['错误:', 'Error:', 'CHANGE_CONFLICT', 'EXECUTION_ERROR'];
-
-function looksLikeToolError(output: string): boolean {
-  return TOOL_ERROR_PREFIXES.some((prefix) => output.startsWith(prefix));
-}
-
-function toolOutcomeInfo(payload: Record<string, unknown>): ToolOutcomeEnvelope {
-  const info: ToolOutcomeEnvelope = {};
-  if (typeof payload.status === 'string') info.status = payload.status;
-  if (typeof payload.code === 'string') info.code = payload.code;
-  if (Array.isArray(payload.changedFiles)) info.changedFiles = payload.changedFiles.map(String);
-  if (typeof payload.editStartLine === 'number') info.editStartLine = payload.editStartLine;
-  if (typeof payload.preWriteOld === 'string') info.preWriteOld = payload.preWriteOld;
-  if (Array.isArray(payload.multiHunks)) {
-    info.multiHunks = (payload.multiHunks as unknown[])
-      .map((raw) => {
-        if (!raw || typeof raw !== 'object') return null;
-        const hunk = raw as Record<string, unknown>;
-        if (typeof hunk.oldStr !== 'string' || typeof hunk.newStr !== 'string') return null;
-        return { oldStr: hunk.oldStr, newStr: hunk.newStr, startLine: Number(hunk.startLine) || 1 };
-      })
-      .filter((hunk): hunk is { oldStr: string; newStr: string; startLine: number } => hunk !== null);
-  }
-  return info;
-}
-
-/** 工具是否失败：结构化 status 优先，旧版 host 才退回字符串前缀。 */
-function toolFailed(info: ToolOutcomeEnvelope, output: string): boolean {
-  if (info.status) return info.status !== 'success';
-  return looksLikeToolError(output);
-}
+/** 工具结局结构化字段：与 tool-view / tool-render 共用同一类型。 */
+type ToolOutcomeEnvelope = ToolOutcomeInfo;
 
 /** tool-view.ts 的文案（每次渲染时现取，切语言即时生效）。 */
 function toolViewLabels(): ToolViewLabels {
@@ -2952,18 +2799,7 @@ function fileChangeDetail(
   output: string,
   info: ToolOutcomeEnvelope,
 ): { build: () => string; added: number; removed: number } | null {
-  if (name !== 'edit_file' && name !== 'write_file') return null;
-  if (!args || toolFailed(info, output)) return null;
-  const change = buildFileChange(name, args, {
-    editStartLine: info.editStartLine,
-    preWriteOld: info.preWriteOld ?? null,
-    multiHunks: info.multiHunks,
-  });
-  if (!change) return null;
-  const stats = summarizeFileChange(change) ?? { added: 0, removed: 0 };
-  // 文案每次展开时现取（切语言即时生效，与原先每条都调 fileChangeLabels() 一致）。
-  const build = (): string => renderFileChangeHtml(change, fileChangeLabels());
-  return { build, added: stats.added, removed: stats.removed };
+  return fileChangeDetailShared(name, args, output, info, toolRenderLabels());
 }
 
 /* ── 工具块 detail 的两级惰性 ────────────────────────
@@ -3089,10 +2925,7 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
   // 返回 null 表示这类输出没有可靠解读，此时才回退「原始参数 + 原文」——宁可朴素，不能误导。
   const view = diff ? null : buildToolView(name, args, output, info, toolViewLabels());
   const failed = completed && toolFailed(info, output);
-  const fallbackHtml = (): string => [
-    args ? `<section><span>${t('tool.args')}</span><pre>${escapeHtml(args.slice(0, 2000))}</pre></section>` : '',
-    output ? `<section><span>${t('tool.result')}</span><pre>${escapeHtml(output.slice(0, 6000))}${output.length > 6000 ? `\n${t('tool.truncated')}` : ''}</pre></section>` : '',
-  ].join('');
+  const fallbackHtml = (): string => toolFallbackHtml(args, output, toolRenderLabels());
   // detail 一律以「构建器」形式传下去:view.html 是闭包,折叠状态下永远不会被调用。
   const detailBuilder: (() => string) | null = diff
     ? diff.build
@@ -3134,14 +2967,12 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
     : filePath
       ? `<a class="tool-target tool-target-file" href="#" data-file-path="${escapeHtml(filePath)}" title="${escapeHtml(isArtifactPath(filePath) ? t('fileLink.reveal', { path: filePath }) : t('tool.openFile', { path: filePath }))}">${escapeHtml(target)}</a>`
       : `<span class="tool-target" title="${escapeHtml(target)}">${escapeHtml(target)}</span>`;
-  entry.innerHTML = `<summary>
-  <span class="tool-chevron" data-icon="chevron-right"></span>
-  <span class="tool-kind" data-icon="${escapeHtml(meta.icon)}"></span>
-  <span class="tool-name">${escapeHtml(meta.label)}</span>
-  ${targetHtml}
-  <span class="tool-meta">${changeStat}${completed ? '' : '<span class="tool-dot"></span>'}${timing}${escapeHtml(status)}</span>
-  ${fillCommand ? `<button class="tool-fill" type="button" data-terminal-fill="${escapeHtml(fillCommand)}" title="${escapeHtml(t('terminal.fill'))}" aria-label="${escapeHtml(t('terminal.fill'))}">${icon('terminal')}</button>` : ''}
-</summary>`;
+  entry.innerHTML = toolSummaryHtml({
+    name, args, output, completed, info, labels: toolRenderLabels(),
+    status, changeStat, timing, failed, hasDetail,
+    targetHtml,
+    extraSummaryHtml: fillCommand ? `<button class="tool-fill" type="button" data-terminal-fill="${escapeHtml(fillCommand)}" title="${escapeHtml(t('terminal.fill'))}" aria-label="${escapeHtml(t('terminal.fill'))}">${icon('terminal')}</button>` : '',
+  });
   mountIcons(entry);
   // 折叠优先：运行中的子任务也默认收起，内部进度由用户点击展开后查看。
   // 唯一例外是文件编辑带 diff —— 终端里 diff 是直接铺在正文里的，收起等于让用户再点一次；
@@ -5337,7 +5168,7 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
 
 function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
   window.mocode.send({
-    type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
+    type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch, clientId: CLIENT_ID,
     ...composerPreferencesFor(task.id),
     // 执行方式在**建任务时**就已写进任务记录（侧栏 Super Agent 入口传 executionMode），
     // 主进程按任务记录路由（见 main.ts 的 wantsSupervisor），这里不必也不该再传。
@@ -5421,7 +5252,7 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
         }
       }
       window.mocode.send({
-        type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch,
+        type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch, clientId: CLIENT_ID,
         ...composerPreferencesFor(task.id),
         ...(delivery === 'next-turn' ? { delivery } : {}),
       });
@@ -5579,6 +5410,40 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
         stream.queuedMessages.push({ text: '', attachments: [], recoveryIndex: -1 });
       }
       if (viewing) renderComposerQueue();
+      break;
+    }
+    case 'user_prompt': {
+      // 跨端回声：发送端已在本地画过（clientId 跳过），其它端（手机/另一个窗口）在这里补画。
+      if (String(payload.clientId ?? '') === CLIENT_ID) break;
+      const text = String(payload.text ?? '');
+      const attachments = Array.isArray(payload.attachments) ? payload.attachments as Attachment[] : [];
+      if (payload.delivery === 'next-turn') {
+        // 远端排队：进排队行而不落气泡；host 的 message_received 会校准数量。
+        stream.queuedMessages.push({ text: text || attachments[0]?.name || '', attachments, recoveryIndex: stream.userRecords });
+        stream.userRecords += 1;
+        if (viewing) renderComposerQueue();
+        break;
+      }
+      stream.userRecords += 1;
+      stream.interrupted = false;
+      if (stream.running) {
+        // 远端 steer：与本地提交同一套落点（被打断的工具批属于上一轮，见 steerSink）。
+        stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length, textBlock: null };
+        stream.items.push({ kind: 'user', text, attachments });
+        if (viewing) {
+          finalizeTurn(activeAssistant);
+          const abandoned = activeAssistant;
+          activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+          const bubble = addMessage('user', text, attachments);
+          startAssistantTurn();
+          const sink = stream.steerSink;
+          if (sink) { sink.bubble = bubble; sink.turn = abandoned?.isConnected ? abandoned : null; }
+        }
+      } else {
+        // 远端新一轮：只补气泡；运行态与助手锚点由紧随其后的 run_started 接管。
+        stream.items.push({ kind: 'user', text, attachments });
+        if (viewing) addMessage('user', text, attachments);
+      }
       break;
     }
     case 'status': {
@@ -8298,104 +8163,102 @@ async function renderMcpView(container: HTMLElement): Promise<void> {
   });
 }
 
-/* ── 手机接入（引导 + 教程） ────────────────────────────────── */
+/* ── 手机接入：自研手机网页端，扫码配对 + 状态管理 ────────── */
 
-/** 手机 App 的官方下载页与商店入口。 */
-const MOBILE_DOWNLOAD_PAGE = 'https://happy.engineering/mobile-app/';
-/**
- * APKPure 的 XAPK 分发入口：GitHub 只发源码，Happy 的官方包不在 Releases 里。
- *
- * 必须给 XAPK 而不是单 APK——Happy 是 App Bundle 拆出来的分片集（base + arm64_v8a +
- * xxhdpi），base 的 manifest 声明了 requiredSplitTypes=base__abi,base__density，
- * Android 10+ 只装 base 会判缺少分片直接拒绝。
- */
-const MOBILE_ANDROID_APK_URL = 'https://d.apkpure.net/b/XAPK/com.ex3ndr.happy?version=latest';
-/** SAI：开源的分片 APK 安装器，系统安装器不认 XAPK，得用它。 */
-const MOBILE_SPLIT_INSTALLER_URL = 'https://github.com/Aefyr/SAI/releases/latest';
-const MOBILE_IOS_APP_STORE_URL = 'https://apps.apple.com/us/app/happy-codex-claude-code-app/id6748571505';
+interface MobilePairState {
+  ok: boolean;
+  url?: string;
+  qrSvg?: string;
+  port?: number;
+  addresses?: string[];
+  message?: string;
+}
 
-/** 电脑侧两条命令：装 happy、用它拉起 mocode acp。 */
-const MOBILE_INSTALL_CMD = 'npm install -g happy';
-const MOBILE_RUN_CMD = 'happy acp -- mocode acp';
-
-/**
- * 「手机接入」整页视图。
- *
- * 这里刻意**不**自动拉起 Happy：手机端是 Happy 的 App，配对需要用户用手机扫码，
- * 而 happy 需要 Node ≥ 20 与 PTY 才能在 Electron 里跑起来。与其在应用里埋一个
- * 半自动的黑盒（失败时用户只看到一片沉默），不如把三步讲清楚、命令一键复制，
- * 出问题时用户能自己在终端里复现。
- */
 function renderMobileView(container: HTMLElement): void {
-  const step = (index: number, title: string, body: string, code?: string): string => `
-    <div class="mobile-step">
-      <span class="mobile-step-index">${index}</span>
-      <div class="mobile-step-body">
-        <b>${escapeHtml(title)}</b>
-        <p>${escapeHtml(body)}</p>
-        ${code ? `<div class="mobile-code"><code>${escapeHtml(code)}</code><button class="icon-button muted" data-copy="${escapeHtml(code)}" data-i18n-title="mobile.copy" aria-label="${escapeHtml(t('mobile.copy'))}">${icon('copy')}</button></div>` : ''}
-      </div>
-    </div>`;
-
   container.innerHTML = `
     <div class="settings-block">
       <div class="settings-block-head"><b>${t('mobile.introTitle')}</b><span>${t('mobile.introHint')}</span></div>
       <p class="mobile-intro">${escapeHtml(t('mobile.introBody'))}</p>
     </div>
-
     <div class="settings-block">
-      <div class="settings-block-head"><b>${t('mobile.downloadTitle')}</b><span>${t('mobile.downloadHint')}</span></div>
+      <div class="settings-block-head"><b>${t('mobile.appTitle')}</b><span>${t('mobile.appHint')}</span></div>
       <div class="skill-import-grid">
-        <button class="settings-add" data-open-url="${MOBILE_ANDROID_APK_URL}">
+        <button class="settings-add" id="mobile-apk-btn">
           <span class="settings-add-icon">${icon('smartphone')}</span>
-          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.android')}</span><span class="settings-row-sub">${t('mobile.androidSub')}</span></span>
-        </button>
-        <button class="settings-add" data-open-url="${MOBILE_SPLIT_INSTALLER_URL}">
-          <span class="settings-add-icon">${icon('globe')}</span>
-          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.installer')}</span><span class="settings-row-sub">${t('mobile.installerSub')}</span></span>
-        </button>
-        <button class="settings-add" data-open-url="${MOBILE_IOS_APP_STORE_URL}">
-          <span class="settings-add-icon">${icon('smartphone')}</span>
-          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.ios')}</span><span class="settings-row-sub">${t('mobile.iosSub')}</span></span>
-        </button>
-        <button class="settings-add" data-open-url="${MOBILE_DOWNLOAD_PAGE}">
-          <span class="settings-add-icon">${icon('globe')}</span>
-          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.official')}</span><span class="settings-row-sub">${MOBILE_DOWNLOAD_PAGE.replace(/^https?:\/\//, '')}</span></span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('mobile.appGet')}</span><span class="settings-row-sub">${t('mobile.appGetSub')}</span></span>
         </button>
       </div>
+      <p class="mobile-intro">${escapeHtml(t('mobile.appHelp'))}</p>
     </div>
-
     <div class="settings-block">
-      <div class="settings-block-head"><b>${t('mobile.setupTitle')}</b><span>${t('mobile.setupHint')}</span></div>
-      ${step(1, t('mobile.stepInstall'), 'Node.js 20 或以上。', MOBILE_INSTALL_CMD)}
-      ${step(2, t('mobile.stepRun'), t('mobile.stepRunHint'), MOBILE_RUN_CMD)}
-      ${step(3, t('mobile.stepScan'), t('mobile.stepScanBody'))}
+      <div class="settings-block-head"><b>${t('mobile.pairTitle')}</b><span>${t('mobile.pairHint')}</span></div>
+      <div id="mobile-pair-body"><p class="mobile-intro">${escapeHtml(t('mobile.pairIdle'))}</p></div>
+      <div class="mobile-actions">
+        <button class="primary-button" id="mobile-pair-btn">${icon('smartphone')}<span>${t('mobile.pairStart')}</span></button>
+        <button class="secondary-button hidden" id="mobile-revoke-btn">${icon('close')}<span>${t('mobile.pairRevoke')}</span></button>
+      </div>
     </div>
-
     <div class="settings-block">
       <div class="settings-block-head"><b>${t('mobile.noteTitle')}</b><span></span></div>
       <ul class="mobile-notes">
-        <li>${escapeHtml(t('mobile.noteCli'))}</li>
+        <li>${escapeHtml(t('mobile.noteLan'))}</li>
+        <li>${escapeHtml(t('mobile.noteSync'))}</li>
         <li>${escapeHtml(t('mobile.noteModel'))}</li>
-        <li>${escapeHtml(t('mobile.noteHistory'))}</li>
       </ul>
-    </div>
-  `;
+    </div>`;
 
-  container.querySelectorAll<HTMLButtonElement>('[data-open-url]').forEach((button) => {
-    button.addEventListener('click', () => {
-      void window.mocode
-        .openUrl(button.dataset.openUrl ?? '')
-        .then((result) => { if (!result.ok) showToast('warn', result.message ?? t('mobile.official')); });
+  const body = container.querySelector<HTMLElement>('#mobile-pair-body')!;
+  const pairBtn = container.querySelector<HTMLButtonElement>('#mobile-pair-btn')!;
+  const revokeBtn = container.querySelector<HTMLButtonElement>('#mobile-revoke-btn')!;
+  const paint = (info: MobilePairState): void => {
+    if (!info.ok) {
+      body.innerHTML = `<p class="mobile-intro">${escapeHtml(info.message ?? t('mobile.pairFailed'))}</p>`;
+      revokeBtn.classList.add('hidden');
+      return;
+    }
+    // 多网卡机器（Wi-Fi + VPN/虚拟网卡）可能选错主地址：列出全部候选，可切换重生成。
+    const token = (info.url ?? '').split('#t=')[1] ?? '';
+    const alternatives = (info.addresses ?? []).filter((address) => !(info.url ?? '').includes(`//${address}:`));
+    body.innerHTML = `
+      <div class="mobile-qr">${info.qrSvg ?? ''}</div>
+      <p class="mobile-intro">${escapeHtml(t('mobile.pairScan'))}</p>
+      <div class="mobile-code"><code>${escapeHtml(info.url ?? '')}</code><button class="icon-button muted" data-copy="${escapeHtml(info.url ?? '')}">${icon('copy')}</button></div>
+      ${alternatives.length ? `<p class="mobile-intro">${escapeHtml(t('mobile.pairAlt'))}</p><div class="mobile-actions">${alternatives.map((address) => `<button class="secondary-button" data-alt="${escapeHtml(address)}"><span>${escapeHtml(address)}</span></button>`).join('')}</div>` : ''}`;
+    revokeBtn.classList.remove('hidden');
+    pairBtn.querySelector('span')!.textContent = t('mobile.pairRefresh');
+    body.querySelector<HTMLButtonElement>('[data-copy]')?.addEventListener('click', (event) => {
+      const value = (event.currentTarget as HTMLButtonElement).dataset.copy ?? '';
+      void window.mocode.clipboardWrite(value).then((result) => showToast(result.ok ? 'info' : 'error', result.ok ? t('msg.copied') : t('msg.copyFailed')));
+    });
+    body.querySelectorAll<HTMLButtonElement>('[data-alt]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const address = button.dataset.alt ?? '';
+        const url = `http://${address}:${info.port}/#t=${token}`;
+        void window.mocode.mobilePairForAddress(address).then((next) => {
+          if (next.ok) paint(next);
+          else void window.mocode.clipboardWrite(url).then(() => showToast('info', t('mobile.pairAltCopied')));
+        });
+      });
+    });
+  };
+  pairBtn.addEventListener('click', () => {
+    pairBtn.disabled = true;
+    void window.mocode.mobilePair().then(paint).finally(() => { pairBtn.disabled = false; });
+  });
+  revokeBtn.addEventListener('click', () => {
+    void window.mocode.mobileRevoke().then((info) => {
+      paint(info);
+      showToast('info', t('mobile.pairRevoked'));
     });
   });
-  container.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
-    button.addEventListener('click', () => {
-      // 走系统剪贴板：渲染层的 clipboard 写入在文档失焦时会静默失败，而这里恰好是
-      // 「切到浏览器/终端再粘贴」的场景。
-      void window.mocode
-        .clipboardWrite(button.dataset.copy ?? '')
-        .then((result) => showToast(result.ok ? 'info' : 'error', result.ok ? t('msg.copied') : t('msg.copyFailed')));
+  void window.mocode.mobilePairStatus().then((status) => {
+    if (status.running) {
+      void window.mocode.mobilePair().then(paint);
+    }
+  });
+  container.querySelector<HTMLButtonElement>('#mobile-apk-btn')?.addEventListener('click', () => {
+    void window.mocode.mobileApk().then((result) => {
+      showToast(result.ok ? 'info' : 'warn', result.ok ? t('mobile.appLocated', { path: result.path ?? 'MoCode.apk' }) : (result.message ?? t('mobile.appMissing')));
     });
   });
 }
