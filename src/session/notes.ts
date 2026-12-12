@@ -83,6 +83,14 @@ export function renderPlanSection(plan: PlanState): string {
   });
   const done = plan.steps.filter((s) => s.status === 'completed').length;
   lines.push('', '### Progress', `- ${done}/${plan.steps.length} steps complete`);
+  // 软提示(不强制):随计划段每步常驻,提醒模型重大决策归用户。放在 Progress 之后、
+  // 不影响步骤行与计数解析(plan-status-parse 的正则只认 `- [ ]`/`- N/M` 行)。
+  lines.push(
+    '',
+    'Reminder: before implementing, directional decisions (new tables/schema, architecture choices, ' +
+      'two materially different approaches) must go to the user via ask_human as a decision card — ' +
+      'options with cost/impact and your recommendation; the user decides. Routine details proceed normally.',
+  );
   return lines.join('\n');
 }
 

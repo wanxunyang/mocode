@@ -18,7 +18,6 @@ import {
   readDiffContext,
   unregisteredToolOutcome,
 } from '../tool-helpers.js';
-import { checkScopeGate, recordScopeGateAnswer } from '../scope-gate.js';
 import type {
   OrderedToolCallResult,
   ToolDiffContext,
@@ -92,12 +91,6 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       hint?: string,
       onLockAcquired?: (args: Record<string, unknown>) => void,
     ) => {
-      // 范围确认闸(与 legacy 路径 runToolWithProactive 同构):staged 唯一执行出口,
-      // 四种调度分支全覆盖。abort 时跳过,保持 ABORTED 终态语义。
-      if (!request.signal?.aborted) {
-        const gateDenial = checkScopeGate(call.name, (name) => toolRuntime.isFileMutationTool(name));
-        if (gateDenial) return Promise.resolve(gateDenial);
-      }
       const pending = toolRuntime.executeToolOutcome(call.name, call.arguments, request.signal, {
         callId: call.id,
         onOutput: (chunk) => request.onToolOutput?.(call, chunk),
@@ -108,15 +101,11 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         ...(request.finishReason ? { finishReason: request.finishReason } : {}),
         ...(onLockAcquired ? { onLockAcquired } : {}),
       });
-      const observed = pending.then((outcome) => {
-        recordScopeGateAnswer(call.name, outcome);
-        return outcome;
-      });
-      if (!proactiveOn) return observed;
+      if (!proactiveOn) return pending;
       // R3.3:前摄注入挂在**这一个**统一出口上,四种调度分支(并行只读 / 编排 / 资源锁 /
       // 串行)自然全覆盖,无须各写一遍。放在 outcome 落地后做:被拒绝或未执行的调用
       // 根本不经过这里,不会白烧一次匹配。
-      return observed.then((outcome) => {
+      return pending.then((outcome) => {
         if (outcome.status !== 'success' && outcome.status !== 'error') return outcome;
         const proactive = proactiveHint(call.name, parseArgs(call.arguments), true, request.proactiveContext);
         if (!proactive) return outcome;
