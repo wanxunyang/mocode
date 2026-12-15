@@ -317,8 +317,12 @@ export function foldRunProcess(message: HTMLElement, opts: FoldProcessOptions): 
   for (let i = children.length - 1; i >= 0; i -= 1) {
     if (children[i].classList.contains('text-block')) { lastText = i; break; }
   }
+  // render_ui 的预览是「结果」而不是「过程」：收进折叠容器会被一起藏掉（卡片自动展开也看不见），
+  // 与 .message-changes 同口径留在外面。
+  const isUiPreview = (node: HTMLElement): boolean =>
+    node.classList.contains('tool-entry') && node.dataset.toolName === 'render_ui';
   const isProcess = (node: HTMLElement): boolean =>
-    node.classList.contains('text-block') || node.classList.contains('tool-group') || node.classList.contains('tool-entry');
+    !isUiPreview(node) && (node.classList.contains('text-block') || node.classList.contains('tool-group') || node.classList.contains('tool-entry'));
   const end = lastText < 0 ? children.length : lastText;
   const foldable = children.slice(0, end).filter(isProcess);
   if (foldable.length < 2) return null;
