@@ -188,4 +188,9 @@ button { font: inherit; border: 0; background: none; cursor: pointer; color: inh
 .ghost-btn { padding: 10px 18px; border-radius: 12px; color: var(--sub); }
 .primary-btn { padding: 10px 22px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
 
+/* 远程接入表单 */
+.remote-form { display: flex; flex-direction: column; gap: 10px; }
+.remote-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--sub); }
+.remote-field input { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font: inherit; color: var(--ink); background: var(--card); }
+
 .toast { position: fixed; left: 50%; bottom: calc(90px + var(--safe-b)); transform: translateX(-50%); background: rgba(20,20,30,.88); color: #fff; font-size: 13px; padding: 9px 16px; border-radius: 999px; z-index: 50; max-width: 86vw; }

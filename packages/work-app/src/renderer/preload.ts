@@ -9,6 +9,7 @@ export type ModelDraft = WorkPresetDraft;
 export type ModelPresetDetail = WorkPresetFile;
 
 type AgentEnvelope = { type: string; event?: string; requestId?: string; payload?: Record<string, unknown>; error?: string };
+type RemoteTunnelStatus = { enabled: boolean; configured: boolean; binaryReady: boolean; downloading: boolean; online: boolean; url: string | null; error: string | null; domain: string };
 type Project = { id: string; name: string; root: string; branch: string; auto?: boolean; sessionCount?: number };
 type Task = { id: string; projectId: string; title: string; status: string; sessionId?: string; changedFiles: string[]; createdAt: string; updatedAt: string; lastError?: string; plan?: { title: string; done: number; total: number; allDone: boolean }; executionMode?: 'single' | 'supervisor'; runId?: string };
 type ProjectState = { version: 1; projects: Project[]; selectedProjectId: string; tasks: Task[]; selectedTaskId?: string };
@@ -98,6 +99,15 @@ contextBridge.exposeInMainWorld('mocode', {
   mobileStop: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:mobile-stop'),
   mobileApk: (): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:mobile-apk'),
   mobilePairForAddress: (address: string): Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }> => ipcRenderer.invoke('work:mobile-pair-for-address', address),
+  // 远程接入（ngrok 隧道）：配置读写 / 公网配对码 / 状态推送。
+  remoteGet: (): Promise<{ config: { enabled: boolean; authtoken: string; domain: string }; status: RemoteTunnelStatus }> => ipcRenderer.invoke('work:remote-get'),
+  remoteSave: (payload: { enabled: boolean; authtoken?: string; domain?: string }): Promise<{ ok: boolean; message?: string; status?: RemoteTunnelStatus }> => ipcRenderer.invoke('work:remote-save', payload),
+  remotePair: (): Promise<{ ok: boolean; url?: string; qrSvg?: string; message?: string }> => ipcRenderer.invoke('work:remote-pair'),
+  onRemoteStatus: (callback: (status: RemoteTunnelStatus) => void): (() => void) => {
+    const listener = (_event: unknown, status: RemoteTunnelStatus): void => callback(status);
+    ipcRenderer.on('work:remote-status', listener);
+    return () => ipcRenderer.removeListener('work:remote-status', listener);
+  },
   /** 解析路径：返回磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
   pathInfo: (payload: { path: string; base?: string }): Promise<{ ok: boolean; path?: string; relative?: string; message?: string }> => ipcRenderer.invoke('work:path-info', payload),
   removeProject: (projectId: string): Promise<{ state: ProjectState; removed: string } | null> => ipcRenderer.invoke('work:remove-project', projectId),

@@ -944,8 +944,9 @@
 
 .tool-group .tool-kind { color: var(--color-subtle); }
 
-/* 运行中图标已由 paintToolGroup 换成 loader，这里让它真转起来（终端类工具也看得见圈）。 */
-.tool-group.tool-group-running .tool-kind { color: var(--color-running); animation: spin 1s linear infinite; }
+/* 运行中图标已由 paintToolGroup 换成 loader，这里让它真转起来（终端类工具也看得见圈）。
+   必须 > summary 收窄：后代选择器会把组内每条工具行自己的图标一起转起来（与下方 chevron 同一教训）。 */
+.tool-group.tool-group-running > summary .tool-kind { color: var(--color-running); animation: spin 1s linear infinite; }
 
 .tool-group.tool-group-failed .tool-kind { color: var(--color-fail); }
 

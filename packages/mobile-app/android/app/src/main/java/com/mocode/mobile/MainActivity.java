@@ -57,6 +57,10 @@ public class MainActivity extends Activity {
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // ngrok 免费域只对「浏览器 UA（Mozilla）」出拦截提示页：主文档能带跳过头，
+        // 但 CSS/JS/fetch/WS 子请求带不了头，会被换成 HTML 提示页 → 整页裸奔无样式（实测踩过）。
+        // 换成非浏览器 UA 后所有请求（含 WebSocket 升级）都不触发拦截页，页面是我们自己的，无副作用。
+        settings.setUserAgentString("MoCodeMobile/1.2.1 (Android; MoCode app)");
         webView.addJavascriptInterface(new Bridge(), "MoCodeNative");
         webView.setBackgroundColor(0xFFF7F7F8);
 
@@ -138,7 +142,10 @@ public class MainActivity extends Activity {
         }
         offlineView.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
-        webView.loadUrl(url);
+        // ngrok 免费域名对浏览器 UA 会先出拦截提示页；带这个头直达页面（官方支持，对局域网地址无副作用）。
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("ngrok-skip-browser-warning", "1");
+        webView.loadUrl(url, headers);
     }
 
     private void showOffline() {

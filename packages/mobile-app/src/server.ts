@@ -159,6 +159,18 @@ export class MobileServer {
     return { url, qrSvg, port: this.port, addresses: ordered };
   }
 
+  /**
+   * 任意公网入口（ngrok 隧道等）的配对信息：token 与局域网配对同一个 ——
+   * 同一台电脑只有一套配对身份，内外网只是入口不同。base 形如 https://xxx.ngrok-free.dev。
+   */
+  async pairUrlFor(base: string): Promise<MobilePairInfo> {
+    this.loadOrCreateToken();
+    if (!this.server) await this.listen();
+    const url = `${base.replace(/\/+$/, '')}/#t=${this.token}`;
+    const qrSvg = await QRCode.toString(url, { type: 'svg', errorCorrectionLevel: 'M', margin: 2, width: 320 });
+    return { url, qrSvg, port: this.port, addresses: [] };
+  }
+
   status(): { running: boolean; port?: number; clients?: number } {
     if (!this.server) return { running: false };
     return { running: true, port: this.port, clients: this.clients.size };

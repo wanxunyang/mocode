@@ -41,6 +41,7 @@ import { panelPartitionFor } from './browser-panel.js';
 import { BrowserHost, denySessionPermissions, validatePanelUrl } from './browser-host.js';
 import { TerminalHost } from './terminal-host.js';
 import { MobileServer, type MobileTaskSummary } from '@mocode/mobile-app/server';
+import { NgrokTunnel, loadRemoteConfig, saveRemoteConfig, validDomain } from './remote/ngrok.js';
 import {
   cancelVoiceDownload,
   downloadVoiceModel,
@@ -2900,6 +2901,25 @@ async function adoptSession(payload: { projectId?: unknown; sessionId?: unknown;
 }
 
 let mobileServer: MobileServer | null = null;
+let ngrokTunnel: NgrokTunnel | null = null;
+/** 隧道状态变化：推给渲染层刷新远程卡片；上线时顺带广播一次新状态（手机侧无感）。 */
+function tunnelFor(): NgrokTunnel {
+  if (!ngrokTunnel) {
+    ngrokTunnel = new NgrokTunnel(() => {
+      if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('work:remote-status', ngrokTunnel?.status());
+    });
+  }
+  return ngrokTunnel;
+}
+/** 启动/保存配置后拉起隧道：先确保手机服务就绪（隧道要指向它的端口）。 */
+async function startRemoteTunnel(config: ReturnType<typeof loadRemoteConfig>): Promise<void> {
+  if (!config.enabled || !config.authtoken || !config.domain) {
+    tunnelFor().stop();
+    return;
+  }
+  const status = await mobileServerFor().pair();
+  await tunnelFor().apply(config, status.port);
+}
 function mobileWebRoot(): string {
   // 包内（asar）与开发态都走同一解析：server.js 的兄弟目录就是 web/。
   const req = createRequire(import.meta.url);
@@ -2964,7 +2984,33 @@ function installIpc(): void {
     try { return { ok: true, ...await mobileServerFor().revoke() }; }
     catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
   });
-  ipcMain.handle('work:mobile-stop', () => { mobileServer?.stop(); mobileServer = null; return { ok: true }; });
+  ipcMain.handle('work:mobile-stop', () => { ngrokTunnel?.stop(); mobileServer?.stop(); mobileServer = null; return { ok: true }; });
+  // 远程接入：读状态 / 保存配置（保存即按开关启停隧道，不等重启）。
+  ipcMain.handle('work:remote-get', () => ({ config: loadRemoteConfig(), status: tunnelFor().status() }));
+  ipcMain.handle('work:remote-save', async (_event, payload: { enabled?: boolean; authtoken?: string; domain?: string }) => {
+    const current = loadRemoteConfig();
+    const next = {
+      enabled: payload?.enabled === true,
+      authtoken: typeof payload?.authtoken === 'string' && payload.authtoken.trim() ? payload.authtoken.trim() : current.authtoken,
+      domain: typeof payload?.domain === 'string' && payload.domain.trim() ? payload.domain.trim().toLowerCase() : current.domain,
+    };
+    if (next.enabled && !next.authtoken) return { ok: false, message: 'missing_token' };
+    if (next.enabled && !validDomain(next.domain)) return { ok: false, message: 'invalid_domain' };
+    saveRemoteConfig(next);
+    try {
+      await startRemoteTunnel(next);
+      return { ok: true, status: tunnelFor().status() };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error), status: tunnelFor().status() };
+    }
+  });
+  // 公网配对码：隧道在线才有意义；token 与局域网同一个（撤销一次内外网全失效）。
+  ipcMain.handle('work:remote-pair', async () => {
+    const status = tunnelFor().status();
+    if (!status.online || !status.url) return { ok: false, message: 'tunnel_offline' };
+    try { return { ok: true, ...await mobileServerFor().pairUrlFor(status.url) }; }
+    catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+  });
   ipcMain.handle('work:mobile-apk', () => {
     const candidates = [
       app.isPackaged ? path.join(process.resourcesPath, 'mobile', 'MoCode.apk') : '',
@@ -4377,6 +4423,10 @@ app.whenReady().then(async () => {
   if (existsSync(path.join(app.getPath('userData'), 'mobile-pair.json'))) {
     void mobileServerFor().pair().catch(() => { /* 端口被占等异常留给页面手动重试 */ });
   }
+  // 远程接入：配好 ngrok 的机器启动即建隧道，手机在任何网络都能连；失败退避重试，不挡启动。
+  void startRemoteTunnel(loadRemoteConfig()).catch((error) => {
+    console.error('[remote] tunnel start failed:', error);
+  });
   // 存量数据修正：旧版接管历史会话时把 updatedAt 写成 now（真机上还成批写坏），
   // 于是「点开看一眼」的旧会话会长期霸占置顶区。启动时用会话文件的 mtime 对账一次。
   try { repairTaskSortKeys(); } catch { /* 修不了就按原数据渲染，排序本身已不再依赖这次修正 */ }
@@ -4475,10 +4525,11 @@ app.on('child-process-gone', (_event, details) => {
 let hostsStoppedForQuit = false;
 let stoppingHostsForQuit = false;
 app.on('before-quit', (event) => {
-  if (hostsStoppedForQuit || (agents.size === 0 && !mobileServer)) return;
+  if (hostsStoppedForQuit || (agents.size === 0 && !mobileServer && !ngrokTunnel)) return;
   event.preventDefault();
   if (stoppingHostsForQuit) return;
   stoppingHostsForQuit = true;
+  ngrokTunnel?.stop();
   mobileServer?.stop();
   mobileServer = null;
   void Promise.allSettled([...agents.values()].map((agent) => agent.stop())).then(() => {

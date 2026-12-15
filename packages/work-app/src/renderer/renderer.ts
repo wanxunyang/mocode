@@ -193,6 +193,7 @@ type Task = { id: string; projectId: string; title: string; status: TaskStatus; 
 type TaskPlanProgress = { title: string; done: number; total: number; allDone: boolean };
 type WorkState = { version: 1; projects: Project[]; selectedProjectId: string; tasks: Task[]; selectedTaskId?: string };
 type AgentEnvelope = { type: string; event?: string; requestId?: string; payload?: Record<string, unknown>; error?: string };
+type RemoteTunnelStatus = { enabled: boolean; configured: boolean; binaryReady: boolean; downloading: boolean; online: boolean; url: string | null; error: string | null; domain: string };
 type Attachment = WorkAttachment;
 type ImageAttachment = WorkAttachment & { dataUrl: string };
 type LlmProvider = 'openai' | 'anthropic';
@@ -293,6 +294,10 @@ declare global {
       mobileStop: () => Promise<{ ok: boolean }>;
       mobileApk: () => Promise<{ ok: boolean; path?: string; message?: string }>;
       mobilePairForAddress: (address: string) => Promise<{ ok: boolean; url?: string; qrSvg?: string; port?: number; addresses?: string[]; message?: string }>;
+      remoteGet: () => Promise<{ config: { enabled: boolean; authtoken: string; domain: string }; status: RemoteTunnelStatus }>;
+      remoteSave: (payload: { enabled: boolean; authtoken?: string; domain?: string }) => Promise<{ ok: boolean; message?: string; status?: RemoteTunnelStatus }>;
+      remotePair: () => Promise<{ ok: boolean; url?: string; qrSvg?: string; message?: string }>;
+      onRemoteStatus: (callback: (status: RemoteTunnelStatus) => void) => () => void;
       /** 解析路径：磁盘上的绝对路径 + 相对 base 的路径（复制相对路径 / 终端定位用）。 */
       pathInfo: (payload: { path: string; base?: string }) => Promise<{ ok: boolean; path?: string; relative?: string; message?: string }>;
       removeProject: (projectId: string) => Promise<{ state: WorkState; removed: string } | null>;
@@ -8199,6 +8204,20 @@ function renderMobileView(container: HTMLElement): void {
       </div>
     </div>
     <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mobile.remoteTitle')}</b><span>${t('mobile.remoteHint')}</span></div>
+      <p class="mobile-intro">${escapeHtml(t('mobile.remoteBody'))}</p>
+      <div class="remote-form">
+        <label class="remote-field"><span>${t('mobile.remoteToken')}</span><input id="remote-token" type="password" autocomplete="off" spellcheck="false" placeholder="2…"></label>
+        <label class="remote-field"><span>${t('mobile.remoteDomain')}</span><input id="remote-domain" type="text" autocomplete="off" spellcheck="false" placeholder="xxxx-yyyy.ngrok-free.app"></label>
+        <div class="mobile-actions">
+          <button class="primary-button" id="remote-enable-btn">${icon('smartphone')}<span>${t('mobile.remoteEnable')}</span></button>
+          <button class="secondary-button hidden" id="remote-disable-btn">${icon('close')}<span>${t('mobile.remoteDisable')}</span></button>
+        </div>
+        <div id="remote-status" class="mobile-intro"></div>
+        <div id="remote-pair-body"></div>
+      </div>
+    </div>
+    <div class="settings-block">
       <div class="settings-block-head"><b>${t('mobile.noteTitle')}</b><span></span></div>
       <ul class="mobile-notes">
         <li>${escapeHtml(t('mobile.noteLan'))}</li>
@@ -8206,6 +8225,64 @@ function renderMobileView(container: HTMLElement): void {
         <li>${escapeHtml(t('mobile.noteModel'))}</li>
       </ul>
     </div>`;
+
+  /* ── 远程接入（ngrok）：状态行 + 公网配对码。切走页面时解绑推送。 ── */
+  const remoteStatus = container.querySelector<HTMLElement>('#remote-status')!;
+  const remotePairBody = container.querySelector<HTMLElement>('#remote-pair-body')!;
+  const remoteEnableBtn = container.querySelector<HTMLButtonElement>('#remote-enable-btn')!;
+  const remoteDisableBtn = container.querySelector<HTMLButtonElement>('#remote-disable-btn')!;
+  const remoteTokenInput = container.querySelector<HTMLInputElement>('#remote-token')!;
+  const remoteDomainInput = container.querySelector<HTMLInputElement>('#remote-domain')!;
+  const paintRemoteQr = (): void => {
+    void window.mocode.remotePair().then((info) => {
+      if (!info.ok) { remotePairBody.innerHTML = ''; return; }
+      remotePairBody.innerHTML = `
+        <div class="mobile-qr">${info.qrSvg ?? ''}</div>
+        <p class="mobile-intro">${escapeHtml(t('mobile.remoteScan'))}</p>
+        <div class="mobile-code"><code>${escapeHtml(info.url ?? '')}</code><button class="icon-button muted" data-remote-copy="${escapeHtml(info.url ?? '')}">${icon('copy')}</button></div>`;
+      remotePairBody.querySelector<HTMLButtonElement>('[data-remote-copy]')?.addEventListener('click', (event) => {
+        const value = (event.currentTarget as HTMLButtonElement).dataset.remoteCopy ?? '';
+        void window.mocode.clipboardWrite(value).then((result) => showToast(result.ok ? 'info' : 'error', result.ok ? t('msg.copied') : t('msg.copyFailed')));
+      });
+    });
+  };
+  const paintRemote = (status: RemoteTunnelStatus): void => {
+    remoteDisableBtn.classList.toggle('hidden', !status.enabled);
+    remoteEnableBtn.querySelector('span')!.textContent = status.enabled ? t('mobile.remoteUpdate') : t('mobile.remoteEnable');
+    if (status.downloading) remoteStatus.textContent = t('mobile.remoteDownloading');
+    else if (status.online) remoteStatus.textContent = t('mobile.remoteOnline', { url: status.url ?? '' });
+    else if (status.error?.startsWith('ERR_NGROK')) remoteStatus.textContent = t('mobile.remoteAuthError', { code: status.error });
+    else if (status.error === 'invalid_domain') remoteStatus.textContent = t('mobile.remoteBadDomain');
+    else if (status.error) remoteStatus.textContent = t('mobile.remoteError', { message: status.error });
+    else if (status.enabled) remoteStatus.textContent = t('mobile.remoteConnecting');
+    else remoteStatus.textContent = t('mobile.remoteOff');
+    if (status.online) paintRemoteQr();
+    else remotePairBody.innerHTML = '';
+  };
+  const unbindRemote = window.mocode.onRemoteStatus((status) => {
+    if (!container.isConnected) { unbindRemote(); return; }
+    paintRemote(status);
+  });
+  void window.mocode.remoteGet().then(({ config, status }) => {
+    remoteTokenInput.value = config.authtoken;
+    remoteDomainInput.value = config.domain;
+    paintRemote(status);
+  });
+  remoteEnableBtn.addEventListener('click', () => {
+    remoteEnableBtn.disabled = true;
+    void window.mocode.remoteSave({ enabled: true, authtoken: remoteTokenInput.value.trim(), domain: remoteDomainInput.value.trim() })
+      .then((result) => {
+        if (!result.ok) showToast('warn', result.message === 'missing_token' ? t('mobile.remoteNeedToken') : result.message === 'invalid_domain' ? t('mobile.remoteBadDomain') : (result.message ?? t('mobile.pairFailed')));
+        if (result.status) paintRemote(result.status);
+      })
+      .finally(() => { remoteEnableBtn.disabled = false; });
+  });
+  remoteDisableBtn.addEventListener('click', () => {
+    void window.mocode.remoteSave({ enabled: false }).then((result) => {
+      if (result.status) paintRemote(result.status);
+      showToast('info', t('mobile.remoteDisabled'));
+    });
+  });
 
   const body = container.querySelector<HTMLElement>('#mobile-pair-body')!;
   const pairBtn = container.querySelector<HTMLButtonElement>('#mobile-pair-btn')!;
