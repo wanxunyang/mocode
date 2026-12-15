@@ -33,6 +33,7 @@ export const sessionCommands: CommandHandler[] = [
     ctx.contextState.lifecycleStats = undefined;
     ctx.contextState.ephemeralText = undefined;
     ctx.contextState.activeTools = undefined;
+    ctx.contextState.activatedTools = undefined; // 新会话:按需激活的工具面重置
     ctx.contextState.promptAnchor = undefined; // 新会话不得用旧会话的实测锚点外推
     ctx.state.lastTurnUsage = undefined; // 清空旧轮的 token 累计
     ctx.attachments.clear(); // 一并清空待发图片

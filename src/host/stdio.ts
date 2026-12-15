@@ -72,17 +72,7 @@ import {
   snapshotTranscript,
 } from '../memory/index.js';
 import { readRecallStats } from '../memory/recall-stats.js';
-import {
-  getActiveEffort,
-  isComputerUseEnabled,
-  isFrontendToolsEnabled,
-  isSubAgentEnabled,
-  updateComputerUseConfig,
-  updateFrontendToolsConfig,
-  updateMemoryConfig,
-  updateModelConfig,
-  updateSubAgentConfig,
-} from '../config/index.js';
+import { getActiveEffort, updateMemoryConfig, updateModelConfig } from '../config/index.js';
 import { parseReasoningEffort } from '../llm/reasoning.js';
 import { writeConfigKeys } from '../config/file.js';
 import { generateCommitMessage } from './commit-message.js';
@@ -1617,9 +1607,6 @@ function readSettingsSnapshot(): Record<string, unknown> {
   return {
     effort: getActiveEffort(),
     memory: isMemoryEnabled(),
-    subAgent: isSubAgentEnabled(),
-    frontendTools: isFrontendToolsEnabled(),
-    computerUse: isComputerUseEnabled(),
     turnRecall: isTurnRecallEnabled(),
     proactive: envFlag('MOCODE_MEMORY_PROACTIVE', true),
     episodic: envFlag('MOCODE_MEMORY_EPISODIC', true),
@@ -1659,18 +1646,6 @@ async function settingsCommand(command: Extract<HostCommand, { type: 'settings' 
         case 'memory':
           updateMemoryConfig(value);
           persist.MEMORY_ENABLED = String(value);
-          break;
-        case 'subAgent':
-          updateSubAgentConfig(value);
-          persist.MOCODE_SUBAGENT_ENABLED = String(value);
-          break;
-        case 'frontendTools':
-          updateFrontendToolsConfig(value);
-          persist.MOCODE_FRONTEND_TOOLS_ENABLED = String(value);
-          break;
-        case 'computerUse':
-          updateComputerUseConfig(value);
-          persist.MOCODE_COMPUTER_USE_ENABLED = String(value);
           break;
         case 'turnRecall':
           process.env.MOCODE_MEMORY_TURN_RECALL = String(value);

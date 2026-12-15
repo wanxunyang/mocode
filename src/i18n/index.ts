@@ -443,8 +443,8 @@ const zhCN = {
   'subagent.status': 'Orchestration 工具：{state}',
   'subagent.stateOn': '允许',
   'subagent.stateOff': '禁止',
-  'subagent.changedOn': '已允许 orchestration（sub-agent / run_skill）进入工具表。',
-  'subagent.changedOff': '已从工具表移除 orchestration；运行时也会拦截后续调用。',
+  'subagent.changedOn': '已允许按需加载 subagent 簇（sub-agent）；需要时由模型调用 add_tool_groups 加入本会话工具面。',
+  'subagent.changedOff': '已禁止按需加载 subagent 簇：add_tool_groups 无法加载，运行时也会拦截后续调用。',
   'skill.executing': '执行 skill: {name}…',
   'skill.complete': 'Skill 执行完成',
   'skill.aborted': 'Skill 执行已中断',
@@ -453,14 +453,17 @@ const zhCN = {
   'fe.status': 'Browser/desktop 工具：{state}',
   'fe.stateOn': '允许',
   'fe.stateOff': '禁止',
-  'fe.changedOn': '已允许 browser / screenshot 进入工具表；图片读取 (read_file) 始终可用。',
-  'fe.changedOff': '已从工具表移除 browser / screenshot（dev_server 不受此开关影响）。',
+  'fe.changedOn':
+    '已允许按需加载 frontend 簇（browser / screenshot）；需要时由模型调用 add_tool_groups 加入本会话工具面。图片读取 (read_file) 始终可用。',
+  'fe.changedOff':
+    '已禁止按需加载 frontend 簇：add_tool_groups 无法加载 browser / screenshot（dev_server 不受此开关影响）。',
   'fe.usage': '用法：/fe on|off|status',
   'cu.status': 'Computer-control 工具：{state}',
   'cu.stateOn': '允许',
   'cu.stateOff': '禁止',
-  'cu.changedOn': '已允许 computer-control 进入工具表；每个动作仍需权限确认。',
-  'cu.changedOff': '已从工具表移除 computer-control；运行时也会拦截后续 computer 调用。',
+  'cu.changedOn':
+    '已允许按需加载 computer 簇；需要时由模型调用 add_tool_groups 加入本会话工具面，每个动作仍需权限确认。',
+  'cu.changedOff': '已禁止按需加载 computer 簇：add_tool_groups 无法加载，运行时也会拦截后续 computer 调用。',
   'cu.usage': '用法：/cu on|off|status',
   'cu.visionWindow':
     '视觉窗口 · {frames} 条帧消息 · history 内 {images} 张图 · 约 {tokens} 图像 token · keep {keep}/batch {batch} · 已淘汰 {dropped}',
@@ -989,8 +992,10 @@ const en: Record<TranslationKey, string> = {
   'subagent.status': 'Orchestration tools: {state}',
   'subagent.stateOn': 'enabled',
   'subagent.stateOff': 'disabled',
-  'subagent.changedOn': 'Orchestration (sub-agent / run_skill) is now part of the tool surface.',
-  'subagent.changedOff': 'Orchestration is removed from the tool surface; the runtime also rejects subsequent calls.',
+  'subagent.changedOn':
+    'On-demand loading of the subagent group (sub-agent) is allowed; the model can load it via add_tool_groups when needed.',
+  'subagent.changedOff':
+    'On-demand loading of the subagent group is denied: add_tool_groups cannot load it and the runtime rejects subsequent calls.',
   'skill.executing': 'Executing skill: {name}…',
   'skill.complete': 'Skill complete',
   'skill.aborted': 'Skill aborted',
@@ -1000,15 +1005,17 @@ const en: Record<TranslationKey, string> = {
   'fe.stateOn': 'enabled',
   'fe.stateOff': 'disabled',
   'fe.changedOn':
-    'Browser and desktop screenshot tools are part of the tool surface; image reading (read_file) stays available regardless.',
-  'fe.changedOff': 'Browser and desktop screenshot tools are removed from the tool surface (dev_server is unaffected).',
+    'On-demand loading of the frontend group (browser / screenshot) is allowed; the model can load it via add_tool_groups when needed. Image reading (read_file) stays available regardless.',
+  'fe.changedOff':
+    'On-demand loading of the frontend group is denied: add_tool_groups cannot load browser / screenshot (dev_server is unaffected).',
   'fe.usage': 'Usage: /fe on|off|status',
   'cu.status': 'Computer-control tools: {state}',
   'cu.stateOn': 'enabled',
   'cu.stateOff': 'disabled',
-  'cu.changedOn': 'Computer-control is part of the tool surface; every action still requires permission approval.',
+  'cu.changedOn':
+    'On-demand loading of the computer group is allowed; the model can load it via add_tool_groups when needed, and every action still requires permission approval.',
   'cu.changedOff':
-    'Computer-control is removed from the tool surface; the runtime also rejects subsequent computer calls.',
+    'On-demand loading of the computer group is denied: add_tool_groups cannot load it and the runtime rejects subsequent computer calls.',
   'cu.usage': 'Usage: /cu on|off|status',
   'cu.visionWindow':
     'vision window · {frames} frame msg(s) · {images} image(s) in history · ~{tokens} image tk · keep {keep}/batch {batch} · {dropped} dropped',

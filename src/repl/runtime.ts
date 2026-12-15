@@ -931,6 +931,7 @@ export async function startRepl(
     contextState.lifecycleStats = undefined;
     contextState.ephemeralText = undefined;
     contextState.activeTools = undefined;
+    contextState.activatedTools = undefined; // 续接:按需激活的工具面属于旧会话
     contextState.promptAnchor = undefined; // 续接:旧会话的实测锚点不得外推到新 history
     lastTurnUsage = undefined; // 续接:旧会话的 token 累计已无意义,清空等下轮覆写
     layout.clearContent();

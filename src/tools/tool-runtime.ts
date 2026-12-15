@@ -29,6 +29,8 @@ export interface ToolExecutionOptions {
   onOutput?: (chunk: string) => void;
   /** 产生调用时的 effective allow-list；仅用于子执行面求交和 skill 命令注入门禁。 */
   allowedToolNames?: readonly string[];
+  /** add_tool_groups 激活本会话按需工具（由 agent coordinator 注入）。 */
+  activateTools?: ToolContext['activateTools'];
   /** 父 agent 委派前缀：编排工具(sub-agent/run_skill)据此让子 agent 复用主上下文命中缓存。 */
   delegation?: ToolContext['delegation'];
   /** 当前用户 turn 的重复读 scope(#token-efficiency P2)。 */
@@ -493,6 +495,7 @@ export class ToolRuntime {
             callId: opts?.callId,
             onOutput: opts?.onOutput,
             allowedToolNames: opts?.allowedToolNames,
+            activateTools: opts?.activateTools,
             delegation: opts?.delegation,
             readDedup: opts?.readDedup,
           });

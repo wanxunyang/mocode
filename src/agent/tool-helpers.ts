@@ -23,6 +23,7 @@ import { optimizeForPush } from '../context/push-optimize.js';
 import { createRelevancePruner } from '../context/relevance.js';
 import { isToolResultSuccess } from '../context/utils.js';
 import { getPlanDisabledTools } from '../tools/constants.js';
+import { isOnDemandTool, onDemandGroupForTool, isOnDemandToolHardDisabled } from '../tools/tool-activation.js';
 import type { LifecycleEngine } from '../context/lifecycle.js';
 import type { BudgetScheduler } from '../session/scheduler.js';
 import { appendGuiAction } from '../session/gui-actions.js';
@@ -163,6 +164,44 @@ function editDistance(a: string, b: string, max = 4): number {
     for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
   }
   return prev[b.length];
+}
+
+/**
+ * 本步被拒调用(名字已注册但不在 allow-list)的纠错文案:
+ * 按需簇(frontend/computer/subagent)工具未激活 → 提示先用 add_tool_groups 加载;
+ * env=false 硬否决 → 回落 task.disabled;其余 → 通用禁用文案。
+ */
+export function disabledToolOutcome(name: string, toolRuntime: ToolRuntime): ToolOutcome {
+  if (!toolRuntime.findTool(name)) return unregisteredToolOutcome(name, toolRuntime);
+  if (isOnDemandTool(name)) {
+    const group = onDemandGroupForTool(name);
+    if (isOnDemandToolHardDisabled(name)) {
+      return {
+        status: 'denied',
+        code: 'TOOL_DISABLED',
+        retryable: false,
+        output: t('task.disabled'),
+        changedFiles: [],
+        durationMs: 0,
+      };
+    }
+    return {
+      status: 'denied',
+      code: 'TOOL_DISABLED',
+      retryable: false,
+      output: `错误:工具 ${name} 属于按需能力簇(${group ?? 'on-demand'})，当前会话尚未加载。先调用 add_tool_groups({ groups: ["${group}"], reason: "..." })，下一步即可调用 ${name}。`,
+      changedFiles: [],
+      durationMs: 0,
+    };
+  }
+  return {
+    status: 'denied',
+    code: 'TOOL_DISABLED',
+    retryable: false,
+    output: t('task.disabled'),
+    changedFiles: [],
+    durationMs: 0,
+  };
 }
 
 /**

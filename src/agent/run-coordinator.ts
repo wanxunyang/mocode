@@ -11,6 +11,8 @@ import { withReadFileBatch } from '../tools/builtins/read-file.js';
 import { type ToolExecutionOptions, type ToolOutcome } from '../tools/registry.js';
 import { validateToolArguments } from '../tools/validation.js';
 import { getPlanDisabledTools, getRuntimeDisabledTools, getSkillRuntimeDisabledTools } from '../tools/constants.js';
+import { applyToolActivation } from '../tools/tool-activation.js';
+import type { ToolActivationRequest, ToolActivationResult } from '../tools/types.js';
 import { isMemoryEnabled } from '../config/index.js';
 import { isProactiveEnabled, proactiveHint } from '../memory/proactive.js';
 import { defaultAgentRuntimeContext, type AgentRuntimeContext } from './runtime-context.js';
@@ -33,7 +35,7 @@ import {
   permissionDeniedOutcome,
   readDiffContext,
   pushToolResult,
-  unregisteredToolOutcome,
+  disabledToolOutcome,
 } from './tool-helpers.js';
 import { contextState, summarizeToolArguments } from '../session/index.js';
 import { createReadDedup } from '../tools/read-dedup.js';
@@ -100,13 +102,17 @@ export async function runAgentCoreLegacy(
   // #convergence A:本轮的无进展观测器。与 readDedup 同属 turn scope——同一用户轮内
   // 才有「你在原地打转」这个语义,跨轮谈不到。
   const progressGuard = createTurnProgressGuard();
+  const runtimeContextState = opts.contextState ?? contextState;
+  /** add_tool_groups 的执行出口：扩容结果写入会话级 ContextState，下一步 schema 生效。 */
+  const activateTools = (request: ToolActivationRequest): ToolActivationResult =>
+    applyToolActivation(runtimeContextState, request, ctx.toolRuntime);
   const runToolWithProactive = async (
     name: string,
     argsRaw: string,
     sig: AbortSignal | undefined,
     execOpts?: ToolExecutionOptions,
   ): Promise<ToolOutcome> => {
-    const outcome = await ctx.toolRuntime.executeToolOutcome(name, argsRaw, sig, execOpts);
+    const outcome = await ctx.toolRuntime.executeToolOutcome(name, argsRaw, sig, { ...execOpts, activateTools });
     if (!proactiveOn) return outcome;
     // 被拒绝 / 未执行的调用不该白烧一次匹配。
     if (outcome.status !== 'success' && outcome.status !== 'error') return outcome;
@@ -147,7 +153,6 @@ export async function runAgentCoreLegacy(
       (!planDisabledTools.has(tool.function.name) ||
         ctx.toolRuntime.findTool(tool.function.name)?.planAllowed !== undefined),
   );
-  const runtimeContextState = opts.contextState ?? contextState;
   /** 本轮 ask_human 成功调用次数，仅用于 trace 观测，不影响工具执行或模型上下文。 */
   let askHumanCountThisTurn = 0;
   const maxSteps = opts.maxSteps ?? ctx.config.maxSteps;
@@ -321,7 +326,7 @@ export async function runAgentCoreLegacy(
           defaultTools: planMode ? runtimePlanToolSchemas : runtimeToolSchemas,
           runtimeAllowedToolNames: opts.runtimeAllowedToolNames,
           skillDisabledToolNames: getSkillRuntimeDisabledTools(),
-          legacyDisabledToolNames: getRuntimeDisabledTools(),
+          legacyDisabledToolNames: getRuntimeDisabledTools(runtimeContextState.activatedTools),
           useLegacyDisabledFallback: !opts.runtimeAllowedToolNames,
         });
         // schema、runtime backstop 与后代权限都从同一 effective allow-list 派生。
@@ -564,6 +569,7 @@ export async function runAgentCoreLegacy(
                   currentAllowedToolNames,
                   delegation: delegationForOrchestrator,
                   readDedup,
+                  activateTools,
                   argumentErrorHint: (name) => argumentErrorHint(name, runtimeContextState),
                   ...(result.finishReason ? { finishReason: result.finishReason } : {}),
                   proactiveContext,
@@ -650,19 +656,8 @@ export async function runAgentCoreLegacy(
                   const currentCall = calls[i];
                   if (isToolDeniedForStep(currentCall.name)) {
                     hooks.onToolHeader?.(currentCall);
-                    // registry 中根本不存在的名字(模型幻觉/拼写错误)给专门纠错提示,
-                    // 不再复用 task.disabled 的 /subagent 误导文案;已注册但本步不允许才用 gate 文案。
-                    const error = !ctx.toolRuntime.findTool(currentCall.name)
-                      ? unregisteredToolOutcome(currentCall.name, ctx.toolRuntime).output
-                      : t('task.disabled');
-                    const outcome: ToolOutcome = {
-                      status: 'denied',
-                      code: !ctx.toolRuntime.findTool(currentCall.name) ? 'UNKNOWN_TOOL' : 'TOOL_DISABLED',
-                      retryable: false,
-                      output: error,
-                      changedFiles: [],
-                      durationMs: 0,
-                    };
+                    const outcome: ToolOutcome = disabledToolOutcome(currentCall.name, ctx.toolRuntime);
+                    const error = outcome.output;
                     hooks.onToolResult?.(currentCall, error, null, null, 1, undefined, outcome);
                     pushToolResult(
                       history,

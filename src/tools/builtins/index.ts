@@ -24,6 +24,7 @@ import { computerTool } from './computer.js';
 import { runFlowTool } from './run-flow.js';
 import { sessionSearchTool } from './session-search.js';
 import { renderUiTool } from './render-ui.js';
+import { addToolGroupsTool } from './add-tool-groups.js';
 
 const pathResource = (args: Record<string, unknown>): string[] =>
   typeof args.path === 'string' && args.path ? [`file:${args.path}`] : ['workspace'];
@@ -69,6 +70,7 @@ export const BUILTIN_TOOLS = {
   run_flow: runFlowTool,
   session_search: sessionSearchTool,
   render_ui: renderUiTool,
+  add_tool_groups: addToolGroupsTool,
 } as const satisfies Record<string, Tool>;
 
 /** 内置工具名的字面量联合。新增工具自动进入这个类型,无需手工同步。 */
@@ -146,6 +148,8 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   // render_ui 只写 .mocode/previews/ 下的内部预览文件，不碰用户代码、不作 mutation 追踪/回滚；
   // 串行 + 固定资源键排队（与 plan_update/note_append 同款）。
   render_ui: { effect: 'write', concurrency: 'serial', resources: () => ['ui-preview'] },
+  // add_tool_groups 只改会话级工具面激活状态，不碰工作区文件/进程；串行避免同批多条扩容交错。
+  add_tool_groups: { effect: 'read', concurrency: 'serial' },
 };
 
 /**

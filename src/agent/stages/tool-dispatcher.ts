@@ -1,5 +1,4 @@
 import { config, isMemoryEnabled } from '../../config/index.js';
-import { t } from '../../i18n/index.js';
 import { isProactiveEnabled, proactiveHint } from '../../memory/proactive.js';
 import { checkPermission as defaultCheckPermission, type PermissionCheckOptions } from '../../permissions/index.js';
 import { jailResolve as defaultJailResolve } from '../../sandbox/index.js';
@@ -16,7 +15,7 @@ import {
   isResourceLockedCall,
   parseArgs,
   readDiffContext,
-  unregisteredToolOutcome,
+  disabledToolOutcome,
 } from '../tool-helpers.js';
 import type {
   OrderedToolCallResult,
@@ -95,6 +94,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         callId: call.id,
         onOutput: (chunk) => request.onToolOutput?.(call, chunk),
         allowedToolNames: request.currentAllowedToolNames(),
+        activateTools: request.activateTools,
         delegation: request.delegation(),
         readDedup: request.readDedup,
         ...(hint ? { argumentErrorHint: hint } : {}),
@@ -177,17 +177,7 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       const current = calls[index];
       if (request.isDenied(current.name)) {
         request.onEvent({ type: 'header', call: current });
-        // registry 中不存在的名字(幻觉/拼写错误)给纠错提示,不误导用户去开 /subagent。
-        const unregistered = !toolRuntime.findTool(current.name);
-        const output = unregistered ? unregisteredToolOutcome(current.name, toolRuntime).output : t('task.disabled');
-        const outcome: ToolOutcome = {
-          status: 'denied',
-          code: unregistered ? 'UNKNOWN_TOOL' : 'TOOL_DISABLED',
-          retryable: false,
-          output,
-          changedFiles: [],
-          durationMs: 0,
-        };
+        const outcome: ToolOutcome = disabledToolOutcome(current.name, toolRuntime);
         record(index, outcome);
         resultEvent(index, outcome, null);
         traceEnd(index, outcome);

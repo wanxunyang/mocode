@@ -171,6 +171,8 @@ export interface ToolDispatchRequest {
   readonly delegation: () => ToolDelegationSnapshot;
   /** 当前用户 turn 的重复读 scope;dispatcher 透传给工具执行选项。 */
   readonly readDedup: import('../../tools/read-dedup.js').ReadDedup;
+  /** add_tool_groups 扩容本会话按需工具；dispatcher 透传给工具执行选项。 */
+  readonly activateTools?: import('../../tools/types.js').ToolActivationCallback;
   readonly argumentErrorHint: (name: string) => string | undefined;
   /** 本 model turn 的归一化停止原因(见 ChatResult.finishReason);'length' 时透传给工具层做截断诊断。 */
   readonly finishReason?: string;

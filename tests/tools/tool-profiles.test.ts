@@ -143,7 +143,12 @@ test('getProfileDisabledTools: coding 屏蔽非默认簇;full 不屏蔽任何已
     assert.ok(!disabled.has('dev_server'), 'coding should NOT disable dev_server any more');
     setActiveProfile('full');
     const fullDisabled = getProfileDisabledTools();
-    for (const t of ALL_KNOWN_TOOLS) assert.ok(!fullDisabled.has(t), `full should not disable ${t}`);
+    for (const t of ALL_KNOWN_TOOLS) {
+      const onDemand = ['browser', 'screenshot', 'computer', 'run_flow', 'sub-agent'].includes(t);
+      if (onDemand)
+        assert.ok(fullDisabled.has(t), `full still hides on-demand tool ${t} until add_tool_groups activates it`);
+      else assert.ok(!fullDisabled.has(t), `full should not disable ${t}`);
+    }
     setActiveProfile(prev);
   } finally {
     restore();
@@ -172,6 +177,10 @@ test('getRuntimeDisabledTools: 并入 profile 屏蔽集;getPlanDisabledTools 按
     const rt = getRuntimeDisabledTools();
     assert.ok(rt.has('computer') && rt.has('browser') && rt.has('memory') && rt.has('sub-agent'));
     assert.ok(!rt.has('write_file') && !rt.has('web_search'), 'coding auto 下 write_file/web_search 不该被运行时屏蔽');
+    // add_tool_groups 激活后只放行被激活的按需工具，未激活的仍禁用。
+    const activated = getRuntimeDisabledTools(['browser']);
+    assert.ok(!activated.has('browser'), 'activated browser should be exposed');
+    assert.ok(activated.has('computer') && activated.has('sub-agent'));
     // plan:memory off 时写工具名不在屏蔽集(死名字清理)
     const planOff = getPlanDisabledTools();
     assert.ok(!planOff.has('memory'));
@@ -205,8 +214,10 @@ test('refreshChatTools: 按当前 profile 过滤模型可见工具;plan 再叠 p
     setActiveProfile('full');
     refreshChatTools();
     const fullNames = chatTools.map((t) => t.function.name);
-    for (const t of ['browser', 'computer', 'memory', 'web_search', 'sub-agent']) {
-      assert.ok(fullNames.includes(t), `full chatTools should include ${t}`);
+    assert.ok(fullNames.includes('memory') && fullNames.includes('web_search'));
+    // 按需簇（frontend/computer/subagent）默认不进工具面，由 add_tool_groups 在本会话激活。
+    for (const t of ['browser', 'computer', 'sub-agent']) {
+      assert.ok(!fullNames.includes(t), `full chatTools should not include on-demand ${t}`);
     }
     // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent;memory 是合并工具,自己按 op 拦写,
     // 所以保留在 plan schema 里(否则 plan 下连记忆检索都不可用)。
