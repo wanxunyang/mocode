@@ -930,9 +930,6 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 :root[data-wallpaper="on"] .message.user .file-attachment {
   background: color-mix(in oklab, var(--surface-raised) max(50%, calc(var(--wallpaper-alpha, 72%) - 12%)), transparent);
 }
-:root[data-wallpaper="on"] .sidebar .task-plan {
-  background: color-mix(in oklab, var(--color-paper-3) 35%, transparent);
-}
 :root[data-wallpaper="on"] .workspace .message-body.md-rendered tr:nth-child(even) td {
   background: color-mix(in oklab, var(--surface-sunken) max(30%, calc(var(--wallpaper-alpha, 72%) - 30%)), transparent);
 }
@@ -1916,13 +1913,6 @@ textarea::placeholder { color: var(--text-subtle); }
 /* 选中态仍要能看出「这是当前任务」：比未选中再深一档，左侧指示条保持琥珀（它比选中更重要）。 */
 .task-item.selected.waiting { background: color-mix(in oklch, var(--color-warn) 17%, transparent); box-shadow: inset 2px 0 0 var(--color-warn); }
 .task-item.selected.waiting .task-title { color: var(--color-ink); }
-/* 任务行的计划进度（n/m）：与时间/转圈同处 .task-meta —— 后台任务也能看到进度，
-   这是会话区顶部计划面板看不到的那一半信息。计划跑完这颗 pill 直接消失（见 paintTaskPlan），
-   所以这里没有「完成态」配色：计划完成不等于任务完成，挂个绿色「已完成」会和转圈打架。 */
-.task-plan { flex: 0 0 auto; padding: 1px 5px; border-radius: var(--radius-full); background: var(--color-paper-3); color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); font-variant-numeric: tabular-nums; line-height: 1.35; }
-/* 窄屏 / 用户折叠侧栏时标题都收掉了，n/m 也没地方放 —— 跟着收。 */
-@media (max-width: 40rem) { .task-plan { display: none; } }
-.app-body.sidebar-collapsed .task-plan { display: none; }
 .task-menu-btn { width: 22px; height: 22px; flex: 0 0 22px; display: grid; place-items: center; margin-right: 2px; border-radius: var(--radius-sm); color: var(--text-subtle); opacity: 0; visibility: hidden; transition: opacity var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), background var(--dur-micro) var(--ease-out); }
 .task-menu-btn .icon { width: 13px; height: 13px; }
 .task-item:hover .task-menu-btn, .task-item.selected .task-menu-btn, .task-menu-btn:focus-visible { opacity: 1; visibility: visible; }

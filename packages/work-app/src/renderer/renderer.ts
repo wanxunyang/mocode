@@ -1724,36 +1724,6 @@ function paintTaskItem(item: HTMLElement, task: Task, current: WorkState): void 
   waitMark?.toggleAttribute('hidden', !waiting);
   ago?.toggleAttribute('hidden', busy || waiting);
   if (ago && !busy && !waiting) ago.textContent = timeAgo(task.updatedAt);
-  paintTaskPlan(item, task);
-}
-
-/**
- * 任务行上的计划进度（n/m）。
- * 与时间/转圈同处 .task-meta：运行中显示转圈 + n/m，结束后显示时间 + n/m。
- * 后台任务也能看到进度 —— 这是会话区顶部计划面板看不到的那一半信息。
- *
- * ⚠ 计划跑完就**收起这颗 pill**，不显示「已完成」之类的字样：计划完成 ≠ 任务完成。
- * 一轮 run 结束、计划 6/6 之后用户往往接着聊下一件事，而计划是上一轮的遗留数据
- * （main.ts 的 updateTaskFromAgent 只在 plan_update 时写入，run 结束不清），
- * 挂着「已完成」会和左上角的转圈自相矛盾。跑完的计划没有增量信息，隐藏即可。
- */
-function paintTaskPlan(item: HTMLElement, task: Task): void {
-  const plan = task.plan;
-  const pill = item.querySelector<HTMLElement>('.task-plan');
-  if (!plan || plan.total <= 0 || plan.allDone) { pill?.remove(); return; }
-  const label = t('plan.sidebar', { done: plan.done, total: plan.total });
-  if (!pill) {
-    const meta = item.querySelector('.task-meta');
-    if (!meta) return;
-    const created = document.createElement('span');
-    created.className = 'task-plan';
-    created.textContent = label;
-    created.title = `${plan.title} · ${label}`;
-    meta.append(created);
-    return;
-  }
-  if (pill.textContent !== label) pill.textContent = label;
-  pill.title = `${plan.title} · ${label}`;
 }
 
 /**

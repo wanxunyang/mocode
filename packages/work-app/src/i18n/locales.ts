@@ -499,7 +499,6 @@ export const zhCN = {
   'plan.expand': '展开步骤',
   'plan.collapse': '收起步骤',
   'plan.dismiss': '关闭计划面板',
-  'plan.sidebar': '{done}/{total} 步',
 
   // ── Super Agent（总控卡 + 协作 Inspector）──
   // 阶段文案即卡片头部那句话：说「在干什么」，不堆状态名。
@@ -1996,7 +1995,6 @@ export const enUS: Record<LocaleKey, string> = {
   'plan.expand': 'Show steps',
   'plan.collapse': 'Hide steps',
   'plan.dismiss': 'Dismiss plan panel',
-  'plan.sidebar': '{done}/{total} steps',
 
   // ── Super Agent (board card + collaboration inspector) ──
   'supervisor.phase.coordinating': 'Reading the goal',
