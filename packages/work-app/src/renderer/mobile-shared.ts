@@ -24,6 +24,7 @@ const ZH_TOOL_LABELS: Record<string, string> = {
   browser: '浏览器', computer: '电脑操作', screenshot: '截图', view_image: '查看图片',
   'sub-agent': '子任务', use_skill: '使用技能', run_skill: '运行技能',
   plan_update: '更新计划', note_append: '记录笔记', ask_human: '向你提问', dev_server: '开发服务',
+  render_ui: '界面预览',
 };
 
 function defaultToolRenderLabels(): ToolRenderLabels {
@@ -73,6 +74,7 @@ function defaultToolViewLabels(): ToolViewLabels {
     stepArgs: '入参',
     stepResult: '结果',
     stepRunning: '执行中',
+    uiPreview: '界面预览',
   };
 }
 

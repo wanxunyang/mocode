@@ -57,7 +57,7 @@ test('profiles: 预置 5 模式,coding 默认含 web(无 frontend/computer/memor
   );
   assert.ok(coding.has('plan_update') && coding.has('ask_human'));
   assert.ok(coding.has('web_search') && coding.has('web_fetch'));
-  assert.equal(coding.size, 14);
+  assert.equal(coding.size, 15);
   // 图片读取已并入 read_file(魔数嗅探分流,view_image 已移除):coding 必含 read_file
   assert.ok(coding.has('read_file'));
   assert.ok(!coding.has('view_image'), 'view_image 已并入 read_file,不应再独立存在');

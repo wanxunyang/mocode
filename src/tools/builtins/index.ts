@@ -23,6 +23,7 @@ import { messageBusTool } from './message-bus.js';
 import { computerTool } from './computer.js';
 import { runFlowTool } from './run-flow.js';
 import { sessionSearchTool } from './session-search.js';
+import { renderUiTool } from './render-ui.js';
 
 const pathResource = (args: Record<string, unknown>): string[] =>
   typeof args.path === 'string' && args.path ? [`file:${args.path}`] : ['workspace'];
@@ -67,6 +68,7 @@ export const BUILTIN_TOOLS = {
   computer: computerTool,
   run_flow: runFlowTool,
   session_search: sessionSearchTool,
+  render_ui: renderUiTool,
 } as const satisfies Record<string, Tool>;
 
 /** 内置工具名的字面量联合。新增工具自动进入这个类型,无需手工同步。 */
@@ -141,6 +143,9 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   // message_bus:读写 .mocode/bus 下的内部消息文件(send 写 / inbox·ack·history 多为读),不触碰
   // 项目代码;用独立 message-bus 资源键串行(类比 memory-store),不作项目 mutation 追踪/回滚。
   message_bus: { effect: 'write', concurrency: 'serial', resources: () => ['message-bus'] },
+  // render_ui 只写 .mocode/previews/ 下的内部预览文件，不碰用户代码、不作 mutation 追踪/回滚；
+  // 串行 + 固定资源键排队（与 plan_update/note_append 同款）。
+  render_ui: { effect: 'write', concurrency: 'serial', resources: () => ['ui-preview'] },
 };
 
 /**

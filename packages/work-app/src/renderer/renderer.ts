@@ -2784,6 +2784,7 @@ function toolViewLabels(): ToolViewLabels {
     stepArgs: t('tool.subStepArgs'),
     stepResult: t('tool.subStepResult'),
     stepRunning: t('tool.subStepRunning'),
+    uiPreview: t('tool.uiPreview'),
   };
 }
 
@@ -2986,7 +2987,7 @@ function addTool(payload: Record<string, unknown>, completed = false, sinkTurn?:
   // 失败的调用**也**默认收起：失败已经在折叠行上标出来了（tool-failed 的红色「失败」标签），
   // 再自动展开就会在一串调用里突然铺开一大块错误文本，把「一次工具调用 = 一行」的节奏打散；
   // 想看原因点一下即可，与其他工具完全一致。这里只需要保持一致的收起行为。
-  if (completed) entry.open = Boolean(diff) && !cleanRunMode;
+  if (completed) entry.open = (Boolean(diff) || name === 'render_ui') && !cleanRunMode;
   // detail 必须在 open 定下来之后再交出去：已展开的块要立刻插进 DOM，
   // 折叠的块只留构建器等 toggle（见上方 detailBuilders 注释）。
   setToolDetail(entry, detailBuilder);
@@ -6113,6 +6114,8 @@ async function refreshInspector(): Promise<void> {
 }
 /** 走富文本预览的文档扩展名：markdown 系一律按渲染后的排版看，而不是等宽原文。 */
 const DOC_FILE_PATTERN = /\.(md|markdown|mdx)$/i;
+/** 可直接渲染的 HTML 预览扩展名。 */
+const HTML_FILE_PATTERN = /\.(html|htm)$/i;
 
 /**
  * 打开右侧面板预览一个文件 —— 正文里的路径链接、工具行上的路径共用这一条通道。
@@ -6350,6 +6353,8 @@ async function previewFile(file: string): Promise<void> {
   // 文档走 markdown 渲染（与正文共用 .message-body.md-rendered 那套排版，见 style.css），
   // 其余仍是等宽原文：代码 / 日志的换行与缩进必须原样保留。
   const asDoc = !content.error && DOC_FILE_PATTERN.test(file);
+  // HTML 文件同样进沙箱 iframe 预览：源码视图看一坨标签没意义，渲染出来才是用户要的。
+  const asHtml = !content.error && HTML_FILE_PATTERN.test(file);
   // 预览正文也挂路径属性：右键即可定位 / 添加到输入框。有选中文字时上面的 handler 会让路
   // 给原生复制菜单，所以这不会抢走「复制一段代码」的能力。
   const pathAttrs = ` data-path="${escapeHtml(file)}" data-path-base="${escapeHtml(selectedProject()?.root ?? '')}" data-path-kind="file"`;
@@ -6362,7 +6367,11 @@ async function previewFile(file: string): Promise<void> {
     : '';
   const body = content.error
     ? `<p class="inspector-empty">${escapeHtml(content.error)}</p>`
-    : `${truncatedNote}${asDoc ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>` : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`}`;
+    : `${truncatedNote}${asDoc
+      ? `<div class="message-body md-rendered file-doc"${pathAttrs}>${renderMarkdown(raw)}</div>`
+      : asHtml
+        ? `<iframe class="file-html-preview" sandbox="allow-scripts" srcdoc="${escapeHtml(raw)}"${pathAttrs}></iframe>`
+        : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`}`;
   // 第三个按钮：在文件管理器里定位。预览是「读」，定位是「我要拿去用」—— 读完想拷/双击运行时不必手点目录。
   // 文档多一个「全屏阅读」：检查器最宽也就半个窗口，读长文档要的是没有别的东西（见 doc-view.ts）。
   // ⚠ 图标占位必须是按钮**内部**的 `<svg class="icon" data-icon>`，绝不能写在 `<button>` 上。

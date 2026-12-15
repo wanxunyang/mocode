@@ -41,6 +41,7 @@ export const TOOL_ICONS: Record<string, string> = {
   browser: 'layout', computer: 'layout', screenshot: 'image', view_image: 'image',
   'sub-agent': 'spark-bot', use_skill: 'sparkles', run_skill: 'sparkles',
   plan_update: 'check', note_append: 'edit', ask_human: 'user', dev_server: 'loader',
+  render_ui: 'layout',
 };
 
 export function toolMeta(name: string, labels: ToolRenderLabels): { label: string; icon: string } {
@@ -59,6 +60,7 @@ export const TOOL_ARG_KEYS: Record<string, string[]> = {
   glob: ['pattern'],
   web_search: ['query'],
   web_fetch: ['url'],
+  render_ui: ['title'],
 };
 
 export function clip(value: string, max: number): string {
@@ -116,7 +118,7 @@ export function toolText(value: unknown): string {
 export const EXPLORE_TOOLS = new Set(['read_file', 'grep', 'glob', 'web_search', 'web_fetch', 'view_image', 'session_search']);
 
 /** 文件编辑类工具不进「工具调用集合」:改了什么必须让用户第一眼看到,不能埋进组里。 */
-export const STANDALONE_TOOLS = new Set(['write_file', 'edit_file']);
+export const STANDALONE_TOOLS = new Set(['write_file', 'edit_file', 'render_ui']);
 
 /** 这些前缀由 tool-runtime 的错误出口产出；仅在拿不到结构化 status 时作为兜底判据。 */
 const TOOL_ERROR_PREFIXES = ['错误:', 'Error:', 'CHANGE_CONFLICT', 'EXECUTION_ERROR'];

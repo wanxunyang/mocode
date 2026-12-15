@@ -52,6 +52,8 @@ export interface ToolViewLabels {
   stepRunning?: string;
   /** 子 agent 步骤超上限时的「还有 n 条」提示（缺省退化为 moreLines，但那说的是行）。 */
   stepsMore?: (n: number) => string;
+  /** render_ui 工具卡折叠行上的状态文案（缺省退化为「界面预览」）。 */
+  uiPreview?: string;
 }
 
 /** 各视图函数内部的产物：摘要 + 已经建好的 HTML。 */
@@ -281,6 +283,24 @@ function planView(output: string, labels: ToolViewLabels): EagerToolView {
     .join('');
   const head = headline ? `<div class="tool-plan-head">${escapeHtml(clipLine(headline))}</div>` : '';
   return { summary: labels.steps(done, steps.length), html: `${head}<ul class="tool-plan">${items}</ul>` };
+}
+
+/** render_ui：把模型给的 HTML 放进无同源权限的 sandbox iframe 直接预览。 */
+function renderUiView(args: Record<string, unknown> | null, output: string, labels: ToolViewLabels): EagerToolView {
+  const html = typeof args?.html === 'string' ? args.html : '';
+  const title = typeof args?.title === 'string' ? args.title.trim() : '';
+  if (!html.trim()) {
+    return { summary: labels.uiPreview ?? 'UI', html: `<pre class="tool-preview">${escapeHtml(output.trim() || labels.noOutput)}</pre>` };
+  }
+  const pathMatch = /\.mocode[\\/]previews[\\/][\w.-]+\.html/.exec(output);
+  const pathLink = pathMatch
+    ? `<a class="file-link tool-ui-path" href="#" data-file-path="${escapeHtml(pathMatch[0].replace(/\\/g, '/'))}">${escapeHtml(pathMatch[0])}</a>`
+    : '';
+  const head = `<div class="tool-ui-head">${title ? `<span class="tool-ui-title">${escapeHtml(title)}</span>` : ''}${pathLink}</div>`;
+  // srcdoc 必须整串转义：正文里的引号 / </script> 不能跑出属性边界。
+  // sandbox 只给 allow-scripts（不给 allow-same-origin）→ 预览脚本拿不到父页面 DOM 与 Electron 能力。
+  const frame = `<iframe class="tool-ui-frame" sandbox="allow-scripts" srcdoc="${escapeHtml(html)}"></iframe>`;
+  return { summary: labels.uiPreview ?? 'UI', html: `${head}${frame}` };
 }
 
 /** note_append：剥掉那行元信息，只留笔记正文。 */
@@ -594,6 +614,8 @@ export function buildToolView(
       return eager(noteView(text, labels));
     case 'sub-agent':
       return eager(subAgentView(args, text, labels));
+    case 'render_ui':
+      return eager(renderUiView(args, text, labels));
     default:
       return null;
   }

@@ -29,7 +29,7 @@ export type ProfileName = 'coding' | 'frontend' | 'computer-use' | 'research' | 
 export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   'core-read': ['read_file', 'glob', 'grep'],
   'core-write': ['write_file', 'edit_file', 'run_command', 'dev_server'],
-  'agent-meta': ['plan_update', 'note_append', 'ask_human', 'use_skill', 'run_skill'],
+  'agent-meta': ['plan_update', 'note_append', 'ask_human', 'use_skill', 'run_skill', 'render_ui'],
   web: ['web_search', 'web_fetch'],
   frontend: ['browser', 'screenshot'],
   computer: ['computer', 'run_flow'],

@@ -1684,6 +1684,12 @@ textarea::placeholder { color: var(--text-subtle); }
  * 统一复用 .tool-diff-row 的行网格与高亮 token,不另起一套配色。 */
 .tool-preview { margin: 0; max-height: 320px; overflow: auto; padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); line-height: 1.6; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .tool-preview-error { border-left: 2px solid var(--color-fail); color: var(--color-ink-soft); }
+/* render_ui：工具卡内嵌自包含 HTML 预览。iframe 给足高度，滚动交给预览内部。 */
+.tool-ui-head { display: flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-3xs); }
+.tool-ui-title { color: var(--color-ink-soft); font-size: var(--text-2xs); font-weight: 500; }
+.tool-ui-path { color: var(--color-subtle); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-ui-frame { display: block; width: 100%; height: 420px; border: var(--rule-hair); border-radius: var(--radius-sm); background: #fff; }
+.file-html-preview { display: block; width: 100%; height: calc(100vh - 150px); border: var(--rule-hair); border-radius: var(--radius-sm); background: #fff; }
 /* 折叠行状态用红字:失败不必展开就能看见。 */
 .tool-entry.tool-failed .tool-meta { color: var(--color-fail); }
 .tool-entry.tool-failed .tool-kind { color: var(--color-fail); }
@@ -2157,6 +2163,7 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .file-actions button .icon { width: 12px; height: 12px; }
 .file-actions button:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .file-preview { max-height: calc(100vh - 150px); color: var(--color-ink-soft); }
+.file-html-preview { margin: 0; }
 .diff-preview { color: var(--color-ink-soft); }
 /* ── 「改动」面板：一行一个文件，右侧是 +N/-N（与工具块的 .tool-changes 同一套配色）。 ── */
 .changes-list { display: grid; gap: 1px; }
