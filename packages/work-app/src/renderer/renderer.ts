@@ -1175,6 +1175,7 @@ function openChangeDiff(taskId: string, path: string): void {
   inspectorContent.classList.remove('hidden');
   hideBrowserPanel();
   hideTerminalPanel();
+  inspectorContent.classList.remove('is-html-preview');
   syncScmTabs();
   closeSourceControl();
   closeHistory();
@@ -6004,6 +6005,8 @@ function renderFileTree(files: string[], openPaths: Set<string>, baseRoot: strin
   return `<details class="tree-dir"${open ? ' open data-rendered="1"' : ''} data-path="" data-tip="${escapeHtml(tip)}" data-depth="0" data-path-base="${escapeHtml(baseRoot)}" data-path-kind="directory" style="--depth:0"><summary>${escapeHtml(label)}</summary>${expanded}</details>`;
 }
 async function refreshInspector(): Promise<void> {
+  // HTML 预览是沉浸式的：离开它先摘掉全出血类，否则其它视图会丢掉面板内边距。
+  inspectorContent.classList.remove('is-html-preview');
   // 浏览器视图不复用这块 innerHTML：<webview> 被移除就等于换 guest 进程，登录态与
   // agent 正在操作的那一页会一起丢（见 browser-panel.ts 顶部约束）。
   if (activeInspectorTab === 'browser') {
@@ -6325,6 +6328,7 @@ async function previewFile(file: string): Promise<void> {
   const asDoc = !content.error && DOC_FILE_PATTERN.test(file);
   // HTML 文件同样进沙箱 iframe 预览：源码视图看一坨标签没意义，渲染出来才是用户要的。
   const asHtml = !content.error && HTML_FILE_PATTERN.test(file);
+  inspectorContent.classList.toggle('is-html-preview', asHtml);
   // 预览正文也挂路径属性：右键即可定位 / 添加到输入框。有选中文字时上面的 handler 会让路
   // 给原生复制菜单，所以这不会抢走「复制一段代码」的能力。
   const pathAttrs = ` data-path="${escapeHtml(file)}" data-path-base="${escapeHtml(selectedProject()?.root ?? '')}" data-path-kind="file"`;

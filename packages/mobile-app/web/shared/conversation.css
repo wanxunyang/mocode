@@ -736,6 +736,15 @@
 
 .tool-preview-error { border-left: 2px solid var(--color-fail); color: var(--color-ink-soft); }
 
+/* render_ui：工具卡内嵌自包含 HTML 预览。卡头是标题 + 路径，下面是带圆角与阴影的预览画布。 */
+.tool-ui-head { display: flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-2xs); padding: 0 2px; }
+
+.tool-ui-title { color: var(--color-ink); font-size: var(--text-xs); font-weight: 500; }
+
+.tool-ui-path { margin-left: auto; color: var(--color-subtle); font-size: var(--text-2xs); font-family: var(--font-outlier); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tool-ui-frame { display: block; width: 100%; height: 480px; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-content); box-shadow: var(--shadow-soft); }
+
 /* 折叠行状态用红字:失败不必展开就能看见。 */
 .tool-entry.tool-failed .tool-meta { color: var(--color-fail); }
 
