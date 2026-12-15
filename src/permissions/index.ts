@@ -261,9 +261,10 @@ async function checkPermissionWithSessionGrants(
   if (signal?.aborted) return 'deny';
 
   loadPermanent();
-  // 工作区外的目标永远要问一次「这个目录」:工具级的「以后不再询问」不能替整块磁盘开口子。
   const outside = outsideWorkspaceTarget(tool, args);
-  if (!outside && permanentToolAllows.has(tool.name)) return 'allow';
+  // 工具级「以后不再询问此工具」是用户主动选择的全局授权,工作区外同样放行:
+  // edit_file/write_file 一旦按「工具 + 目录」记授权,跨仓库编辑会每换一个目录弹一次。
+  if (permanentToolAllows.has(tool.name)) return 'allow';
 
   // computer 命中敏感内容时强制 once 级确认:type/key/set_value 的文本(URL/密码/支付),
   // 或 click_element 的目标按钮名(删除/发送/支付…)。不看任何授权缓存,也不提供
@@ -297,11 +298,9 @@ async function checkPermissionWithSessionGrants(
   const dangerous = risk === 'dangerous';
   const choices = forceOnce
     ? [onceOption, denyOption]
-    : // 工作区外不给「以后不再询问此工具」:那等于一句话开放整块磁盘。
-      // 会话/项目级授权仍可记住,但主语是「工具 + 目标目录」(见 outsideFingerprint)。
-      outside
-      ? [onceOption, sessionOption, projectOption, denyOption]
-      : [onceOption, sessionOption, projectOption, alwaysOption, denyOption];
+    : // 越界写也提供「以后不再询问此工具」:用户主动选它即放行该工具的全部后续调用。
+      // 会话/项目级授权在越界分支的主语仍是「工具 + 目标目录」(见 outsideFingerprint)。
+      [onceOption, sessionOption, projectOption, alwaysOption, denyOption];
 
   // 新手首次审批引导:第一次弹出确认面板时附一段说明(每个用户只出现一次,
   // ~/.mocode/config 的 onboarding_approval_hint 标记;读写失败静默,不阻断审批)。

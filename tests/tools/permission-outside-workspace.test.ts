@@ -4,7 +4,7 @@
  * 锁的行为:
  *  - 越界写的确认弹窗必须点明「目标在工作区之外」以及具体目录 —— 用户看不到这句话,
  *    就以为自己在改本项目。
- *  - 工作区外不给「以后不再询问此工具」:那是一句话放开整块磁盘。
+ *  - 工作区外也提供「以后不再询问此工具」:用户主动选它即全局放行该工具(含越界写)。
  *  - 会话/项目级授权仍然可记住,但粒度是「工具 + 目录」:同目录第二个文件不再问,换目录要再问。
  *  - 自动批准(autoApprove)覆盖越界写 —— 用户显式选了自动批准,跨工作区编辑不再逐次点头;
  *    硬闸仍在:strict 沙箱、risk=dangerous、forceOnce(computer 敏感内容 / 敏感 flow)。
@@ -85,7 +85,7 @@ test('工作区内写入不出现「工作区之外」提示', async () => {
   assert.ok(!/工作区之外|outside the current workspace/.test(rec.seen[0].detail));
 });
 
-test('越界写入弹一次确认,点明目标目录,且不给「以后不再询问此工具」', async () => {
+test('越界写入弹一次确认,点明目标目录,并可选「以后不再询问此工具」', async () => {
   const rec = recorder(t('permission.allow'));
   const decision = await checkPermissionWithConfig(
     permissionConfig,
@@ -98,8 +98,19 @@ test('越界写入弹一次确认,点明目标目录,且不给「以后不再询
   assert.equal(rec.seen.length, 1);
   assert.match(rec.seen[0].detail, /工作区之外|outside the current workspace/);
   assert.ok(rec.seen[0].detail.includes(outsideA), '弹窗必须写出具体目录');
-  assert.ok(!rec.seen[0].options.includes(t('permission.allowForever')), '越界写不得提供整工具永久放行');
   assert.ok(rec.seen[0].options.includes(t('permission.allowSessionResource')));
+  assert.ok(rec.seen[0].options.includes(t('permission.allowForever')), '越界写也提供整工具永久放行');
+});
+
+test('越界写选「以后不再询问此工具」后,任意目录的同类写入都不再弹窗', async () => {
+  const rec = recorder(t('permission.allowForever'));
+  const call = (path: string) =>
+    checkPermissionWithConfig(permissionConfig, writeStub, { path, content: 'x' }, undefined, { prompt: rec.prompt });
+
+  assert.equal(await call(join(outsideA, 'a.ts')), 'allow');
+  assert.equal(rec.seen.length, 1);
+  assert.equal(await call(join(outsideB, 'b.ts')), 'allow');
+  assert.equal(rec.seen.length, 1, '工具级授权放行其他目录的越界写');
 });
 
 test('会话级授权按目录记住:同目录第二个文件不再问,换目录再问一次', async () => {
