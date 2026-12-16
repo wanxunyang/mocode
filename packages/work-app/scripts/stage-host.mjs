@@ -97,14 +97,12 @@ function collectClosure(entries) {
  * 包内只给 node 调试用的死重，运行时一律读不到：
  *  - `*.map`（sourcemap）：attachments 与 host 都是编译产物直跑，没有 source map 解析者。
  *    全仓库这一项就 100MB+，删掉不影响任何堆栈可读性。
- *  - pdfjs-dist 的 `build/`：attachments.ts 只 require `legacy/build/pdf.js`（同一份逻辑的
- *    legacy 版本，为老 Node 保留了语法降级），`build/` 那份永远不会被加载。
+ *  - build/ 不在这里跳过：`socks`（imapflow 的传递依赖）的 main 就是 `build/index.js`，
+ *    无条件删 build/ 会让安装版 imapflow 加载即报 `Cannot find module '.../socks/build/index.js'`。
+ *    pdfjs-dist 的死重 build/ 在 copyPackage 里按包名单独处理。
  */
 function shouldSkipFile(sourceDir, source) {
-  const name = path.basename(source);
-  if (name.endsWith('.map')) return true;
-  const relative = path.relative(sourceDir, source);
-  return relative === path.join('build') || relative.startsWith(`build${path.sep}`);
+  return path.basename(source).endsWith('.map');
 }
 
 function copyPackage(name, sourceDir) {

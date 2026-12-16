@@ -143,6 +143,28 @@ function checkHostBareImports() {
 }
 checkHostBareImports();
 
+// 传递依赖的入口文件必须也在包内：src/mail/index.ts 动态 import('imapflow')，而 imapflow 内部
+// 静态 import 'socks'，socks 的 main 是 build/index.js。stage-host 曾无条件跳过任何包的
+// build/ 目录，导致静态扫描 (bin/dist) 看不到这条边、安装版发信/收信测试当机。
+function checkTransitiveMailDeps() {
+  const from = path.join(hostRoot, 'package.json');
+  for (const specifier of ['imapflow', 'socks']) {
+    let resolvedPath;
+    try {
+      resolvedPath = createRequire(from).resolve(specifier);
+    } catch {
+      bad(`宿主无法解析邮件依赖 ${specifier}`);
+      continue;
+    }
+    const relative = path.relative(hostRoot, resolvedPath);
+    check(
+      !relative.startsWith('..') && !path.isAbsolute(relative) && existsSync(resolvedPath),
+      `邮件依赖 ${specifier} 在包内可解析（${relative}）`,
+    );
+  }
+}
+checkTransitiveMailDeps();
+
 // ── 3. 原生模块必须被解包（asar 里的 .node 无法 dlopen）──
 // 这条以前由 build.asarUnpack 显式保证；现在依赖 electron-builder 默认的 smartUnpack
 // （路径含 node_modules + 文件是 .node/.dll/.exe 或二进制无扩展名 → 自动解包）。
