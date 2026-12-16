@@ -1,4 +1,5 @@
 import type { Tool, ToolOutcome } from '../types.js';
+import { describeOnDemandGroups } from '../../config/profiles.js';
 import { ON_DEMAND_GROUPS, ON_DEMAND_TOOL_NAMES } from '../tool-activation.js';
 
 /**
@@ -17,8 +18,7 @@ export const addToolGroupsTool: Tool = {
   risk: 'safe',
   description: [
     'Load on-demand capability groups (or individual tools within them) into the tool surface for the rest of this session.',
-    `On-demand groups: frontend (browser, screenshot), computer (computer, run_flow), ` +
-      'subagent (sub-agent), memory (memory, session_search), extras (dev_server, render_ui, arena, message_bus).',
+    `On-demand groups: ${describeOnDemandGroups()}.`,
     'These tools are hidden by default; pass group names in `groups` or individual tool names in `tools` (either or both).',
     'Newly added tools become callable on the NEXT model step: finish any read-only calls you are sure about now and put calls that depend on the new tools on the next step.',
     'Groups cannot be removed during the session.',

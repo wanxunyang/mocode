@@ -13,12 +13,11 @@ import {
   isMemoryEnabled,
   isSubAgentRouteAllowed,
 } from '../config/index.js';
-import { TOOL_GROUPS } from '../config/profiles.js';
+import { ON_DEMAND_GROUPS, TOOL_GROUPS, type OnDemandGroup } from '../config/profiles.js';
 import type { ToolActivationRequest, ToolActivationResult } from './types.js';
 
-/** 默认不暴露、由 add_tool_groups 按需加载的工具簇。 */
-export const ON_DEMAND_GROUPS = ['frontend', 'computer', 'subagent', 'memory', 'extras'] as const;
-export type OnDemandGroup = (typeof ON_DEMAND_GROUPS)[number];
+export { ON_DEMAND_GROUPS };
+export type { OnDemandGroup };
 
 const ON_DEMAND_GROUP_SET = new Set<string>(ON_DEMAND_GROUPS);
 

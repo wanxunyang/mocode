@@ -39,6 +39,36 @@ export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   extras: ['dev_server', 'render_ui', 'arena', 'message_bus'],
 };
 
+/** 默认不暴露、由 add_tool_groups 按需加载的工具簇（叶子模块定义，供系统提示与工具描述共用）。 */
+export const ON_DEMAND_GROUPS = ['frontend', 'computer', 'subagent', 'memory', 'extras'] as const;
+export type OnDemandGroup = (typeof ON_DEMAND_GROUPS)[number];
+
+/** 按需工具的简短用途说明：模型在加载前只能看到这一句，不是完整 schema。 */
+export const ON_DEMAND_TOOL_DESCRIPTIONS: Record<string, string> = {
+  browser: 'control a real Chromium page: navigate, click, fill, read text, console and network',
+  screenshot: 'capture the desktop as visual input for UI state, dialogs or rendering problems',
+  computer: 'drive native desktop apps with mouse/keyboard and the UIA element tree',
+  run_flow: 'replay a recorded desktop flow by name',
+  'sub-agent': 'spawn a parallel worker sharing your context; returns only its summary',
+  memory: 'cross-session memory store: search, save, update, forget, graph',
+  session_search: 'search archived past sessions in this workspace by keyword',
+  dev_server: 'run a long-lived background process and read its logs or stop it',
+  render_ui: 'render an HTML snippet as a live preview inside the app',
+  arena: 'run the same task N times in parallel and judge-rank the candidates',
+  message_bus: 'async persistent messaging between named bots for durable hand-offs',
+};
+
+/** 拼装 `frontend (browser: …; screenshot: …), …`：系统提示与 add_tool_groups 描述共用这一份。 */
+export function describeOnDemandGroups(): string {
+  return ON_DEMAND_GROUPS.map((group) => {
+    const members = TOOL_GROUPS[group].map((name) => {
+      const desc = ON_DEMAND_TOOL_DESCRIPTIONS[name];
+      return desc ? `${name}: ${desc}` : name;
+    });
+    return `${group} (${members.join('; ')})`;
+  }).join(', ');
+}
+
 // ── 静态 profile ─────────────────────────────────────────────────────────
 /** 模式 → 包含的工具簇。保留旧 profile 数据仅供迁移期兼容；主 Agent 直接用 registry 全量 − env gate。 */
 export const PROFILE_GROUPS: Record<ProfileName, readonly ToolGroup[]> = {
