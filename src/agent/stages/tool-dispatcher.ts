@@ -5,7 +5,6 @@ import { jailResolve as defaultJailResolve } from '../../sandbox/index.js';
 import { summarizeToolArguments } from '../../session/index.js';
 import { withReadFileBatch } from '../../tools/builtins/read-file.js';
 import { defaultToolRuntime, type ToolOutcome, type ToolRuntime } from '../../tools/registry.js';
-import { validateToolArguments } from '../../tools/validation.js';
 import {
   interruptedOutcome,
   permissionDeniedOutcome,
@@ -16,6 +15,8 @@ import {
   parseArgs,
   readDiffContext,
   disabledToolOutcome,
+  resolvePermissionTarget,
+  resolveMutationTarget,
 } from '../tool-helpers.js';
 import type {
   OrderedToolCallResult,
@@ -94,7 +95,6 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         callId: call.id,
         onOutput: (chunk) => request.onToolOutput?.(call, chunk),
         allowedToolNames: request.currentAllowedToolNames(),
-        activateTools: request.activateTools,
         delegation: request.delegation(),
         readDedup: request.readDedup,
         ...(hint ? { argumentErrorHint: hint } : {}),
@@ -238,18 +238,17 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         for (let offset = 0; offset < batch.length; offset++) {
           const call = batch[offset];
           const parsed = parseArgs(call.arguments);
-          const tool = toolRuntime.findTool(call.name);
-          const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
+          const target = resolvePermissionTarget(call, parsed, toolRuntime);
           let denied: ToolOutcome | undefined;
           if (request.signal?.aborted) {
             denied = interruptedOutcome();
-          } else if (tool && argumentsValid) {
-            const decision = await checkPermission(tool, parsed ?? {}, request.signal, {
+          } else if (target.tool && target.valid) {
+            const decision = await checkPermission(target.tool, target.args ?? {}, request.signal, {
               prompt: request.permissionPrompt,
             });
             request.onEvent({ type: 'permission', call, callIndex: index + offset, decision });
             // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
-            if (decision === 'deny') denied = permissionDeniedOutcome(call.name, request.signal);
+            if (decision === 'deny') denied = permissionDeniedOutcome(target.name, request.signal);
           }
           entries.push({
             call,
@@ -318,18 +317,17 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
         for (let offset = 0; offset < batch.length; offset++) {
           const call = batch[offset];
           const parsed = parseArgs(call.arguments);
-          const tool = toolRuntime.findTool(call.name);
-          const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
+          const target = resolvePermissionTarget(call, parsed, toolRuntime);
           let denied: ToolOutcome | undefined;
           if (request.signal?.aborted) {
             denied = interruptedOutcome();
-          } else if (tool && argumentsValid) {
-            const decision = await checkPermission(tool, parsed ?? {}, request.signal, {
+          } else if (target.tool && target.valid) {
+            const decision = await checkPermission(target.tool, target.args ?? {}, request.signal, {
               prompt: request.permissionPrompt,
             });
             request.onEvent({ type: 'permission', call, callIndex: index + offset, decision });
             // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
-            if (decision === 'deny') denied = permissionDeniedOutcome(call.name, request.signal);
+            if (decision === 'deny') denied = permissionDeniedOutcome(target.name, request.signal);
           }
           entries.push({
             call,
@@ -402,17 +400,16 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       }
 
       const parsed = parseArgs(call.arguments);
-      const tool = toolRuntime.findTool(call.name);
-      const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
-      if (tool && argumentsValid) {
-        const decision = await checkPermission(tool, parsed ?? {}, request.signal, {
+      const target = resolvePermissionTarget(call, parsed, toolRuntime);
+      if (target.tool && target.valid) {
+        const decision = await checkPermission(target.tool, target.args ?? {}, request.signal, {
           prompt: request.permissionPrompt,
         });
         request.onEvent({ type: 'permission', call, callIndex: index, decision });
         if (decision === 'deny') {
           request.onEvent({ type: 'header', call });
           // 引导打断也会让 checkPermission 返回 deny；那不是用户拒绝，必须回灌 aborted。
-          const outcome = permissionDeniedOutcome(call.name, request.signal);
+          const outcome = permissionDeniedOutcome(target.name, request.signal);
           record(index, outcome);
           resultEvent(index, outcome, null);
           traceEnd(index, outcome);
@@ -422,11 +419,12 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       }
 
       request.onEvent({ type: 'header', call });
-      const mutationParsed = toolRuntime.isFileMutationTool(call.name) ? parsed : null;
-      let diff = readDiffContext(call, mutationParsed, jailResolve);
+      const mutationCall = resolveMutationTarget(call, parsed, toolRuntime);
+      const mutationParsed = toolRuntime.isFileMutationTool(mutationCall.call.name) ? mutationCall.parsed : null;
+      let diff = readDiffContext(mutationCall.call, mutationParsed, jailResolve);
       request.onEvent({ type: 'start', tool: call.name });
       const outcome = await execute(call, request.argumentErrorHint(call.name), (lockedArgs) => {
-        if (mutationParsed) diff = readDiffContext(call, lockedArgs, jailResolve);
+        if (mutationParsed) diff = readDiffContext(mutationCall.call, lockedArgs, jailResolve);
       });
       record(index, outcome);
       executionEvents(index, parsed, outcome);

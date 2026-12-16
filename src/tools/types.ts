@@ -1,24 +1,12 @@
 /** 工具执行时收到的运行时上下文(可选)。不用的工具可忽略。 */
 import type OpenAI from 'openai';
 
-/** add_tool_groups 的参数：groups/tools 都可以混放簇名或单个工具名。 */
-export interface ToolActivationRequest {
-  groups?: readonly string[];
-  tools?: readonly string[];
-}
-
-export interface ToolActivationResult {
-  added: string[];
-  already: string[];
-  rejected: string[];
-  activated: string[];
-}
-
-export type ToolActivationCallback = (request: ToolActivationRequest) => ToolActivationResult;
+/** defer_execute 的执行出口：由 agent coordinator 注入，负责把内层延迟工具交给 runtime。 */
+export type DeferredToolExecutor = (toolName: string, args: Record<string, unknown>) => Promise<ToolOutcome>;
 
 export interface ToolContext {
-  /** add_tool_groups 激活本会话按需工具；由 agent coordinator 注入。 */
-  activateTools?: ToolActivationCallback;
+  /** defer_execute 执行内层延迟工具；由 ToolRuntime 在执行时绑定当前调用的信号与选项。 */
+  executeDeferred?: DeferredToolExecutor;
   /** agent 循环的 abort signal(用户 Ctrl+C 中断当前轮)。长任务工具(run_command/web_fetch)
    * 挂监听:abort 即取消(杀子进程 / 取消 fetch),让中断跟手而非等命令跑完或超时。
    * 子 agent 透传主 signal:主 Ctrl+C 树杀子 agent(经 task→spawnAgent→runAgentCore→executeTool)。 */

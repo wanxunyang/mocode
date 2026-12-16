@@ -1,7 +1,7 @@
 /** 工具共享的截断 / 上限 / 忽略规则。 */
 import { getActiveProfile, isMemoryEnabled } from '../config/index.js';
 import { getProfileToolNames, TOOL_GROUPS } from '../config/profiles.js';
-import { applyOnDemandActivation, ON_DEMAND_TOOL_NAMES } from './tool-activation.js';
+import { DEFERRED_TOOL_NAMES } from './tool-activation.js';
 import { getActiveSkill } from '../skills/activation.js';
 
 export const MAX_FILE_LINES = 2000;
@@ -214,16 +214,15 @@ export const COMPUTER_TOOLS: ReadonlySet<string> = new Set(TOOL_GROUPS.computer)
 /**
  * Legacy profile fallback 的屏蔽集合。仅供未传 toolsOverride 的嵌入调用；官方 TUI/stdio
  * 每步直接从 registry 构造 schema 并以 getRuntimeDisabledTools() 做运行时校验。
- * frontend/computer/subagent/memory/extras 五个按需簇恒禁用，
- * 由 add_tool_groups 在本会话激活后才进入工具面（见 applyOnDemandActivation）。
+ * 延迟层工具（DEFERRED_TOOL_NAMES）默认恒不进 tools 数组，schema 由 search_tools 返回、
+ * 执行经 defer_execute。
  */
 export function getProfileDisabledTools(): Set<string> {
   const all = new Set<string>(Object.values(TOOL_GROUPS).flat());
   for (const name of getProfileToolNames(getActiveProfile())) all.delete(name);
-  // 按需簇统一走 add_tool_groups 加载：默认恒禁用，只有本会话激活且未命中硬否决
-  // （env=false / MEMORY_ENABLED=false）时才由 applyOnDemandActivation 放行。
-  // 旧 profile 成员资格与 env=true 都不再直接把它们放进默认工具面。
-  for (const name of ON_DEMAND_TOOL_NAMES) all.add(name);
+  // 延迟层工具默认恒禁用：完整 schema 由 search_tools 写进 tool_result，
+  // 执行走 defer_execute，永远不进入 tools 数组（tools 数组全程稳定）。
+  for (const name of DEFERRED_TOOL_NAMES) all.add(name);
   return all;
 }
 
@@ -252,7 +251,7 @@ export const PLAN_DISABLED_TOOLS = new Set([
   'render_ui', // 生成并落盘 UI 预览文件:plan 只读模式不做落盘副作用
   'arena', // 并行派生候选子 agent 并写工作区:plan 只读模式不允许
   'message_bus', // 写 .mocode/bus 消息文件:plan 只读模式不做落盘副作用
-  'add_tool_groups', // 动态扩容工具面:plan 只读模式不做工具面扩容
+  'defer_execute', // 延迟工具通用执行壳:plan 只读模式不允许执行延迟工具
 ]);
 
 /**
@@ -282,9 +281,8 @@ export function getSkillRuntimeDisabledTools(): Set<string> {
  * 旧 profile 兼容路径的运行时功能开关防线。主路径的 per-step 工具面以 registry 全量 −
  * 本集合为准；这里只服务尚未迁移的嵌入调用。
  */
-export function getRuntimeDisabledTools(activatedTools?: readonly string[]): Set<string> {
+export function getRuntimeDisabledTools(): Set<string> {
   const disabled = getProfileDisabledTools();
-  applyOnDemandActivation(disabled, activatedTools);
   for (const name of getSkillRuntimeDisabledTools()) disabled.add(name);
   return disabled;
 }

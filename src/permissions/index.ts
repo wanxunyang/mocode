@@ -259,6 +259,10 @@ async function checkPermissionWithSessionGrants(
   const risk = getToolRisk(tool, args);
   if (!runtimeConfig.permissionEnabled || risk === 'safe') return 'allow';
   if (signal?.aborted) return 'deny';
+  // 自动批准 = 本轮不弹任何权限确认:常规操作、工作区外写入、run_command 等 dangerous
+  // 工具,以及 computer 敏感内容 / 敏感 flow 的 forceOnce 审查一律直接放行。
+  // 仍然生效的是非弹窗硬闸:strict 沙箱(jail 直接拒绝)与 signal 中止(取消)。
+  if (options.autoApprove) return 'allow';
 
   loadPermanent();
   const outside = outsideWorkspaceTarget(tool, args);
@@ -274,11 +278,6 @@ async function checkPermissionWithSessionGrants(
   const forceOnce =
     (tool.name === 'computer' && computerArgsNeedReview(args)) ||
     (flowReview !== undefined && flowReview.reasons.length > 0);
-  // 自动批准覆盖本轮所有常规操作,包括工作区外的写:用户显式选了「自动批准」,跨工作区编辑
-  // 就不该再逐个文件点头(否则跨仓库改代码会变成反复弹窗)。仍拦得住的是三道硬闸:
-  // strict 沙箱(jail 直接拒绝)、risk=dangerous、forceOnce(computer 敏感内容 / 敏感 flow 步骤)。
-  if (options.autoApprove && risk === 'confirm' && !forceOnce) return 'allow';
-
   const fingerprint = outside ? outsideFingerprint(tool.name, outside.dir) : permissionFingerprint(tool, args);
   const projectRoot = canonicalProjectRoot(options.projectRoot ?? getSandboxRoot() ?? process.cwd());
   if (!forceOnce) {

@@ -78,7 +78,6 @@ export const workspaceCommands: CommandHandler[] = [
     ctx.contextState.lifecycleStats = undefined;
     ctx.contextState.ephemeralText = undefined;
     ctx.contextState.activeTools = undefined;
-    ctx.contextState.activatedTools = undefined; // 新会话:按需激活的工具面重置
     ctx.contextState.promptAnchor = undefined; // 新工作区不得沿用旧会话的实测锚点
     ctx.attachments.clear();
 

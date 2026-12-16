@@ -525,6 +525,11 @@ function tryParse(raw: string): Record<string, unknown> | null {
 export function summarizeToolCall(name: string, argsRaw: string): string {
   const args = tryParse(argsRaw);
   if (!args) return truncateDisplay(argsRaw, 80);
+  // defer_execute 外壳：按内层工具名与其参数生成摘要，避免所有延迟工具都退化成整段 JSON。
+  if (name === 'defer_execute' && typeof args.tool === 'string') {
+    const inner = summarizeToolCall(args.tool, JSON.stringify(args.arguments ?? {}));
+    return truncateDisplay(`${args.tool} · ${inner}`, 100);
+  }
   const s = (k: string): string => (typeof args[k] === 'string' ? (args[k] as string) : '');
   switch (name) {
     case 'read_file':

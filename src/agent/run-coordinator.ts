@@ -9,10 +9,8 @@ import type OpenAI from 'openai';
 import { estimateTokens, type ChatMessage, type ToolCallRef } from '../llm/index.js';
 import { withReadFileBatch } from '../tools/builtins/read-file.js';
 import { type ToolExecutionOptions, type ToolOutcome } from '../tools/registry.js';
-import { validateToolArguments } from '../tools/validation.js';
 import { getPlanDisabledTools, getRuntimeDisabledTools, getSkillRuntimeDisabledTools } from '../tools/constants.js';
-import { applyToolActivation } from '../tools/tool-activation.js';
-import type { ToolActivationRequest, ToolActivationResult } from '../tools/types.js';
+
 import { isMemoryEnabled } from '../config/index.js';
 import { isProactiveEnabled, proactiveHint } from '../memory/proactive.js';
 import { defaultAgentRuntimeContext, type AgentRuntimeContext } from './runtime-context.js';
@@ -36,6 +34,8 @@ import {
   readDiffContext,
   pushToolResult,
   disabledToolOutcome,
+  resolvePermissionTarget,
+  resolveMutationTarget,
 } from './tool-helpers.js';
 import { contextState, summarizeToolArguments } from '../session/index.js';
 import { createReadDedup } from '../tools/read-dedup.js';
@@ -103,16 +103,13 @@ export async function runAgentCoreLegacy(
   // 才有「你在原地打转」这个语义,跨轮谈不到。
   const progressGuard = createTurnProgressGuard();
   const runtimeContextState = opts.contextState ?? contextState;
-  /** add_tool_groups 的执行出口：扩容结果写入会话级 ContextState，下一步 schema 生效。 */
-  const activateTools = (request: ToolActivationRequest): ToolActivationResult =>
-    applyToolActivation(runtimeContextState, request, ctx.toolRuntime);
   const runToolWithProactive = async (
     name: string,
     argsRaw: string,
     sig: AbortSignal | undefined,
     execOpts?: ToolExecutionOptions,
   ): Promise<ToolOutcome> => {
-    const outcome = await ctx.toolRuntime.executeToolOutcome(name, argsRaw, sig, { ...execOpts, activateTools });
+    const outcome = await ctx.toolRuntime.executeToolOutcome(name, argsRaw, sig, execOpts);
     if (!proactiveOn) return outcome;
     // 被拒绝 / 未执行的调用不该白烧一次匹配。
     if (outcome.status !== 'success' && outcome.status !== 'error') return outcome;
@@ -326,7 +323,7 @@ export async function runAgentCoreLegacy(
           defaultTools: planMode ? runtimePlanToolSchemas : runtimeToolSchemas,
           runtimeAllowedToolNames: opts.runtimeAllowedToolNames,
           skillDisabledToolNames: getSkillRuntimeDisabledTools(),
-          legacyDisabledToolNames: getRuntimeDisabledTools(runtimeContextState.activatedTools),
+          legacyDisabledToolNames: getRuntimeDisabledTools(),
           useLegacyDisabledFallback: !opts.runtimeAllowedToolNames,
         });
         // schema、runtime backstop 与后代权限都从同一 effective allow-list 派生。
@@ -569,7 +566,6 @@ export async function runAgentCoreLegacy(
                   currentAllowedToolNames,
                   delegation: delegationForOrchestrator,
                   readDedup,
-                  activateTools,
                   argumentErrorHint: (name) => argumentErrorHint(name, runtimeContextState),
                   ...(result.finishReason ? { finishReason: result.finishReason } : {}),
                   proactiveContext,
@@ -771,14 +767,12 @@ export async function runAgentCoreLegacy(
                     for (let k = 0; k < batch.length; k++) {
                       const tc = batch[k];
                       const parsed = parseArgs(tc.arguments);
-                      const tool = ctx.toolRuntime.findTool(tc.name);
-                      const argumentsValid =
-                        tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
+                      const target = resolvePermissionTarget(tc, parsed, ctx.toolRuntime);
                       let denied: ToolOutcome | undefined;
                       if (signal.aborted) {
                         denied = interruptedOutcome();
-                      } else if (tool && argumentsValid) {
-                        const perm = await ctx.checkPermission(tool, parsed ?? {}, signal, {
+                      } else if (target.tool && target.valid) {
+                        const perm = await ctx.checkPermission(target.tool, target.args ?? {}, signal, {
                           prompt: opts.permissionPrompt,
                         });
                         emitTrace(
@@ -795,7 +789,7 @@ export async function runAgentCoreLegacy(
                           },
                         );
                         // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
-                        if (perm === 'deny') denied = permissionDeniedOutcome(tc.name, signal);
+                        if (perm === 'deny') denied = permissionDeniedOutcome(target.name, signal);
                       }
                       entries.push({
                         tc,
@@ -907,14 +901,12 @@ export async function runAgentCoreLegacy(
                     for (let k = 0; k < batch.length; k++) {
                       const tc = batch[k];
                       const parsed = parseArgs(tc.arguments);
-                      const tool = ctx.toolRuntime.findTool(tc.name);
-                      const argumentsValid =
-                        tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
+                      const target = resolvePermissionTarget(tc, parsed, ctx.toolRuntime);
                       let denied: ToolOutcome | undefined;
                       if (signal.aborted) {
                         denied = interruptedOutcome();
-                      } else if (tool && argumentsValid) {
-                        const perm = await ctx.checkPermission(tool, parsed ?? {}, signal, {
+                      } else if (target.tool && target.valid) {
+                        const perm = await ctx.checkPermission(target.tool, target.args ?? {}, signal, {
                           prompt: opts.permissionPrompt,
                         });
                         emitTrace(
@@ -931,7 +923,7 @@ export async function runAgentCoreLegacy(
                           },
                         );
                         // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
-                        if (perm === 'deny') denied = permissionDeniedOutcome(tc.name, signal);
+                        if (perm === 'deny') denied = permissionDeniedOutcome(target.name, signal);
                       }
                       entries.push({
                         tc,
@@ -1052,10 +1044,9 @@ export async function runAgentCoreLegacy(
                     // 权限预检查:在渲染 ● 头之前弹确认面板(体验:先问再执行,而非执行完再问)。
                     // 拒绝时只渲染拒绝结果,不渲染执行头;放行则继续走 header → start → executeTool 流程。
                     const parsed = parseArgs(tc.arguments);
-                    const tool = ctx.toolRuntime.findTool(tc.name);
-                    const argumentsValid = tool && parsed !== null ? validateToolArguments(tool, parsed).valid : false;
-                    if (tool && argumentsValid) {
-                      const perm = await ctx.checkPermission(tool, parsed ?? {}, signal, {
+                    const target = resolvePermissionTarget(tc, parsed, ctx.toolRuntime);
+                    if (target.tool && target.valid) {
+                      const perm = await ctx.checkPermission(target.tool, target.args ?? {}, signal, {
                         prompt: opts.permissionPrompt,
                       });
                       emitTrace(
@@ -1074,7 +1065,7 @@ export async function runAgentCoreLegacy(
                       if (perm === 'deny') {
                         hooks.onToolHeader?.(tc);
                         // 权限预检期间也可能被引导打断：此时返回的 deny 不是用户拒绝。
-                        const outcome = permissionDeniedOutcome(tc.name, signal);
+                        const outcome = permissionDeniedOutcome(target.name, signal);
                         hooks.onToolResult?.(tc, outcome.output, null, null, 1, undefined, outcome);
                         pushToolResult(
                           history,
@@ -1092,8 +1083,11 @@ export async function runAgentCoreLegacy(
                       }
                     }
                     hooks.onToolHeader?.(tc);
-                    const mutationParsed = ctx.toolRuntime.isFileMutationTool(tc.name) ? parsed : null;
-                    let diff = readDiffContext(tc, mutationParsed, ctx.jailResolve);
+                    const mutationCall = resolveMutationTarget(tc, parsed, ctx.toolRuntime);
+                    const mutationParsed = ctx.toolRuntime.isFileMutationTool(mutationCall.call.name)
+                      ? mutationCall.parsed
+                      : null;
+                    let diff = readDiffContext(mutationCall.call, mutationParsed, ctx.jailResolve);
                     hooks.onToolStart?.(tc.name);
                     const serialHint = argumentErrorHint(tc.name, runtimeContextState);
                     const outcome = await runToolWithProactive(tc.name, tc.arguments, signal, {
@@ -1105,7 +1099,7 @@ export async function runAgentCoreLegacy(
                       ...(serialHint ? { argumentErrorHint: serialHint } : {}),
                       ...(result.finishReason ? { finishReason: result.finishReason } : {}),
                       onLockAcquired: (lockedArgs) => {
-                        if (mutationParsed) diff = readDiffContext(tc, lockedArgs, ctx.jailResolve);
+                        if (mutationParsed) diff = readDiffContext(mutationCall.call, lockedArgs, ctx.jailResolve);
                       },
                     });
                     usageMeter.add(outcome.usage);

@@ -12,7 +12,7 @@ import { buildWorkDisciplineSection, inferModelFamily, PLAN_USAGE_GUIDANCE } fro
 import { buildValidationCommandsSection } from '../verification/prompt.js';
 import { getActivePresetName, readPreset } from './presets.js';
 import { detectLanguage, setLanguage, t, type Language } from '../i18n/index.js';
-import { describeOnDemandGroups, isProfileName, profileHasGroup, type ProfileName } from './profiles.js';
+import { describeDeferredTools, isProfileName, profileHasGroup, type ProfileName } from './profiles.js';
 // shell.ts 是纯叶子(只 import node 内置):PLATFORM_NOTE 的措辞必须跟 run_command/dev_server
 // 实际 spawn 的默认 shell 一致,单一事实源,防「文案说 cmd、实际跑 bash」漂移。
 import { defaultShellKind } from '../runtime/shell.js';
@@ -631,7 +631,7 @@ Complete programming tasks through an "analyze → call tool → observe result 
 - Understand: use existing conversation and tool evidence before gathering more.
 - Plan: ${PLAN_USAGE_GUIDANCE}
 - Delegate: when the \`sub-agent\` tool is exposed, prefer it for exploration-heavy work (unfamiliar subsystems, multi-file audits, open-ended "how does X work here" investigation) and for independent sub-tasks — emit several \`sub-agent\` calls in ONE message and they run concurrently. A worker returns only its summary, so its tool noise never floods the main context. Keep single known-path reads and trivial lookups inline.
-- On-demand tools: these groups are hidden from the tool schema by default — ${describeOnDemandGroups()}. When the task needs one of them, call \`add_tool_groups\` with the group name (or an individual tool name) and a reason; the tools become callable on the next model step for the rest of this session. If a call to such a tool is rejected as not loaded, call \`add_tool_groups\` instead of giving up or claiming the capability is unavailable.
+- Deferred tools: these tools are hidden from the tools schema; to use one, first call \`search_tools\` (exact \`tool_names\` or Chinese/English \`queries\`) to get its full JSON Schema in the tool result, then execute it via \`defer_execute({ tool, arguments })\`. Their schemas stay in conversation history — reuse them without searching again. Re-run \`search_tools\` only for a tool you have not loaded or after context compaction. Deferred tools: ${describeDeferredTools()}.
 - Implement: edit against a fresh read (see Tool policy); change scope follows Engineering principles.
 - Verify: only for work that changes code or behavior, and only when the risk is worth it — pure answers and read-only analysis need no verification. Whether and what to run follows Engineering principles; use Validation commands for exact commands.
 - Report: stop when done and give honest conclusions with path:line references (see Reporting).

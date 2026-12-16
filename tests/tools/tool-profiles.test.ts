@@ -20,6 +20,7 @@ import {
   isSubAgentEnabled,
 } from '../../src/config/index.js';
 import { getProfileDisabledTools, getPlanDisabledTools, getRuntimeDisabledTools } from '../../src/tools/constants.js';
+import { isDeferredToolHardDisabled } from '../../src/tools/tool-activation.js';
 import '../../src/tools/builtins/index.js';
 import { refreshChatTools, chatTools, planChatTools } from '../../src/llm/index.js';
 import { buildSlashCommands, knownCommandNames } from '../../src/repl/commands.js';
@@ -163,7 +164,7 @@ test('getProfileDisabledTools: coding 屏蔽非默认簇;full 不屏蔽任何已
         'message_bus',
       ].includes(t);
       if (onDemand)
-        assert.ok(fullDisabled.has(t), `full still hides on-demand tool ${t} until add_tool_groups activates it`);
+        assert.ok(fullDisabled.has(t), `full still hides deferred tool ${t} (schema comes from search_tools)`);
       else assert.ok(!fullDisabled.has(t), `full should not disable ${t}`);
     }
     setActiveProfile(prev);
@@ -179,9 +180,9 @@ test('getProfileDisabledTools 与派生开关 reconcile:env 覆盖一致', () =>
     setActiveProfile('coding');
     process.env.MEMORY_ENABLED = 'true';
     const disabled = getProfileDisabledTools();
-    // memory 已改为按需簇：env=true 只解除硬否决，不再让它默认常驻。
-    assert.ok(disabled.has('memory'), 'memory stays hidden until add_tool_groups activates it');
-    assert.ok(!getRuntimeDisabledTools(['memory']).has('memory'), 'activated memory is exposed when env=true');
+    // memory 属延迟层：env=true 只解除硬否决，仍不进 tools 数组（schema 由 search_tools 返回）。
+    assert.ok(disabled.has('memory'), 'memory stays hidden from the tools array even when env=true');
+    assert.ok(!isDeferredToolHardDisabled('memory'), 'memory is not hard-disabled when env=true');
     setActiveProfile(prev);
   } finally {
     restore();
@@ -205,17 +206,9 @@ test('getRuntimeDisabledTools: 并入 profile 屏蔽集;getPlanDisabledTools 按
         rt.has('message_bus'),
     );
     assert.ok(!rt.has('write_file') && !rt.has('web_search'), 'coding auto 下 write_file/web_search 不该被运行时屏蔽');
-    // add_tool_groups 激活后只放行被激活的按需工具，未激活的仍禁用。
-    const activated = getRuntimeDisabledTools(['browser']);
-    assert.ok(!activated.has('browser'), 'activated browser should be exposed');
-    assert.ok(activated.has('computer') && activated.has('sub-agent'));
-    // 默认 profile=coding 且 MEMORY_ENABLED 未设 → memory 是硬否决，激活也放不出来。
-    assert.ok(getRuntimeDisabledTools(['memory']).has('memory'), 'memory is hard-disabled when MEMORY_ENABLED is off');
-    // extras 无 env gate，激活即可用。
-    const extras = getRuntimeDisabledTools(['dev_server', 'render_ui', 'arena', 'message_bus']);
-    assert.ok(
-      !extras.has('dev_server') && !extras.has('render_ui') && !extras.has('arena') && !extras.has('message_bus'),
-    );
+    // 延迟层工具恒不进 tools 数组（不随 env 改变工具面）；硬否决由 isDeferredToolHardDisabled 判定。
+    assert.ok(rt.has('dev_server') && rt.has('render_ui') && rt.has('arena') && rt.has('message_bus'));
+    assert.ok(!rt.has('search_tools') && !rt.has('defer_execute'), '壳工具必须常驻可调用');
     // plan:memory off 时写工具名不在屏蔽集(死名字清理)
     const planOff = getPlanDisabledTools();
     assert.ok(!planOff.has('memory'));
@@ -250,7 +243,7 @@ test('refreshChatTools: 按当前 profile 过滤模型可见工具;plan 再叠 p
     refreshChatTools();
     const fullNames = chatTools.map((t) => t.function.name);
     assert.ok(fullNames.includes('web_search'));
-    // 按需簇（frontend/computer/subagent/memory/extras）默认不进工具面，由 add_tool_groups 在本会话激活。
+    // 延迟层工具（frontend/computer/subagent/memory/extras）默认不进工具面，schema 由 search_tools 返回。
     for (const t of [
       'browser',
       'computer',
@@ -262,7 +255,7 @@ test('refreshChatTools: 按当前 profile 过滤模型可见工具;plan 再叠 p
       'arena',
       'message_bus',
     ]) {
-      assert.ok(!fullNames.includes(t), `full chatTools should not include on-demand ${t}`);
+      assert.ok(!fullNames.includes(t), `full chatTools should not include deferred ${t}`);
     }
     // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent 等。
     const planNames = planChatTools.map((t) => t.function.name);

@@ -218,8 +218,8 @@ test('plan 模式工具面:memory 按需加载且写盘工具剔除', async () =
   refreshChatTools();
   const full = chatTools.map((t) => t.function.name);
   const plan = planChatTools.map((t) => t.function.name);
-  // memory 已归按需簇，默认不进 legacy chatTools；激活后由 getRuntimeDisabledTools 放行。
-  assert.ok(!full.includes('memory'), 'memory 默认不在工具面，需 add_tool_groups 激活');
+  // memory 属延迟层：默认不进 legacy chatTools，schema 由 search_tools 返回、defer_execute 执行。
+  assert.ok(!full.includes('memory'), 'memory 默认不在工具面，需先 search_tools 再 defer_execute');
   assert.ok(!plan.includes('memory'));
   assert.ok(!plan.includes('write_file'));
   assert.ok(!plan.includes('run_command'));

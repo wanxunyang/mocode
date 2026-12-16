@@ -230,9 +230,6 @@ export interface ContextState {
   /** 最近一个模型步实际发送的工具 schema(已按 env gate / PLAN 过滤,**不是**全量
    * 注册表)。底栏用量条必须按它估算 schema,否则被屏蔽的 MCP/写工具会被凭空计入。 */
   activeTools?: readonly ChatTool[];
-  /** 本会话由 add_tool_groups 按需激活的工具名（frontend/computer/subagent 簇内）。
-   * 随 /clear、/resume、/cd 重置；env 显式 false 的簇即使在这里也不会放行。 */
-  activatedTools?: string[];
   /** 最近一次「实测 prompt token」锚点:agent 在某步拿到 API usage 后,用当时的请求规模
    * 与消息长度钉住底栏数字,使单步轮底栏 == 轮末行的 ↑ 值;history 之后增长的部分按裸估算
    * 外推,下一步重新锚定。 */

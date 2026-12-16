@@ -23,7 +23,9 @@ import { optimizeForPush } from '../context/push-optimize.js';
 import { createRelevancePruner } from '../context/relevance.js';
 import { isToolResultSuccess } from '../context/utils.js';
 import { getPlanDisabledTools } from '../tools/constants.js';
-import { isOnDemandTool, onDemandGroupForTool, isOnDemandToolHardDisabled } from '../tools/tool-activation.js';
+import { isDeferredTool, isDeferredToolHardDisabled } from '../tools/tool-activation.js';
+import { validateToolArguments } from '../tools/validation.js';
+import type { Tool } from '../tools/types.js';
 import type { LifecycleEngine } from '../context/lifecycle.js';
 import type { BudgetScheduler } from '../session/scheduler.js';
 import { appendGuiAction } from '../session/gui-actions.js';
@@ -168,14 +170,13 @@ function editDistance(a: string, b: string, max = 4): number {
 
 /**
  * 本步被拒调用(名字已注册但不在 allow-list)的纠错文案:
- * 按需簇(frontend/computer/subagent)工具未激活 → 提示先用 add_tool_groups 加载;
+ * 延迟层工具 → 提示先 search_tools 取 schema 再 defer_execute;
  * env=false 硬否决 → 回落 task.disabled;其余 → 通用禁用文案。
  */
 export function disabledToolOutcome(name: string, toolRuntime: ToolRuntime): ToolOutcome {
   if (!toolRuntime.findTool(name)) return unregisteredToolOutcome(name, toolRuntime);
-  if (isOnDemandTool(name)) {
-    const group = onDemandGroupForTool(name);
-    if (isOnDemandToolHardDisabled(name)) {
+  if (isDeferredTool(name)) {
+    if (isDeferredToolHardDisabled(name)) {
       return {
         status: 'denied',
         code: 'TOOL_DISABLED',
@@ -189,7 +190,7 @@ export function disabledToolOutcome(name: string, toolRuntime: ToolRuntime): Too
       status: 'denied',
       code: 'TOOL_DISABLED',
       retryable: false,
-      output: `错误:工具 ${name} 属于按需能力簇(${group ?? 'on-demand'})，当前会话尚未加载。先调用 add_tool_groups({ groups: ["${group}"], reason: "..." })，下一步即可调用 ${name}。`,
+      output: `错误:工具 ${name} 是延迟工具，不在 tools 数组中。先调用 search_tools({ tool_names: ["${name}"] }) 获取 schema，再用 defer_execute({ tool: "${name}", arguments: {...} }) 执行。`,
       changedFiles: [],
       durationMs: 0,
     };
@@ -201,6 +202,63 @@ export function disabledToolOutcome(name: string, toolRuntime: ToolRuntime): Too
     output: t('task.disabled'),
     changedFiles: [],
     durationMs: 0,
+  };
+}
+
+export interface ExecutionTarget {
+  /** 权限/展示用的工具名：defer_execute 指向延迟工具时是内层工具名，否则是外层名。 */
+  name: string;
+  tool: Tool | undefined;
+  args: Record<string, unknown> | null;
+  valid: boolean;
+  /** true 表示已 unwrap 到内层延迟工具。 */
+  deferredUnwrap: boolean;
+}
+
+/**
+ * 权限/校验目标解析：defer_execute 调用若指向一个合法的延迟工具，就返回内层工具与内层参数
+ * （权限、risk、forceOnce 审查、工作区外判定都按内层工具施加）；其余情况返回外层调用本身。
+ */
+export function resolvePermissionTarget(
+  call: ToolCallRef,
+  parsed: Record<string, unknown> | null,
+  toolRuntime: ToolRuntime = defaultToolRuntime,
+): ExecutionTarget {
+  const outerTool = toolRuntime.findTool(call.name);
+  const outer: ExecutionTarget = {
+    name: call.name,
+    tool: outerTool,
+    args: parsed,
+    valid: outerTool && parsed !== null ? validateToolArguments(outerTool, parsed).valid : false,
+    deferredUnwrap: false,
+  };
+  if (call.name !== 'defer_execute' || !parsed) return outer;
+  const innerName = typeof parsed.tool === 'string' ? parsed.tool.trim() : '';
+  if (!innerName || !isDeferredTool(innerName) || isDeferredToolHardDisabled(innerName)) return outer;
+  const innerTool = toolRuntime.findTool(innerName);
+  if (!innerTool) return outer;
+  const raw = parsed.arguments;
+  const innerArgs = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  return {
+    name: innerName,
+    tool: innerTool,
+    args: innerArgs,
+    valid: validateToolArguments(innerTool, innerArgs).valid,
+    deferredUnwrap: true,
+  };
+}
+
+/** defer_execute 的 diff 目标：内层是文件 mutation 时用内层名/参数构造调用引用。 */
+export function resolveMutationTarget(
+  call: ToolCallRef,
+  parsed: Record<string, unknown> | null,
+  toolRuntime: ToolRuntime = defaultToolRuntime,
+): { call: ToolCallRef; parsed: Record<string, unknown> | null } {
+  const target = resolvePermissionTarget(call, parsed, toolRuntime);
+  if (!target.deferredUnwrap) return { call, parsed };
+  return {
+    call: { id: call.id, name: target.name, arguments: JSON.stringify(target.args ?? {}) },
+    parsed: target.args,
   };
 }
 

@@ -571,6 +571,18 @@ export function buildToolView(
   const args = parseArgs(rawArgs);
   const failed = statusView(info, output, labels);
 
+  // defer_execute 外壳：按内层工具名与其参数复用内层视图（browser/dev_server/computer/render_ui…）。
+  if (
+    name === 'defer_execute' &&
+    args &&
+    typeof args.tool === 'string' &&
+    args.tool !== 'defer_execute'
+  ) {
+    const innerArgs = JSON.stringify(args.arguments ?? {});
+    const inner = buildToolView(args.tool, innerArgs, output, info, labels);
+    if (inner) return inner;
+  }
+
   // 文件编辑走 diff 视图（renderer 侧先试），这里不重复实现。
   if (name === 'edit_file' || name === 'write_file') return failed && eager(failed);
 

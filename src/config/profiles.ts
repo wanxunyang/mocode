@@ -24,8 +24,8 @@ export type ProfileName = 'coding' | 'frontend' | 'computer-use' | 'research' | 
  * 图片读取由 read_file 的魔数嗅探分支覆盖(原 view_image 已并入):文本/图片分流,
  * 工具产生的即时视觉结果通过 modelAttachments 直接回灌。screenshot 留 frontend(抓整个
  * 桌面,隐私敏感,主要服务前端联调)。
- * extras 是按需簇:低频/场景化工具(后台进程、UI 预览、arena、消息总线)默认不进
- * 工具面,与 frontend/computer/subagent/memory 一样由 add_tool_groups 加载。
+ * 延迟层工具由 DEFERRED_TOOL_METADATA 派生：frontend/computer/memory/subagent/extras
+ * 五簇默认不进每步 schema，完整 schema 由 search_tools 返回，执行统一经 defer_execute。
  */
 export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   'core-read': ['read_file', 'glob', 'grep'],
@@ -39,34 +39,78 @@ export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   extras: ['dev_server', 'render_ui', 'arena', 'message_bus'],
 };
 
-/** 默认不暴露、由 add_tool_groups 按需加载的工具簇（叶子模块定义，供系统提示与工具描述共用）。 */
-export const ON_DEMAND_GROUPS = ['frontend', 'computer', 'subagent', 'memory', 'extras'] as const;
-export type OnDemandGroup = (typeof ON_DEMAND_GROUPS)[number];
-
-/** 按需工具的简短用途说明：模型在加载前只能看到这一句，不是完整 schema。 */
-export const ON_DEMAND_TOOL_DESCRIPTIONS: Record<string, string> = {
-  browser: 'control a real Chromium page: navigate, click, fill, read text, console and network',
-  screenshot: 'capture the desktop as visual input for UI state, dialogs or rendering problems',
-  computer: 'drive native desktop apps with mouse/keyboard and the UIA element tree',
-  run_flow: 'replay a recorded desktop flow by name',
-  'sub-agent': 'spawn a parallel worker sharing your context; returns only its summary',
-  memory: 'cross-session memory store: search, save, update, forget, graph',
-  session_search: 'search archived past sessions in this workspace by keyword',
-  dev_server: 'run a long-lived background process and read its logs or stop it',
-  render_ui: 'render an HTML snippet as a live preview inside the app',
-  arena: 'run the same task N times in parallel and judge-rank the candidates',
-  message_bus: 'async persistent messaging between named bots for durable hand-offs',
+/**
+ * 延迟层（deferred）工具的元数据：名字 → 一句摘要 + 中英文检索别名。
+ * 名字列表即延迟工具全集，也是系统提示与 search_tools 描述的唯一来源。
+ */
+export const DEFERRED_TOOL_METADATA: Record<string, { summary: string; aliases: readonly string[] }> = {
+  browser: {
+    summary: 'control a real Chromium page: navigate, click, fill, read text, console and network',
+    aliases: ['浏览器', '网页', '前端', '自动化', 'page', 'dom', 'console', 'network'],
+  },
+  screenshot: {
+    summary: 'capture the desktop as visual input for UI state, dialogs or rendering problems',
+    aliases: ['截图', '屏幕', '桌面', 'capture', 'screen', 'ui'],
+  },
+  computer: {
+    summary: 'drive native desktop apps with mouse/keyboard and the UIA element tree',
+    aliases: ['桌面', '键鼠', '鼠标', '键盘', '自动化', '应用', 'click', 'type', 'uia', 'desktop'],
+  },
+  run_flow: {
+    summary: 'replay a recorded desktop flow by name',
+    aliases: ['流程', '录制', '回放', '桌面流程', 'flow', 'playback', 'record'],
+  },
+  'sub-agent': {
+    summary: 'spawn a parallel worker sharing your context; returns only its summary',
+    aliases: ['子代理', '并行', '委派', '子任务', 'subagent', 'delegate', 'worker', 'parallel'],
+  },
+  memory: {
+    summary: 'cross-session memory store: search, save, update, forget, graph',
+    aliases: ['记忆', '长期记忆', '偏好', '约定', 'remember', 'recall', 'graph', 'store'],
+  },
+  session_search: {
+    summary: 'search archived past sessions in this workspace by keyword',
+    aliases: ['历史会话', '会话', '归档', '搜索历史', 'session', 'history', 'archive'],
+  },
+  dev_server: {
+    summary: 'run a long-lived background process and read its logs or stop it',
+    aliases: ['后台', '服务', '进程', '长驻', '日志', 'server', 'background', 'logs', 'stop'],
+  },
+  render_ui: {
+    summary: 'render an HTML snippet as a live preview inside the app',
+    aliases: ['界面', '预览', '原型', 'html', 'ui', 'preview', 'prototype', 'demo'],
+  },
+  arena: {
+    summary: 'run the same task N times in parallel and judge-rank the candidates',
+    aliases: ['候选', '对比', '择优', '并行', 'judge', 'compare', 'best', 'parallel'],
+  },
+  message_bus: {
+    summary: 'async persistent messaging between named bots for durable hand-offs',
+    aliases: ['消息', '总线', '通信', '交接', 'bot', 'send', 'inbox', 'message', 'handoff'],
+  },
 };
 
-/** 拼装 `frontend (browser: …; screenshot: …), …`：系统提示与 add_tool_groups 描述共用这一份。 */
-export function describeOnDemandGroups(): string {
-  return ON_DEMAND_GROUPS.map((group) => {
-    const members = TOOL_GROUPS[group].map((name) => {
-      const desc = ON_DEMAND_TOOL_DESCRIPTIONS[name];
-      return desc ? `${name}: ${desc}` : name;
-    });
-    return `${group} (${members.join('; ')})`;
-  }).join(', ');
+/** 延迟工具名全集（系统提示 / 禁用集合 / defer_execute 判定共用）。 */
+export const DEFERRED_TOOL_NAMES: readonly string[] = Object.keys(DEFERRED_TOOL_METADATA);
+
+export function deferredToolSummary(name: string): string {
+  return DEFERRED_TOOL_METADATA[name]?.summary ?? name;
+}
+
+/** 系统提示 / search_tools 描述里的延迟工具清单：`name: summary; …`。 */
+export function describeDeferredTools(): string {
+  return DEFERRED_TOOL_NAMES.map((name) => `${name}: ${deferredToolSummary(name)}`).join('; ');
+}
+
+/** 对 name / summary / aliases 做大小写不敏感的子串匹配，多词取并集（中英文皆可）。 */
+export function searchDeferredToolNames(queries: readonly string[]): string[] {
+  const terms = queries.map((query) => query.trim().toLowerCase()).filter(Boolean);
+  if (terms.length === 0) return [];
+  return DEFERRED_TOOL_NAMES.filter((name) => {
+    const meta = DEFERRED_TOOL_METADATA[name];
+    const haystack = [name, meta.summary, ...meta.aliases].join(' ').toLowerCase();
+    return terms.some((term) => haystack.includes(term));
+  });
 }
 
 // ── 静态 profile ─────────────────────────────────────────────────────────
