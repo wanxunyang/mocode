@@ -1,22 +1,28 @@
 /**
- * 按需工具激活：frontend / computer / subagent 三个工具簇默认不进每步 schema，
- * 模型调用 add_tool_groups 后把指定簇或簇内单个工具加入本会话工具面。
+ * 按需工具激活：frontend / computer / subagent / memory / extras 五个工具簇默认不进每步
+ * schema，模型调用 add_tool_groups 后把指定簇或簇内单个工具加入本会话工具面。
  *
  * - 激活状态存在 ContextState（随 /clear、/resume、/cd 重置），同一会话后续 step / 轮次保持。
- * - env 显式 false（/fe off · /cu off · /subagent off）是硬否决：激活工具也无法加回来。
+ * - env 显式 false（/fe off · /cu off · /subagent off · MEMORY_ENABLED=false）是硬否决：激活工具也无法加回来。
+ * - extras 无 env gate，随时可加载。
  * - 该模块只做纯解析与集合运算，不依赖 registry / agent。
  */
-import { isFrontendRouteAllowed, isComputerUseRouteAllowed, isSubAgentRouteAllowed } from '../config/index.js';
+import {
+  isFrontendRouteAllowed,
+  isComputerUseRouteAllowed,
+  isMemoryEnabled,
+  isSubAgentRouteAllowed,
+} from '../config/index.js';
 import { TOOL_GROUPS } from '../config/profiles.js';
 import type { ToolActivationRequest, ToolActivationResult } from './types.js';
 
 /** 默认不暴露、由 add_tool_groups 按需加载的工具簇。 */
-export const ON_DEMAND_GROUPS = ['frontend', 'computer', 'subagent'] as const;
+export const ON_DEMAND_GROUPS = ['frontend', 'computer', 'subagent', 'memory', 'extras'] as const;
 export type OnDemandGroup = (typeof ON_DEMAND_GROUPS)[number];
 
 const ON_DEMAND_GROUP_SET = new Set<string>(ON_DEMAND_GROUPS);
 
-/** 可被按需激活的工具名集合（frontend + computer + subagent）。 */
+/** 可被按需激活的工具名集合（五个按需簇的并集）。 */
 export const ON_DEMAND_TOOL_NAMES: readonly string[] = ON_DEMAND_GROUPS.flatMap((group) => TOOL_GROUPS[group]);
 
 const ON_DEMAND_TOOL_SET = new Set<string>(ON_DEMAND_TOOL_NAMES);
@@ -26,6 +32,9 @@ const GROUP_ROUTE_ALLOWED: Record<OnDemandGroup, () => boolean> = {
   frontend: isFrontendRouteAllowed,
   computer: isComputerUseRouteAllowed,
   subagent: isSubAgentRouteAllowed,
+  // memory 簇受 MEMORY_ENABLED（含 legacy profile 派生）门控；关闭时不许加载。
+  memory: isMemoryEnabled,
+  extras: () => true,
 };
 
 function isOnDemandGroup(value: string): value is OnDemandGroup {

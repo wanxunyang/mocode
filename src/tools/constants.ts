@@ -214,21 +214,14 @@ export const COMPUTER_TOOLS: ReadonlySet<string> = new Set(TOOL_GROUPS.computer)
 /**
  * Legacy profile fallback 的屏蔽集合。仅供未传 toolsOverride 的嵌入调用；官方 TUI/stdio
  * 每步直接从 registry 构造 schema 并以 getRuntimeDisabledTools() 做运行时校验。
- * memory 仍按 MEMORY_ENABLED reconcile；frontend/computer/subagent 三簇恒禁用，
+ * frontend/computer/subagent/memory/extras 五个按需簇恒禁用，
  * 由 add_tool_groups 在本会话激活后才进入工具面（见 applyOnDemandActivation）。
  */
 export function getProfileDisabledTools(): Set<string> {
   const all = new Set<string>(Object.values(TOOL_GROUPS).flat());
   for (const name of getProfileToolNames(getActiveProfile())) all.delete(name);
-  const reconcile = (enabled: boolean, names: readonly string[]): void => {
-    for (const n of names) {
-      if (enabled) all.delete(n);
-      else all.add(n);
-    }
-  };
-  reconcile(isMemoryEnabled(), TOOL_GROUPS.memory);
-  // frontend / computer / subagent 三簇统一走 add_tool_groups 按需加载：默认恒禁用，
-  // 只有本会话激活且未被 env=false 硬否决时才由 applyOnDemandActivation 放行。
+  // 按需簇统一走 add_tool_groups 加载：默认恒禁用，只有本会话激活且未命中硬否决
+  // （env=false / MEMORY_ENABLED=false）时才由 applyOnDemandActivation 放行。
   // 旧 profile 成员资格与 env=true 都不再直接把它们放进默认工具面。
   for (const name of ON_DEMAND_TOOL_NAMES) all.add(name);
   return all;
@@ -257,6 +250,8 @@ export const PLAN_DISABLED_TOOLS = new Set([
   'computer', // 桌面操控:plan 只读模式无论开关状态都永远屏蔽
   'run_flow', // 回放录制的 desktop flow:同 computer,plan 模式永远屏蔽
   'render_ui', // 生成并落盘 UI 预览文件:plan 只读模式不做落盘副作用
+  'arena', // 并行派生候选子 agent 并写工作区:plan 只读模式不允许
+  'message_bus', // 写 .mocode/bus 消息文件:plan 只读模式不做落盘副作用
   'add_tool_groups', // 动态扩容工具面:plan 只读模式不做工具面扩容
 ]);
 

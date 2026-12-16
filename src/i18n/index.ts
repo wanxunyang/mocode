@@ -499,8 +499,9 @@ const zhCN = {
   'memory.emptyHint': '记忆库还是空的：输入 /memory seed 可以从 AGENTS.md 播种已有约定（只提议，选中才写入）',
   'memory.usage': '用法：/memory_switch [on|off|status]（/memory_status 仅查看状态）',
   'memory.unchanged': 'Memory 已是{state}，未变更。',
-  'memory.changedOn': '已允许 memory-read / memory-write 进入工具面，并开启 Memory Index。',
-  'memory.changedOff': '已禁止 memory-read / memory-write，并关闭 Memory Index。',
+  'memory.changedOn':
+    '已开启 Memory Index，并允许按需加载 memory 簇（需要时由模型调用 add_tool_groups 加入本会话工具面）。',
+  'memory.changedOff': '已关闭 Memory Index 并禁止按需加载 memory 簇（add_tool_groups 无法加载）。',
   'memory.saved': '已写入 {path}: MEMORY_ENABLED={value}；下一真实用户轮起生效。',
   'memory.failed': '/memory_switch 失败：{error}',
   'plan.ready': '计划已就绪',
@@ -1060,8 +1061,10 @@ const en: Record<TranslationKey, string> = {
     'Memory store is empty: /memory seed can propose entries from your AGENTS.md conventions (proposes only, writes only what you pick)',
   'memory.usage': 'Usage: /memory_switch [on|off|status] (/memory_status only reports state)',
   'memory.unchanged': 'Memory is already {state}; no change made.',
-  'memory.changedOn': 'Memory-read / memory-write now enter the tool surface, and the Memory Index is enabled.',
-  'memory.changedOff': 'Memory-read / memory-write are now blocked, and the Memory Index is disabled.',
+  'memory.changedOn':
+    'The Memory Index is enabled and on-demand loading of the memory group is allowed (the model loads it via add_tool_groups when needed).',
+  'memory.changedOff':
+    'The Memory Index is disabled and on-demand loading of the memory group is denied (add_tool_groups cannot load it).',
   'memory.saved': 'Saved {path}: MEMORY_ENABLED={value}; effective from the next real user turn.',
   'memory.failed': '/memory_switch failed: {error}',
   'plan.ready': 'Plan ready',

@@ -14,7 +14,8 @@ export type ToolGroup =
   | 'frontend'
   | 'computer'
   | 'memory'
-  | 'subagent';
+  | 'subagent'
+  | 'extras';
 
 export type ProfileName = 'coding' | 'frontend' | 'computer-use' | 'research' | 'full';
 
@@ -23,18 +24,19 @@ export type ProfileName = 'coding' | 'frontend' | 'computer-use' | 'research' | 
  * 图片读取由 read_file 的魔数嗅探分支覆盖(原 view_image 已并入):文本/图片分流,
  * 工具产生的即时视觉结果通过 modelAttachments 直接回灌。screenshot 留 frontend(抓整个
  * 桌面,隐私敏感,主要服务前端联调)。
- * dev_server 归 core-write 而非 frontend:它是「后台进程管理」能力(与 run_command 同级),
- * 不是浏览器工具,不该受 MOCODE_FRONTEND_TOOLS_ENABLED 否决。
+ * extras 是按需簇:低频/场景化工具(后台进程、UI 预览、arena、消息总线)默认不进
+ * 工具面,与 frontend/computer/subagent/memory 一样由 add_tool_groups 加载。
  */
 export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   'core-read': ['read_file', 'glob', 'grep'],
-  'core-write': ['write_file', 'edit_file', 'run_command', 'dev_server'],
-  'agent-meta': ['plan_update', 'note_append', 'ask_human', 'use_skill', 'run_skill', 'render_ui'],
+  'core-write': ['write_file', 'edit_file', 'run_command'],
+  'agent-meta': ['plan_update', 'note_append', 'ask_human', 'use_skill', 'run_skill'],
   web: ['web_search', 'web_fetch'],
   frontend: ['browser', 'screenshot'],
   computer: ['computer', 'run_flow'],
   memory: ['memory', 'session_search'],
   subagent: ['sub-agent'],
+  extras: ['dev_server', 'render_ui', 'arena', 'message_bus'],
 };
 
 // ── 静态 profile ─────────────────────────────────────────────────────────
@@ -49,7 +51,7 @@ export const PROFILE_GROUPS: Record<ProfileName, readonly ToolGroup[]> = {
   // 项目源码只读调研:不直接暴露 core-write;仍可写 session note/memory,skill 有独立执行语义。
   research: ['core-read', 'agent-meta', 'web', 'memory'],
   // 全量:所有簇。
-  full: ['core-read', 'core-write', 'agent-meta', 'web', 'frontend', 'computer', 'memory', 'subagent'],
+  full: ['core-read', 'core-write', 'agent-meta', 'web', 'frontend', 'computer', 'memory', 'subagent', 'extras'],
 };
 
 export const PROFILE_NAMES = Object.keys(PROFILE_GROUPS) as ProfileName[];

@@ -4,9 +4,9 @@ import { ON_DEMAND_GROUPS, ON_DEMAND_TOOL_NAMES } from '../tool-activation.js';
 /**
  * add_tool_groups：模型按需扩容本会话工具面。
  *
- * frontend（browser / screenshot）、computer（computer / run_flow）、subagent（sub-agent）
- * 三簇默认不进每步 schema；模型调用本工具把整簇或簇内单个工具加入本会话，下一步生效，
- * 本会话内保持（/clear、/resume、/cd 重置）。env 显式 false 的簇是硬否决，加载不了。
+ * frontend / computer / subagent / memory / extras 五簇默认不进每步 schema；
+ * 模型调用本工具把整簇或簇内单个工具加入本会话，下一步生效，本会话内保持
+ * （/clear、/resume、/cd 重置）。env 显式 false 的簇是硬否决，加载不了。
  */
 function err(message: string): ToolOutcome {
   return { status: 'error', code: 'INVALID_ARGUMENTS', retryable: false, output: `错误:${message}` };
@@ -17,8 +17,8 @@ export const addToolGroupsTool: Tool = {
   risk: 'safe',
   description: [
     'Load on-demand capability groups (or individual tools within them) into the tool surface for the rest of this session.',
-    `On-demand groups: frontend (${ON_DEMAND_TOOL_NAMES.filter((n) => n === 'browser' || n === 'screenshot').join(', ')}), ` +
-      'computer (computer, run_flow), subagent (sub-agent).',
+    `On-demand groups: frontend (browser, screenshot), computer (computer, run_flow), ` +
+      'subagent (sub-agent), memory (memory, session_search), extras (dev_server, render_ui, arena, message_bus).',
     'These tools are hidden by default; pass group names in `groups` or individual tool names in `tools` (either or both).',
     'Newly added tools become callable on the NEXT model step: finish any read-only calls you are sure about now and put calls that depend on the new tools on the next step.',
     'Groups cannot be removed during the session.',

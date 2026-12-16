@@ -213,13 +213,14 @@ test(
   }),
 );
 
-test('plan 模式工具面:memory 保留(否则 plan 下搜不到记忆),写盘工具仍剔除', async () => {
+test('plan 模式工具面:memory 按需加载且写盘工具剔除', async () => {
   const { refreshChatTools, chatTools, planChatTools } = await import('../../src/llm/index.js');
   refreshChatTools();
   const full = chatTools.map((t) => t.function.name);
   const plan = planChatTools.map((t) => t.function.name);
-  assert.ok(full.includes('memory'));
-  assert.ok(plan.includes('memory'), 'plan schema 必须保留 memory,它自己按 op 拦写操作');
+  // memory 已归按需簇，默认不进 legacy chatTools；激活后由 getRuntimeDisabledTools 放行。
+  assert.ok(!full.includes('memory'), 'memory 默认不在工具面，需 add_tool_groups 激活');
+  assert.ok(!plan.includes('memory'));
   assert.ok(!plan.includes('write_file'));
   assert.ok(!plan.includes('run_command'));
   assert.ok(!plan.includes('sub-agent'));

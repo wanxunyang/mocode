@@ -57,15 +57,12 @@ test('profiles: 预置 5 模式,coding 默认含 web(无 frontend/computer/memor
   );
   assert.ok(coding.has('plan_update') && coding.has('ask_human'));
   assert.ok(coding.has('web_search') && coding.has('web_fetch'));
-  assert.equal(coding.size, 15);
+  assert.equal(coding.size, 13);
   // 图片读取已并入 read_file(魔数嗅探分流,view_image 已移除):coding 必含 read_file
   assert.ok(coding.has('read_file'));
   assert.ok(!coding.has('view_image'), 'view_image 已并入 read_file,不应再独立存在');
-  // dev_server 属 core-write(后台进程管理与 run_command 同级,不是浏览器工具):coding 就该有,
-  // 否则 legacy 嵌入路径下「起个长驻服务」只能退回前台 run_command 被超时杀掉。
-  assert.ok(coding.has('dev_server'), 'coding should include dev_server (core-write)');
-  // 省 token/权限面:不装浏览器自动化、桌面、记忆、子代理
-  for (const t of ['browser', 'screenshot', 'computer', 'memory_search', 'sub-agent']) {
+  // 省 token/权限面:不装浏览器自动化、桌面、记忆、子代理，以及 extras 按需簇
+  for (const t of ['browser', 'screenshot', 'computer', 'memory_search', 'sub-agent', 'dev_server', 'render_ui']) {
     assert.ok(!coding.has(t), `coding should not include ${t}`);
   }
 });
@@ -134,17 +131,37 @@ test('getProfileDisabledTools: coding 屏蔽非默认簇;full 不屏蔽任何已
     const prev = getActiveProfile();
     setActiveProfile('coding');
     const disabled = getProfileDisabledTools();
-    for (const t of ['browser', 'screenshot', 'computer', 'memory', 'sub-agent']) {
+    for (const t of [
+      'browser',
+      'screenshot',
+      'computer',
+      'memory',
+      'sub-agent',
+      'dev_server',
+      'render_ui',
+      'arena',
+      'message_bus',
+    ]) {
       assert.ok(disabled.has(t), `coding should disable ${t}`);
     }
     assert.ok(!disabled.has('read_file') && !disabled.has('write_file'));
     assert.ok(!disabled.has('web_search') && !disabled.has('web_fetch'));
-    // dev_server 归 core-write 后不再被 frontend 开关否决:后台进程管理与前端联调解耦。
-    assert.ok(!disabled.has('dev_server'), 'coding should NOT disable dev_server any more');
     setActiveProfile('full');
     const fullDisabled = getProfileDisabledTools();
     for (const t of ALL_KNOWN_TOOLS) {
-      const onDemand = ['browser', 'screenshot', 'computer', 'run_flow', 'sub-agent'].includes(t);
+      const onDemand = [
+        'browser',
+        'screenshot',
+        'computer',
+        'run_flow',
+        'sub-agent',
+        'memory',
+        'session_search',
+        'dev_server',
+        'render_ui',
+        'arena',
+        'message_bus',
+      ].includes(t);
       if (onDemand)
         assert.ok(fullDisabled.has(t), `full still hides on-demand tool ${t} until add_tool_groups activates it`);
       else assert.ok(!fullDisabled.has(t), `full should not disable ${t}`);
@@ -162,7 +179,9 @@ test('getProfileDisabledTools 与派生开关 reconcile:env 覆盖一致', () =>
     setActiveProfile('coding');
     process.env.MEMORY_ENABLED = 'true';
     const disabled = getProfileDisabledTools();
-    assert.ok(!disabled.has('memory'), 'env MEMORY_ENABLED=true should un-disable memory tools');
+    // memory 已改为按需簇：env=true 只解除硬否决，不再让它默认常驻。
+    assert.ok(disabled.has('memory'), 'memory stays hidden until add_tool_groups activates it');
+    assert.ok(!getRuntimeDisabledTools(['memory']).has('memory'), 'activated memory is exposed when env=true');
     setActiveProfile(prev);
   } finally {
     restore();
@@ -175,12 +194,28 @@ test('getRuntimeDisabledTools: 并入 profile 屏蔽集;getPlanDisabledTools 按
     const prev = getActiveProfile();
     setActiveProfile('coding');
     const rt = getRuntimeDisabledTools();
-    assert.ok(rt.has('computer') && rt.has('browser') && rt.has('memory') && rt.has('sub-agent'));
+    assert.ok(
+      rt.has('computer') &&
+        rt.has('browser') &&
+        rt.has('memory') &&
+        rt.has('sub-agent') &&
+        rt.has('dev_server') &&
+        rt.has('render_ui') &&
+        rt.has('arena') &&
+        rt.has('message_bus'),
+    );
     assert.ok(!rt.has('write_file') && !rt.has('web_search'), 'coding auto 下 write_file/web_search 不该被运行时屏蔽');
     // add_tool_groups 激活后只放行被激活的按需工具，未激活的仍禁用。
     const activated = getRuntimeDisabledTools(['browser']);
     assert.ok(!activated.has('browser'), 'activated browser should be exposed');
     assert.ok(activated.has('computer') && activated.has('sub-agent'));
+    // 默认 profile=coding 且 MEMORY_ENABLED 未设 → memory 是硬否决，激活也放不出来。
+    assert.ok(getRuntimeDisabledTools(['memory']).has('memory'), 'memory is hard-disabled when MEMORY_ENABLED is off');
+    // extras 无 env gate，激活即可用。
+    const extras = getRuntimeDisabledTools(['dev_server', 'render_ui', 'arena', 'message_bus']);
+    assert.ok(
+      !extras.has('dev_server') && !extras.has('render_ui') && !extras.has('arena') && !extras.has('message_bus'),
+    );
     // plan:memory off 时写工具名不在屏蔽集(死名字清理)
     const planOff = getPlanDisabledTools();
     assert.ok(!planOff.has('memory'));
@@ -214,18 +249,26 @@ test('refreshChatTools: 按当前 profile 过滤模型可见工具;plan 再叠 p
     setActiveProfile('full');
     refreshChatTools();
     const fullNames = chatTools.map((t) => t.function.name);
-    assert.ok(fullNames.includes('memory') && fullNames.includes('web_search'));
-    // 按需簇（frontend/computer/subagent）默认不进工具面，由 add_tool_groups 在本会话激活。
-    for (const t of ['browser', 'computer', 'sub-agent']) {
+    assert.ok(fullNames.includes('web_search'));
+    // 按需簇（frontend/computer/subagent/memory/extras）默认不进工具面，由 add_tool_groups 在本会话激活。
+    for (const t of [
+      'browser',
+      'computer',
+      'sub-agent',
+      'memory',
+      'session_search',
+      'dev_server',
+      'render_ui',
+      'arena',
+      'message_bus',
+    ]) {
       assert.ok(!fullNames.includes(t), `full chatTools should not include on-demand ${t}`);
     }
-    // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent;memory 是合并工具,自己按 op 拦写,
-    // 所以保留在 plan schema 里(否则 plan 下连记忆检索都不可用)。
+    // plan 模式:full 下仍剔除写盘/命令/computer/sub-agent 等。
     const planNames = planChatTools.map((t) => t.function.name);
     for (const t of ['write_file', 'edit_file', 'run_command', 'computer', 'sub-agent']) {
       assert.ok(!planNames.includes(t), `planChatTools should not include ${t}`);
     }
-    assert.ok(planNames.includes('memory'), 'planChatTools should keep the merged memory tool for read-only ops');
     assert.ok(planNames.includes('read_file') && planNames.includes('web_search'));
     setActiveProfile(prev);
     refreshChatTools();
