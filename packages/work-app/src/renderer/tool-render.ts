@@ -301,6 +301,10 @@ export interface FoldProcessOptions {
   process: string;
   ranTools: (n: number) => string;
   narration: (n: number) => string;
+  /** 成功收口的标题与耗时：给了就替换「运行过程 + 计数」。 */
+  completedLabel?: string;
+  elapsedMs?: number;
+  elapsed?: (ms: number) => string;
 }
 
 /**
@@ -335,12 +339,16 @@ export function foldRunProcess(message: HTMLElement, opts: FoldProcessOptions): 
   for (const node of foldable) body.append(node);
   const tools = container.querySelectorAll('.tool-entry').length;
   const narrations = foldable.filter((node) => node.classList.contains('text-block')).length;
-  const meta = [tools ? opts.ranTools(tools) : null, narrations ? opts.narration(narrations) : null]
-    .filter(Boolean).join(' · ');
+  const completed = Boolean(opts.completedLabel && opts.elapsedMs != null && opts.elapsed);
+  const title = completed ? opts.completedLabel! : opts.process;
+  const meta = completed
+    ? opts.elapsed!(opts.elapsedMs!)
+    : [tools ? opts.ranTools(tools) : null, narrations ? opts.narration(narrations) : null]
+      .filter(Boolean).join(' · ');
   const summary = document.createElement('summary');
   summary.innerHTML = `<span class="tool-chevron" data-icon="chevron-right"></span>
   <span class="tool-kind" data-icon="sparkles"></span>
-  <span class="tool-name">${escapeHtml(opts.process)}</span>
+  <span class="tool-name">${escapeHtml(title)}</span>
   <span class="tool-meta">${escapeHtml(meta)}</span>`;
   container.prepend(summary);
   mountIcons(summary);

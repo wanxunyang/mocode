@@ -197,6 +197,12 @@ contextBridge.exposeInMainWorld('mocode', {
     ipcRenderer.invoke('work:add-provider-models', payload),
   getSettings: (): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:get-settings'),
   setSettings: (patch: Record<string, boolean | string>): Promise<Record<string, boolean | string>> => ipcRenderer.invoke('work:set-settings', patch),
+  getMediaSettings: () => ipcRenderer.invoke('work:get-media-settings'),
+  setMediaSettings: (input: unknown) => ipcRenderer.invoke('work:set-media-settings', input),
+  getMailSettings: (): Promise<import('../mail-settings.js').MailSettingsView> => ipcRenderer.invoke('work:get-mail-settings'),
+  setMailSettings: (input: Partial<import('../mail-settings.js').MailSettingsView>): Promise<{ ok: boolean; message?: string; settings: import('../mail-settings.js').MailSettingsView }> =>
+    ipcRenderer.invoke('work:set-mail-settings', input),
+  testMail: (): Promise<{ ok: boolean; smtp: 'ok' | 'fail'; imap: 'ok' | 'fail' | 'skipped'; error?: string }> => ipcRenderer.invoke('work:test-mail'),
   embeddingStatus: (): Promise<EmbeddingSettingsStatus> => ipcRenderer.invoke('work:embedding-status'),
   embeddingAction: (action: EmbeddingAction, modelId?: string): Promise<EmbeddingSettingsResult> =>
     ipcRenderer.invoke('work:embedding-action', action, modelId),

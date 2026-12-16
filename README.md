@@ -9,7 +9,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/wanxunyang/mocode/ci.yml?label=CI)](https://github.com/wanxunyang/mocode/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/wanxunyang/mocode)](https://github.com/wanxunyang/mocode/blob/main/LICENSE)
 
-A terminal coding agent: give it a goal, and it **completes it autonomously** — no step-by-step hand-holding required.
+A general-purpose agent: give it a goal, and it **completes it autonomously** — no step-by-step hand-holding required.
 
 MoCode explores your code, reads/writes/edits files, runs shell commands, and searches the web on its own, driving the task forward through a loop of "think → call a tool → observe the result → think again." It works with any OpenAI-compatible endpoint (GLM, DeepSeek, Qwen, local Ollama / vLLM, etc.), runs as a full-screen TUI with streaming output and visible reasoning.
 
@@ -104,7 +104,7 @@ MoCode isn't a chat box with a coat of paint — it's an agent that actually get
 - **Sub-agents divide and conquer** — Workers have independent history branches and inherit the parent step's tool ceiling. They run in bounded parallel batches, write directly to the shared workspace, and share the parent's rollback turn. A final summary and execution metadata return to the parent; there is no per-worker filesystem isolation or merge stage.
 - **Plan / Auto dual mode** — In `plan` mode the agent explores and produces a plan without editing project files, running shell commands, or spawning sub-agents; internal session/plan records may still be persisted. `auto` mode permits execution. The tool surface is static and stable: plan mode exposes a read-only subset, auto mode exposes every registered tool minus those vetoed by env gates such as `MOCODE_SUBAGENT_ENABLED`. No per-turn LLM router rewrites the tool list, so the request prefix stays byte-identical and prompt caching holds.
 - **Pressure-driven context compression** — Normal history keeps full tool evidence. At 80% occupancy, one scheduler event runs all enabled cleanup and always follows with a history summary. `/context` shows live usage and `/compact` remains an explicit manual override.
-- **Cross-session long-term memory** — The agent can save project architecture, conventions, and lessons learned as long-term memory, auto-loaded in future sessions. Background reflection is on by default (max 3 auto-reflections per session; `AUTO_REFLECT=false` to disable) and mines conversations for useful memories; profile facts are graded by provenance (reflection inferences stay candidates until the user confirms them); reflection also tallies behavioral evidence — a candidate is auto-internalized after several independent confirmations with zero contradiction, while a held belief demotes back to candidate after repeated behavioral contradiction (every such move is surfaced, and a user `/memory confirm` overrides it). Memories can be created, searched, updated, and forgotten, with recall-based decay.
+- **Cross-session long-term memory** — The agent can save project architecture, conventions, and lessons learned as long-term memory, auto-loaded in future sessions. Background reflection is on by default (max 5 auto-reflections per session; `AUTO_REFLECT=false` to disable) and mines conversations for useful memories; profile facts are graded by provenance (reflection inferences stay candidates until the user confirms them); reflection also tallies behavioral evidence — a candidate is auto-internalized after several independent confirmations with zero contradiction, while a held belief demotes back to candidate after repeated behavioral contradiction (every such move is surfaced, and a user `/memory confirm` overrides it). Memories can be created, searched, updated, and forgotten, with recall-based decay.
 - **Project context (`AGENTS.md`)** — A single project-level memory file at `AGENTS.md` captures both static facts (project description, commands, module list, directory tree) and human/AI-written insights (conventions, architectural decisions, pitfalls). Generate it once with `/init`, then keep it up to date by hand or by asking the agent to refresh it. Auto-injected into the system prompt every turn, but lean by design: the `directory tree` and `extension points` sections stay out of the prompt as one-line pointers (read_file `AGENTS.md` on demand), keeping the always-on payload small. During work, the agent may append stable, non-obvious facts it discovers to `.mocode/agents-draft.md`; `/init` merges and clears that draft.
 - **Session notepad (notes.md)** — For complex multi-step tasks (≥3 file changes / ≥5 tool calls), the agent maintains a working notepad at `.mocode/sessions/<sessionId>/notes.md` (file-based, survives context compression). It records the execution plan with the dedicated `plan_update` tool — a three-state step machine (`pending`/`in_progress`/`completed`, at most one `in_progress`) that auto-settles to `## Done:` when finished. The active plan is re-injected into the system prompt after compaction and re-synced into context whenever notes.md changes, and a gentle reminder nudges the agent if it goes several tool-steps without updating the plan. A live progress chip in the TUI status bar shows `plan: [title] (3/7) ▸ [current step]`.
 - **Interruptible and reversible** — Ctrl+C propagates cancellation to model requests and supported running tools. History returns to the latest committed tool-batch checkpoint rather than unconditionally discarding the entire turn. Completed file writes remain until explicitly reverted; `/rollback` restores tracked file changes from turn snapshots with a per-file keep/undo choice, without requiring git.
@@ -231,7 +231,7 @@ Common backend `base_url` values:
 | `MOCODE_SUBAGENT_ENABLED`       | Set `false` to drop `sub-agent` / `run_skill` from the tool surface                           | unset                       |
 | `MOCODE_FRONTEND_TOOLS_ENABLED` | Set `false` to drop `browser` / `screenshot` (does not affect `dev_server`)                   | unset                       |
 | `MOCODE_COMPUTER_USE_ENABLED`   | Set `false` to drop high-risk `computer` / `run_flow`                                         | unset                       |
-| `MEMORY_ENABLED`                | Set `false` to drop `memory_*` and disable the Memory Index                                   | unset                       |
+| `MEMORY_ENABLED`                | Set `false` to drop the `memory` tool and disable the Memory Index                            | unset                       |
 | `MOCODE_SHELL`                  | Default shell for `run_command` / `dev_server`: `cmd` \| `powershell` \| `bash`                | `cmd` (Windows) / `bash`    |
 | `MOCODE_WEB_FETCH_PROXY`        | Prefix-style plaintext proxy used by `web_fetch` only when a direct fetch is blocked (e.g. `https://r.jina.ai/`); opt-in because it hands your URLs to a third party | unset (disabled) |
 | `MOCODE_THEME`                  | Color theme (default/dark/light…; shell env takes precedence over file)                       | `default`                   |
@@ -260,9 +260,12 @@ The tables below are selected capabilities, not an exhaustive tool inventory. Cu
 | Tool          | Purpose                                                                                                                                                               |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `read_file`   | Read a file: text with line numbers (`offset` / `limit`, output capped at ~32k chars per call — size ranges by content density, not line count), images (PNG/JPEG/GIF/WebP detected by magic bytes) as visual model input; other binaries are rejected instead of dumped as garbled text |
+| `screenshot`  | With user confirmation, capture the primary display or the full desktop, save as PNG, and hand it to the vision model immediately                            |
 | `write_file`  | Create/overwrite a file, auto-creating parent directories; `append=true` adds to the end without re-sending the whole file                                              |
 | `edit_file`   | Precise string replacement (`old_string` must match uniquely)                                                                                                         |
 | `run_command` | Run a foreground shell command, merging stdout+stderr, 120s default timeout; `shell=cmd\|powershell\|bash` picks the interpreter                                       |
+| `dev_server`  | Start / inspect / read logs / stop **any background process that must outlive a call** (dev server, inference service, watcher, log tail)                           |
+| `browser`     | Real Chromium driven by Playwright: navigate / click / fill / extract text / screenshot / console diagnostics                                                       |
 | `glob`        | Find files by glob pattern (excludes node_modules/.git)                                                                                                               |
 | `grep`        | Regex content search powered by ripgrep (bundled via `@vscode/ripgrep`; respects `.gitignore`, skips binaries), falling back to a pure-JS scan only when no `rg` binary is available; `context=N` returns neighbouring lines inline so a hit rarely needs a follow-up read                  |
 | `web_search`  | Web search (AnySearch), returns title/URL/snippet/body                                                                                                                |
@@ -321,14 +324,14 @@ dev_server stop   id=srv-xxxx
 | `/exit` `/quit`  | Exit MoCode                                                                                    |
 | `/clear`         | Clear history (keeps the system prompt) + clear screen                                         |
 | `/cd`            | Switch workspace (`/cd <path>`; bare `/cd` shows current, `/cd -` returns). Old session is saved to the old workspace, the new one starts like `/clear` |
-| `/image`         | Attach a local image to the next message; supports `attach <path>` / `list` / `clear`          |
+| `/image`         | Attach a local image to the next message; supports `attach <path>` / `clip` / `list` / `clear` |
 | `/context`       | Show a context usage bar (tokens / message count, estimated or measured)                       |
 | `/skills`        | List discovered skills                                                                         |
 | `/compact`       | Compress history (optionally with a focus hint: `/compact …`)                                  |
 | `/resume`        | Resume a saved session                                                                         |
 | `/rollback`      | Menu to pick a turn to roll back to (↑↓ · Enter)                                               |
 | `/memory`        | Show memory library: entry count + recent index                                                |
-| `/memory_switch` | Allow/block memory routing and toggle the Memory Index; effective next real user turn          |
+| `/memory_switch` | Toggle the memory tool and the Memory Index; effective on the next real user turn              |
 | `/reflect`       | Manually trigger a background memory reflection pass                                           |
 | `/model`         | Two-level picker (provider → model; scoped search), plus baseURL / apiKey / context-window config; applied immediately + persisted |
 | `/effort`        | Set reasoning effort off/low/medium/high/auto (e.g. `/effort high`); not sent for unrecognized models |
@@ -340,8 +343,8 @@ dev_server stop   id=srv-xxxx
 | `/auto`          | Switch back to executable mode                                                                 |
 | `/pet`           | Toggle the optional desktop pet (floating window mirroring agent state)                        |
 | `/fe`            | Add/remove `browser` and `screenshot` from the tool surface                                    |
-| `/cu`            | Allow/block automatic routing of high-risk `computer-control`                                  |
-| `/subagent`      | Allow/block automatic routing of `orchestration`                                               |
+| `/cu`            | Add/remove high-risk `computer` / `run_flow` from the tool surface                             |
+| `/subagent`      | Add/remove `sub-agent` / `run_skill` from the tool surface                                     |
 | `/pet skin`      | Pick a pet skin (↑↓ · Enter)                                                                   |
 | `/pet quit`      | Fully shut down the pet process (not just disconnect)                                          |
 
@@ -380,7 +383,7 @@ The system prompt provides lightweight guidance rather than a framework gate: in
 MoCode has a **two-tier memory** model distinct from skills:
 
 - **Tier-1 — `AGENTS.md` (auto-loaded every session):** Markdown project memory that gets concatenated into the system prompt on every turn. Discovery walks `~/.mocode/AGENTS.md` → every `AGENTS.md` from the cwd up to the filesystem root (far→near, near wins). On overflow the body is truncated with a marker pointing back at the files. Generate or refresh one with `/init`, or write it by hand — it's plain Markdown, no schema. `AGENTS.md` is also where the agent itself persists "next-session facts" it deduces (architecture, conventions, pitfalls).
-- **Tier-2 — `memory_*` tool library (agent-driven, always exposed):** Discrete tagged records (`decision` / `fact` / `pitfall` / `reference` / `feedback`) with recall-count-based decay (30-day → archived; 90-day → GC). The agent uses `memory_search` / `memory_list` to recall and `memory_save` / `memory_update` only for explicit persistence intent. `MEMORY_ENABLED=false` removes the whole group from the tool surface and disables the compact Memory Index; the agent searches before saving and updates existing entries rather than duplicating them.
+- **Tier-2 — `memory` tool library (agent-driven, always exposed):** Discrete tagged records (`decision` / `fact` / `pitfall` / `reference` / `feedback`) with recall-count-based decay (30-day → archived; 90-day → GC). The agent uses `memory op=search` / `memory op=list` to recall and `memory op=save` / `memory op=update` only for explicit persistence intent. `MEMORY_ENABLED=false` removes the tool from the tool surface and disables the compact Memory Index; the agent searches before saving and updates existing entries rather than duplicating them.
 
 ## Type checking
 

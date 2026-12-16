@@ -14,6 +14,9 @@ import {
  *
  * 返回命中工具的**完整 JSON Schema**，写进 tool_result（纯消息追加，不改 tools 数组），
  * 模型据此知道参数，再用 defer_execute 执行。不记录「已加载」状态——重复调用结果一致。
+ *
+ * 可用性逐次判定：被配置否决的延迟工具（env gate、媒体类别没开开关或没配齐）既不进清单、
+ * 也不返回 schema —— 对模型而言它就不存在，而不是「列出来但提示不可用」。
  */
 const DEFAULT_TOP_K = 20;
 const MAX_TOP_K = 50;
@@ -27,7 +30,7 @@ export const searchToolsTool: Tool = {
   risk: 'safe',
   description: [
     'Discover deferred tools and get their full JSON Schema.',
-    `Deferred tools (${DEFERRED_TOOL_NAMES.length}): ${DEFERRED_TOOL_NAMES.map((name) => `${name} (${deferredToolSummary(name)})`).join('; ')}.`,
+    `Only tools available under the current configuration are listed (${DEFERRED_TOOL_NAMES.length} known in total); the system prompt names the ones exposed right now.`,
     'They are hidden from the tools array; pass `tool_names` for exact lookups and/or `queries` (Chinese or English keywords) for fuzzy lookups.',
     'Returns the complete parameter schema in the tool result (it stays in conversation history). Call once per tool as needed, then invoke it through `defer_execute`.',
     'Searching is idempotent and read-only; do not call it every step unless you need a schema you do not have in context.',
@@ -71,10 +74,13 @@ export const searchToolsTool: Tool = {
     const exact: string[] = [];
     const unknown: string[] = [];
     const notDeferred: string[] = [];
+    const unavailable: string[] = [];
     const seen = new Set<string>();
     for (const name of requestedNames) {
       if (isDeferredTool(name)) {
-        if (!seen.has(name)) {
+        if (isDeferredToolHardDisabled(name)) {
+          if (!unavailable.includes(name)) unavailable.push(name);
+        } else if (!seen.has(name)) {
           seen.add(name);
           exact.push(name);
         }
@@ -85,7 +91,9 @@ export const searchToolsTool: Tool = {
       }
     }
 
-    const fuzzy = searchDeferredToolNames(queries).filter((name) => !seen.has(name));
+    const fuzzy = searchDeferredToolNames(queries).filter(
+      (name) => !seen.has(name) && !isDeferredToolHardDisabled(name),
+    );
     const truncated = fuzzy.length > topK;
     const fuzzyHits = fuzzy.slice(0, topK);
     const hits = [...exact, ...fuzzyHits];
@@ -95,6 +103,12 @@ export const searchToolsTool: Tool = {
       `Matched ${hits.length} deferred tool(s)${truncated ? ` (keyword hits truncated to top_k=${topK} of ${fuzzy.length})` : ''}.`,
     );
     if (unknown.length > 0) lines.push(`Unknown deferred tools: ${unknown.join(', ')}.`);
+    if (unavailable.length > 0) {
+      lines.push(
+        `Not available under the current configuration (not registered, no schema): ${unavailable.join(', ')}. ` +
+          'Tell the user it must be enabled and configured in settings instead of retrying.',
+      );
+    }
     if (notDeferred.length > 0) {
       lines.push(
         `Already available in the tools array (call directly, no defer_execute needed): ${notDeferred.join(', ')}.`,
@@ -115,8 +129,7 @@ export const searchToolsTool: Tool = {
         description: tool.description,
         parameters: tool.parameters as OpenAI.FunctionParameters,
       };
-      const unavailable = isDeferredToolHardDisabled(name) ? ' — unavailable: disabled by configuration' : '';
-      lines.push(`## ${name}${unavailable}`);
+      lines.push(`## ${name}`);
       lines.push(`Summary: ${deferredToolSummary(name)}`);
       lines.push('Schema:');
       lines.push('```json');

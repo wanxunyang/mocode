@@ -9,7 +9,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/wanxunyang/mocode/ci.yml?label=CI)](https://github.com/wanxunyang/mocode/actions/workflows/ci.yml)
 [![license](https://img.shields.io/github/license/wanxunyang/mocode)](https://github.com/wanxunyang/mocode/blob/main/LICENSE)
 
-一个终端编码 agent:你给一个目标,它**自主完成**——不需要你逐步指挥。
+一个通用 agent:你给一个目标,它**自主完成**——不需要你逐步指挥。
 
 mocode 自己探索代码、读写改文件、执行命令、联网查资料,以「思考 → 调用工具 → 观察结果 → 再思考」的循环一步步把任务推进到完成。接任意 OpenAI 兼容接口(GLM、DeepSeek、Qwen、本地 Ollama / vLLM 等),全屏 TUI 交互,流式输出、思考过程可见。
 
@@ -104,7 +104,8 @@ mocode 不是一个套壳聊天框,而是一个能真正动手干活的 agent:
 - **子 agent 分而治之** — 子任务拥有独立历史分支，工具权限不超过父 step 的能力上限；按并发上限分批运行，直接写入共享工作区并共用父级回滚轮次。主线接收最终摘要及执行元数据；没有每个 worker 独立的文件系统隔离或合并阶段。
 - **计划 / 执行双模式** — `plan` 模式下探查并产出计划，不修改项目文件、不跑 shell 命令、不派生子 agent；内部会话和计划记录仍可持久化。`auto` 模式允许执行。工具面是静态且稳定的：plan 模式只暴露只读子集，auto 模式暴露全部已注册工具减去被 env 开关否决的部分（如 `MOCODE_SUBAGENT_ENABLED`）。不存在每轮改写工具表的 LLM router，请求前缀逐轮字节一致，前缀缓存能稳定命中。
 - **统一压力驱动压缩** — 正常 history 保留完整工具证据；达到 80% 后由一次调度事件运行所有已启用的清理，并始终继续 history 摘要。`/context` 显示实时用量，`/compact` 仍是用户显式覆盖。
-- **跨会话长期记忆** — agent 能把项目架构、约定、踩过的坑存成长期记忆,下次会话自动加载;后台反思默认开启（每会话至多 3 次、`AUTO_REFLECT=false` 可关），从对话中挖掘值得记住的事实,画像事实按来源分级(反思推断先作候选,用户确认才内化);反思还会累计行为证据——候选经多次独立印证且零反驳会自动内化,已内化信念若被后续行为反复相悖则退回候选(每次自动升降级都会提示,用户可用 `/memory confirm` 翻案)。记忆可增删改、带召回衰减。
+- **跨会话长期记忆** — agent 能把项目架构、约定、踩过的坑存成长期记忆,下次会话自动加载;后台反思默认开启（每会话至多 5 次、`AUTO_REFLECT=false` 可关），从对话中挖掘值得记住的事实,画像事实按来源分级(反思推断先作候选,用户确认才内化);反思还会累计行为证据——候选经多次独立印证且零反驳会自动内化,已内化信念若被后续行为反复相悖则退回候选(每次自动升降级都会提示,用户可用 `/memory confirm` 翻案)。记忆可增删改、带召回衰减。
+- **项目上下文(`AGENTS.md`)** — 单一项目级记忆文件 `AGENTS.md` 同时承载静态事实（项目描述、命令、模块清单、目录结构）和人工/AI 写的经验（约定、架构决策、坑）。用 `/init` 生成一次，之后手工维护或让 agent 刷新。每轮自动注入 system prompt，但刻意保持精简：`目录结构` 与 `扩展点` 两节不进 prompt，只留一行指针（需要时 read_file `AGENTS.md`），常驻 payload 很小。工作中 agent 可把发现的稳定、非显然事实追加到 `.mocode/agents-draft.md`；`/init` 会把草稿合并并清空。
 - **会话记事本(notes.md)** — 复杂多步任务(≥3 处文件改动 / ≥5 步工具调用)时,agent 在 `.mocode/sessions/<sessionId>/notes.md` 维护一个工作记事本(落盘抗压缩),可记录中间发现、设计决策、待验证问题和结构化计划。执行计划由专用 `plan_update` 工具维护——三态步骤机(`pending`/`in_progress`/`completed`,同一时刻至多一个 `in_progress`),全部完成自动结算为 `## Done:`。活跃 plan 在压缩后重注入系统提示、notes.md 一变就重同步进上下文,若连续多步未更新还会有温和提醒。TUI 状态栏实时显示进度 chip:`plan: [标题] (3/7) ▸ [当前步]`。
 - **可中断、可回滚** — Ctrl+C 将中断信号传给模型请求及支持取消的运行中工具；历史恢复到最近已提交工具批次的检查点，而不是无条件丢弃整轮。已经完成的文件写入仍保留，需显式撤销；`/rollback` 可从轮次快照恢复已追踪文件，逐个选择「保留/撤销」，不依赖 git。
 - **输入安全网** — 长 prompt 不再怕误按 Enter:`Ctrl+G` 弹出 TUI 内「输入面板」(记事本式编辑,Enter=换行、软换行、选区、复制/剪切/粘贴、撤销,Ctrl+S 填回输入框不自动发送);`Ctrl+R`/`Ctrl+P` 模糊搜索历史输入(Enter 只回填不发送);长文本误发后撤回窗口自动放宽到 2 秒且任意键可撤回。
@@ -230,7 +231,7 @@ LLM_MODEL=glm-4.6                              # 换成你的模型名
 | `MOCODE_SUBAGENT_ENABLED`       | 设 `false` 把 `sub-agent` / `run_skill` 从工具表剔除       | 未设置                      |
 | `MOCODE_FRONTEND_TOOLS_ENABLED` | 设 `false` 把 `browser` / `screenshot` 从工具表剔除（不影响 `dev_server`） | 未设置                      |
 | `MOCODE_COMPUTER_USE_ENABLED`   | 设 `false` 把高危 `computer` / `run_flow` 从工具表剔除    | 未设置                      |
-| `MEMORY_ENABLED`                | 设 `false` 把 `memory_*` 从工具表剔除，并关闭 Memory Index                     | 未设置                      |
+| `MEMORY_ENABLED`                | 设 `false` 把 `memory` 工具从工具表剔除，并关闭 Memory Index                  | 未设置                      |
 | `MOCODE_SHELL`                  | `run_command` / `dev_server` 的默认 shell：`cmd` \| `powershell` \| `bash`   | Windows 上 `cmd`，其余 `bash` |
 | `MOCODE_WEB_FETCH_PROXY`        | `web_fetch` 直连被反爬拦截时才启用的前缀型纯文本代理（如 `https://r.jina.ai/`）；默认关——把 URL 交给第三方必须由用户显式打开 | 未设置（关闭）              |
 | `MOCODE_THEME`                  | 颜色主题(default/dark/light…;shell 设置优先于文件)                           | `default`                   |
@@ -274,14 +275,16 @@ agent 工作在**启动时所在的工作目录**——想让它操作某个项�
 | `plan_update` | 记录/更新会话执行计划(notes.md 的 `## Plan:` 段);三态步骤机,同一时刻至多一个 in_progress,全部完成自动结算为 `## Done:` |
 | `sub-agent`   | 派生独立历史、工具权限不超过父 step 的子 agent；有界并发，共享工作区和回滚轮次                |
 
-| 记忆工具 | 作用 |
-| -------- | ---- |
-| `memory_save` | 存一条跨会话长期记忆(标题进索引,正文按需取) |
-| `memory_search` | 按关键词搜记忆正文,命中即提升召回计数(影响遗忘衰减) |
-| `memory_list` | 列记忆索引(id/标题/摘要,无正文) |
-| `memory_update` | 原地改一条记忆(id 不变;纠正过时事实 / 改摘要 / 改 pin) |
-| `memory_forget` | 遗忘记忆:默认归档(可复活),`mode=delete` 硬删(pinned 拒删) |
-| `memory_graph` | 遍历邻居、查找路径、添加三元组或查看图谱统计；关键词搜索由 `memory_search` 提供 |
+| `memory` `op=` | 作用 |
+| -------------------- | ------- |
+| `save` | 存一条跨会话长期记忆(标题进索引,正文按需取) |
+| `search` | 按关键词搜记忆正文,命中即提升召回计数(影响遗忘衰减) |
+| `list` | 列记忆索引(id/标题/摘要,无正文) |
+| `update` | 原地改一条记忆(id 不变;纠正过时事实 / 改摘要 / 改 pin) |
+| `forget` | 遗忘记忆:默认归档(可复活),`mode=delete` 硬删(pinned 拒删) |
+| `neighbors` / `path` / `add` / `stats` / `orphans` / `resolve_orphan` | 知识图谱层:遍历邻居、查找路径、添加三元组、查看图谱规模、列出孤岛边、对已批准的一条执行处置 |
+
+合并后的单个 `memory` 工具用一个 `op` 枚举承载原先六个 `memory_*` 工具——一份 schema 代替六份,每步省约 1k token,字段一个不少。它按 op 逐项判定才能保持语义单一:`search`/`list`/`neighbors`/`path`/`stats`/`orphans` 只读(不弹权限确认、走读锁并发、plan 模式放行),而 `save`/`update`/`forget`/`add`/`resolve_orphan` 是 `confirm` 且串行。`MEMORY_ENABLED=false` 把它从工具表剔除并关闭提示里的紧凑 Memory Index;`/memory_switch` 管理这个开关。
 
 ### 前端 / UI 闭环
 
@@ -314,8 +317,6 @@ dev_server stop   id=srv-xxxx
 - **`TIMEOUT` 不自动重试**：一次超时已经烧掉整个超时窗口（`web_fetch` 是 30s），再试两次最坏会让单次工具调用变成 90s，用户看到的就是 spinner 长时间冻住。`retryable` 标记仍保留，模型可自行判断。
 - 退避等待期间用户 Ctrl+C 立即放弃，不空耗窗口；重试用尽仍失败会把尝试次数写进 output，让模型知道「runtime 已经试过了，别再无脑重发」。
 
-6 个 `memory_*` 工具就是普通注册工具：`MEMORY_ENABLED=false` 同时把它们从工具表剔除并关闭 Memory Index 注入，`true` 则两者都开。`/memory_switch` 管理这个开关。
-
 ## 斜杠命令
 
 | 命令             | 作用                                                                |
@@ -323,7 +324,7 @@ dev_server stop   id=srv-xxxx
 | `/exit` `/quit`  | 退出 mocode                                                         |
 | `/clear`         | 清空历史(保留系统提示)+ 清屏                                        |
 | `/cd`            | 切换工作空间(`/cd <路径>`；`/cd` 看当前、`/cd -` 回上一个)。旧会话落盘到原工作区,新工作区按 /clear 重开 |
-| `/image`         | 附加本地图片到下一条消息；支持 `list` / `clear`                     |
+| `/image`         | 附加本地图片到下一条消息；支持 `attach <path>` / `clip` / `list` / `clear` |
 | `/context`       | 显示上下文用量条(token / 消息数 / 估算或实测)                       |
 | `/skills`        | 列出已发现的 skill                                                  |
 | `/compact`       | 压缩历史(可带焦点 `/compact …`)                                     |
@@ -382,7 +383,7 @@ system prompt 提供轻量建议而不是框架硬门：只检查支持下一步
 mocode 的**双层记忆**模型,跟 Skills 是两件事:
 
 - **Tier-1 — `AGENTS.md`(每轮自动加载,瘦身注入):** Markdown 项目记忆,每轮拼进 system prompt。发现路径:`~/.mocode/AGENTS.md` → 从 cwd 往上逐级 `AGENTS.md`(远→近拼接,近的覆盖更突出);超长截断并标注原始文件。**注入按章节过滤**:「目录结构」「扩展点」两节不进 prompt,压成一行指针(需要时 read_file AGENTS.md 按需取),常驻面只留 项目/命令/约定 等高价值节。运行 `/init` 生成或刷新(整体重写、≤4000 字且不超过旧文件、按章节预算分配、装不下的高价值事实进 `.mocode/agents-draft.md` 草稿、产出新旧字数对账),纯 Markdown,可手写,无 schema。agent 工作中发现的「下次要记住的稳定事实」可先追加到 `.mocode/agents-draft.md` 草稿,由 `/init` 合并进 AGENTS.md 并清空。
-- **Tier-2 — `memory_*` 工具库(agent 主导,常驻工具表):** 离散带标签条目(`decision` / `fact` / `pitfall` / `reference` / `feedback`),按召回计数衰减(30 天 → archived,90 天 → 硬删 GC)。agent 用 `memory_search` / `memory_list` 召回，用 `memory_save` / `memory_update` 处理明确的持久化意图；保存前先搜索，已有条目优先更新而非重复创建。`MEMORY_ENABLED=false` 把整组工具从工具表剔除，`true` 还会注入紧凑 Memory Index；可在 REPL 内用 `/memory_switch` 管理。
+- **Tier-2 — `memory` 工具库(agent 主导,常驻工具表):** 离散带标签条目(`decision` / `fact` / `pitfall` / `reference` / `feedback`),按召回计数衰减(30 天 → archived,90 天 → 硬删 GC)。agent 用 `memory op=search` / `memory op=list` 召回，用 `memory op=save` / `memory op=update` 处理明确的持久化意图；保存前先搜索，已有条目优先更新而非重复创建。`MEMORY_ENABLED=false` 把该工具从工具表剔除，`true` 还会注入紧凑 Memory Index；可在 REPL 内用 `/memory_switch` 管理。
 
 ## 类型检查
 

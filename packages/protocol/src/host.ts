@@ -142,6 +142,8 @@ export type HostCommand =
     }
   /** 切换 agent 模式。host 重写 history[0] 并回 `mode_changed`。 */
   | { id: string; type: 'set_mode'; mode: HostMode }
+  /** 运行中切换本轮自动批准开关；立即作用于后续权限检查，并放行挂起的权限审批。 */
+  | { id: string; type: 'set_auto_approve'; autoApprove: boolean }
   /**
    * 会话面板。list/search 只读(顺带列出归档会话)；resume 会切换 host 内存里的当前会话；
    * fork 从 sessionId(缺省=当前会话)复制出一份新会话，**不**切换当前会话。

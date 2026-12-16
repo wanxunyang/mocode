@@ -29,6 +29,15 @@ import {
   type SessionRecord,
 } from '../session/index.js';
 import type { CompactHistoryDetail } from '../session/scheduler.js';
+import {
+  clearSessionScratch,
+  planTransientGc,
+  runTransientGc,
+  shouldAutoTransientGc,
+  writeLastAutoTransientGc,
+  type TransientGcPlan,
+  type TransientGcResult,
+} from './workspace-transient.js';
 
 export type RuntimeTurnPolicy = 'new' | 'inherit' | 'none';
 
@@ -64,6 +73,7 @@ export type RuntimeEventType =
   | 'session.cleared'
   | 'session.forked'
   | 'session.gc'
+  | 'transient.gc'
   | 'rollback.planned'
   | 'rollback.applied'
   | 'compact.started'
@@ -105,10 +115,16 @@ export interface RuntimeSessionFacade {
   /** 跨会话搜索归档(episodic):BM25 over 首条用户消息+摘要。 */
   searchArchive(query: string, limit?: number): ArchiveSearchHit[];
   /**
-   * 启动时限频自动 GC:距上次自动 GC ≥24h(或从未跑过)才执行,归档+purge 全做。
+   * 启动时限频自动 GC:距上次自动 GC ≥24h(或从未跑过)才执行,归档+purge 全做;
+   * 顺带按 TTL 清理 mocode 自己的中间产物(scratch/screenshots/previews/...)。
    * 限频未到/被 MOCODE_AUTO_GC=false 关闭/没有可处理项时返回 null。
    */
   autoGc(): Promise<RetentionResult | null>;
+  /** 中间产物 TTL GC 计划(不落盘)。 */
+  planTransientGc(): TransientGcPlan;
+  /** 中间产物 TTL GC:dryRun(默认)只回计划,--yes 才删。 */
+  gcTransient(opts: { dryRun: false }): TransientGcResult;
+  gcTransient(opts?: { dryRun?: boolean }): TransientGcPlan;
 }
 
 export interface RuntimeRollbackFacade {
@@ -210,6 +226,22 @@ export class Runtime {
         this.emit('session.gc', { archived: result.archived, purged: result.purged, auto: true });
         return result;
       },
+      planTransientGc: () => {
+        this.assertOpen();
+        const root = this.context.sandboxRoot;
+        return planTransientGc(root, { excludeSessionId: this.context.sessionStore.getCurrentSessionId() });
+      },
+      gcTransient: ((opts: { dryRun?: boolean } = {}) => {
+        this.assertOpen();
+        const root = this.context.sandboxRoot;
+        const plan = planTransientGc(root, {
+          excludeSessionId: this.context.sessionStore.getCurrentSessionId(),
+        });
+        if (opts.dryRun !== false) return plan;
+        const result = runTransientGc(plan);
+        this.emit('transient.gc', { removed: result.removed, bytesReclaimed: result.bytesReclaimed });
+        return result;
+      }) as RuntimeSessionFacade['gcTransient'],
     };
     this.rollback = {
       list: () => {
@@ -244,8 +276,20 @@ export class Runtime {
     if (this.startPromise) return this.startPromise;
     this.startPromise = Promise.resolve(this.onStart?.(this)).then(() => {
       this.emit('lifecycle.started', { sandboxRoot: this.context.sandboxRoot });
+      // 启动时限频清理中间产物(24h 闸门)。fire-and-forget,失败静默。
+      void this.autoTransientGc().catch(() => undefined);
     });
     return this.startPromise;
+  }
+
+  /** 启动时限频清理中间产物:24h 闸门,写闸门后再清;被 MOCODE_AUTO_GC=false 关闭。 */
+  private async autoTransientGc(): Promise<void> {
+    const root = this.context.sandboxRoot;
+    if (!shouldAutoTransientGc(root)) return;
+    writeLastAutoTransientGc(root);
+    const plan = planTransientGc(root, { excludeSessionId: this.context.sessionStore.getCurrentSessionId() });
+    if (plan.items.length === 0) return;
+    runTransientGc(plan);
   }
 
   async run(options: RuntimeRunOptions): Promise<AgentRunResult> {
@@ -382,6 +426,8 @@ export class Runtime {
       this.cancel(new DOMException('Runtime closed.', 'AbortError'));
       await Promise.allSettled([...this.activeWork]);
       try {
+        // 运行结束:清理本会话的中间产物 scratch(约定落点 `.mocode/scratch/<sessionId>/`)。
+        clearSessionScratch(this.context.sandboxRoot, this.context.sessionStore.getCurrentSessionId());
         await this.onClose?.(this);
       } finally {
         this.emit('lifecycle.closed', {});

@@ -26,6 +26,7 @@ export function buildSlashCommands(): SlashCommand[] {
       ],
     },
     { name: '/context', desc: d('commands.context') },
+    { name: '/gc', desc: '清理 mocode 中间产物(/gc [--dry-run|--yes])' },
     { name: '/skills', desc: d('commands.skills') },
     { name: '/skill', desc: '执行某个 skill(/skill <name> [args-json])' },
     { name: '/compact', desc: d('commands.compact') },

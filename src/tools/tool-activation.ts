@@ -3,64 +3,48 @@
  * 「名字 + 一句摘要」），模型调用 search_tools 拿到 schema（写进 tool_result），再通过
  * defer_execute 按内层 schema 校验并执行。
  *
- * - 延迟工具集合 = DEFERRED_TOOL_METADATA 的键（TOOL_GROUPS 的五个按需簇）。
- * - env 显式 false（/fe off · /cu off · /subagent off · MEMORY_ENABLED=false）是硬否决。
- * - extras 无 env gate，随时可执行。
+ * - 延迟工具集合 = DEFERRED_TOOL_METADATA 的键（TOOL_GROUPS 的六个按需簇）。
+ * - 可用性判定单点在 config 的 isDeferredToolAllowed：
+ *   env 显式 false（/fe off · /cu off · /subagent off · MEMORY_ENABLED=false）是硬否决；
+ *   media 三个工具各看自己的 MEDIA_<KIND>_ENABLED + 完整配置（URL/Key/模型），没开或没配齐就不可见；
+ *   extras 无 gate，随时可执行。
+ * - 「不可用」= 不在 search_tools 的清单里、不给 schema、defer_execute 直接拒绝。
  * - 本模块只做纯判定，不依赖 registry / agent。
  */
-import {
-  isFrontendRouteAllowed,
-  isComputerUseRouteAllowed,
-  isMemoryEnabled,
-  isSubAgentRouteAllowed,
-} from '../config/index.js';
+import { availableDeferredToolNames, isDeferredToolAllowed } from '../config/index.js';
 import {
   DEFERRED_TOOL_METADATA,
   DEFERRED_TOOL_NAMES,
-  TOOL_GROUPS,
+  DEFERRED_GROUP_NAMES,
+  deferredGroupForTool as groupForTool,
   deferredToolSummary,
   describeDeferredTools,
   searchDeferredToolNames,
+  type DeferredGroupName,
 } from '../config/profiles.js';
 
 export {
   DEFERRED_TOOL_METADATA,
   DEFERRED_TOOL_NAMES,
+  DEFERRED_GROUP_NAMES,
   deferredToolSummary,
   describeDeferredTools,
   searchDeferredToolNames,
+  availableDeferredToolNames,
+  type DeferredGroupName,
 };
 
 const DEFERRED_TOOL_SET = new Set<string>(DEFERRED_TOOL_NAMES);
 
-type DeferredGroup = 'frontend' | 'computer' | 'subagent' | 'memory' | 'extras';
-
-const DEFERRED_GROUPS: readonly DeferredGroup[] = ['frontend', 'computer', 'subagent', 'memory', 'extras'];
-
-/** 簇 → 硬否决判定（显式 env=false 才禁用；未设置/true 都允许延迟执行）。 */
-const GROUP_ROUTE_ALLOWED: Record<DeferredGroup, () => boolean> = {
-  frontend: isFrontendRouteAllowed,
-  computer: isComputerUseRouteAllowed,
-  subagent: isSubAgentRouteAllowed,
-  // memory 簇受 MEMORY_ENABLED（含 legacy profile 派生）门控。
-  memory: isMemoryEnabled,
-  extras: () => true,
-};
-
-export function deferredGroupForTool(toolName: string): DeferredGroup | undefined {
-  for (const group of DEFERRED_GROUPS) {
-    if (TOOL_GROUPS[group].includes(toolName)) return group;
-  }
-  return undefined;
+export function deferredGroupForTool(toolName: string): DeferredGroupName | undefined {
+  return groupForTool(toolName);
 }
 
 export function isDeferredTool(toolName: string): boolean {
   return DEFERRED_TOOL_SET.has(toolName);
 }
 
-/** 工具的簇级 env 硬否决；非常驻/非延迟工具恒 false。 */
+/** 工具的簇级硬否决（env gate 或媒体类别未启用/未配齐）。 */
 export function isDeferredToolHardDisabled(toolName: string): boolean {
-  const group = deferredGroupForTool(toolName);
-  if (!group) return false;
-  return !GROUP_ROUTE_ALLOWED[group]();
+  return isDeferredTool(toolName) && !isDeferredToolAllowed(toolName);
 }

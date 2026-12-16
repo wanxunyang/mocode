@@ -34,8 +34,8 @@ export interface MailConfig {
   to: string;
 }
 
-function numEnv(key: string, fallback: number): number {
-  const n = Number(process.env[key]);
+function numValue(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
@@ -53,13 +53,13 @@ export function getMailConfig(): MailConfig | null {
   const cfg: MailConfig | null = ready
     ? {
         enabled: true,
-        idleMs: numEnv('MOCODE_MAIL_IDLE_MS', 60_000),
-        pollMs: numEnv('MOCODE_MAIL_POLL_MS', 15_000),
+        idleMs: numValue(process.env.MOCODE_MAIL_IDLE_MS, 60_000),
+        pollMs: numValue(process.env.MOCODE_MAIL_POLL_MS, 15_000),
         smtpHost,
-        smtpPort: numEnv('MOCODE_SMTP_PORT', 465),
+        smtpPort: numValue(process.env.MOCODE_SMTP_PORT, 465),
         smtpSecure: process.env.MOCODE_SMTP_SECURE !== 'false',
         imapHost,
-        imapPort: numEnv('MOCODE_IMAP_PORT', 993),
+        imapPort: numValue(process.env.MOCODE_IMAP_PORT, 993),
         imapSecure: process.env.MOCODE_IMAP_SECURE !== 'false',
         user,
         pass,
@@ -807,10 +807,21 @@ function toInterventionResult(p: PendingIntervention, intent: ReplyIntent): Inte
  * 本地按键与邮件回复谁先到用谁,后到者被 settled 守卫忽略。邮件未配置/发送失败时
  * 退化为纯本地面板(行为等同 promptIntervention)。
  */
-export function promptWithMail(req: InterventionRequest): Promise<InterventionResult> {
+export interface PromptWithMailOptions {
+  /** 本地应答通道(默认弹终端面板)。GUI host 传自己的审批通道,避免非 TTY 面板自动选首项。 */
+  local?: (req: InterventionRequest) => Promise<InterventionResult>;
+  /** 邮件回复先到时通知调用方收起本地审批。 */
+  onRemoteResolve?: (result: InterventionResult) => void;
+}
+
+export function promptWithMail(
+  req: InterventionRequest,
+  options: PromptWithMailOptions = {},
+): Promise<InterventionResult> {
   const cfg = getMailConfig();
+  const localPrompt = options.local ?? promptIntervention;
   // 未配置邮件:直接走原面板,零额外行为。
-  if (!cfg) return promptIntervention(req);
+  if (!cfg) return localPrompt(req);
 
   const id = newId();
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -827,18 +838,19 @@ export function promptWithMail(req: InterventionRequest): Promise<InterventionRe
   };
 
   const result = new Promise<InterventionResult>((resolve) => {
-    const finish = (r: InterventionResult): void => {
+    const finish = (r: InterventionResult, remote = false): void => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       pending.delete(id);
       stopPollingIfIdle();
+      if (remote) options.onRemoteResolve?.(r);
       resolve(r);
     };
-    p.settled = finish;
+    p.settled = (r) => finish(r, true);
 
     // 本地面板:用户按键 → finish;我们 race 它。
-    const local = promptIntervention(req).then((r) => finish(r));
+    const local = localPrompt(req).then((r) => finish(r));
 
     // 超时仍未决 → 取 UID 水位 → 发提醒 → 启动轮询。
     timer = setTimeout(() => {

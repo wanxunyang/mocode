@@ -496,6 +496,27 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 .settings-slider { display: flex; flex-direction: column; gap: 4px; }
 .settings-slider-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-xs); font-size: var(--text-xs); color: var(--text-default); }
 .settings-slider-head b { color: var(--color-accent-ink); font-family: var(--font-outlier); font-size: var(--text-2xs); font-weight: 500; }
+/* ── 设置：邮箱通知表单 ──
+ * 表单项直接复用 .field / .field-input，与提供商编辑弹窗同一套输入视觉。 */
+.settings-mail-form { gap: var(--space-xs); }
+.settings-mail-inline { display: flex; gap: var(--space-xs); align-items: flex-end; }
+.settings-mail-inline .field { flex: 1; min-width: 0; }
+.settings-mail-inline .settings-mail-port { flex: 0 0 108px; }
+.settings-mail-check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: var(--text-xs); cursor: pointer; }
+.settings-mail-check input { accent-color: var(--color-accent); }
+.settings-mail-actions { display: flex; justify-content: flex-end; gap: var(--space-2xs); padding-top: var(--space-xs); }
+.settings-mail-actions .settings-action { padding: 7px 14px; font-size: var(--text-xs); }
+/* ── 设置：媒体生成表单 ──
+ * 每类一张卡，Base URL 独占一行，模型与密钥并排；与邮箱表单共用 .field / .field-input。 */
+.media-settings-form { display: flex; flex-direction: column; gap: var(--space-md); }
+.media-settings-hint { margin: var(--space-xs) 0 0; color: var(--color-subtle); font-size: var(--text-2xs); line-height: 1.55; }
+.media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-xs) var(--space-sm); }
+.media-kind-switch { margin-bottom: var(--space-xs); }
+.media-grid .field { min-width: 0; }
+.media-grid .media-field-wide { grid-column: 1 / -1; }
+.media-grid .field-input { min-width: 0; width: 100%; box-sizing: border-box; }
+.media-actions { display: flex; justify-content: flex-end; padding-top: var(--space-2xs); }
+.media-actions .settings-action { padding: 7px 14px; font-size: var(--text-xs); }
 /* 原生 range 在各平台长相不一，统一成细轨 + accent 拇指，别引入第三方滑块样式。 */
 .settings-range { width: 100%; height: 18px; appearance: none; background: transparent; accent-color: var(--color-accent); cursor: pointer; }
 .settings-range::-webkit-slider-runnable-track { height: 3px; border-radius: var(--radius-full); background: var(--border-default); }
@@ -981,7 +1002,7 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
 /* 面板内的悬停底：全部原本是实色 --surface-hover（与 --color-paper-3 同值）。 */
 :root[data-wallpaper="on"] .inspector :is(
   .inspector-header button, .inspector-tab, .browser-nav, .terminal-action,
-  .scm-icon-button, .file-actions button, .inspector-row, .tree-dir summary,
+  .scm-icon-button, .inspector-row, .tree-dir summary,
   .scm-group > header > button, .scm-file-name, .scm-file-action,
   .history-back, .history-refresh, .history-repo, .history-row, .history-more, .history-file
 ):hover,
@@ -2061,10 +2082,17 @@ body.inspector-resizing * { cursor: ew-resize !important; }
  * 正文只剩一条窄带（1366 宽的窗里会话列不到 700px）。只覆盖变量，其余派生规则不动。
  * 输入卡、会话列、计划卡都从 --gutter-x 派生，所以一处改完全跟。 */
 .workspace:has(.inspector:not(.hidden)) { --gutter-x: 48px; }
-.inspector-header { height: 48px; display: flex; align-items: center; justify-content: space-between; padding: 0 var(--space-md); border-bottom: var(--rule-soft); color: var(--color-ink-soft); }
+.inspector-header { flex: 0 0 auto; height: 48px; display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); padding: 0 var(--space-sm) 0 var(--space-md); border-bottom: var(--rule-soft); color: var(--color-ink-soft); }
+.inspector-header-lead { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-2xs); }
 .inspector-header b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: 500; color: var(--text-strong); }
-.inspector-header button { width: 26px; height: 26px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out); }
-.inspector-header button .icon { width: 14px; height: 14px; }
+.inspector-header-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.inspector-actions { display: flex; align-items: center; gap: 2px; }
+.inspector-actions:empty { display: none; }
+/* 操作区与关闭按钮之间一条淡分隔线：动作与「关面板」不是同一类操作，靠留白分不开时用它。 */
+.inspector-actions:not(:empty) { margin-right: var(--space-2xs); padding-right: var(--space-2xs); border-right: var(--rule-hair); }
+.inspector-header button { width: 28px; height: 28px; border-radius: var(--radius-sm); color: var(--color-subtle); display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
+.inspector-header button.hidden { display: none; }
+.inspector-header button .icon { width: 15px; height: 15px; }
 .inspector-header button:hover { background: var(--surface-hover); color: var(--text-strong); }
 .inspector-content { flex: 1; overflow: auto; padding: var(--space-sm); }
 .inspector-content.hidden { display: none; }
@@ -2135,27 +2163,11 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .tree-dir summary:hover { background: var(--color-paper-3); color: var(--color-ink); }
 .tree-file { min-height: 24px; justify-content: flex-start; padding-right: var(--space-xs); border-radius: var(--radius-sm); font-size: var(--text-xs); }
 .tree-file::before { content: ''; flex: 0 0 0; align-self: center; width: 5px; height: 5px; margin-right: 7px; margin-left: 2px; border-radius: 1.5px; background: var(--color-subtle); opacity: 0.6; }
-/* 预览 / diff 的按钮行钉在检查器顶部：md 文档动辄上千行，往回翻找「返回 / 全屏阅读」
-   要滚掉半篇。负边距把这一行铺到 .inspector-content 的 padding 外沿，自身的 padding-top
-   复现原来的 12px 间距，正文从它下面滚过去时不会从缝隙里露出来。
-   top 必须是 0 而不是 -12px：.inspector-content 无边框，padding box 就是可视区上沿，
-   负值会被 overflow 裁掉一截。 */
-.file-actions { position: sticky; top: 0; z-index: 1; display: flex; gap: var(--space-2xs); margin: calc(-1 * var(--space-sm)) calc(-1 * var(--space-sm)) var(--space-2xs); padding: var(--space-sm) var(--space-sm) 0; background: var(--surface-raised); }
-/* 壁纸态：面板本身是半透的，钉住的那条不能是实色（顶部会多出一块不透明的板），
- * 用与 .inspector 同一档的合成比例 + 磨砂，滚过去的内容才不会透出来。 */
-:root[data-wallpaper="on"] .file-actions {
-  background: color-mix(in oklab, var(--surface-raised) min(100%, calc(var(--wallpaper-alpha, 72%) + 18%)), transparent);
-  backdrop-filter: blur(12px) saturate(1.15);
-}
-/* inline-flex + gap：部分按钮带图标（定位 / 全屏阅读），图标在按钮内部，文字与图标要居中对齐；
-   没有图标的按钮（返回 / Git Diff）布局不受影响。图标从默认 16px 收到 12px —— 这一排是 text-2xs 的小按钮。 */
-.file-actions button { display: inline-flex; align-items: center; gap: 4px; padding: var(--space-2xs) var(--space-sm); border: var(--rule-hair); border-radius: var(--radius-sm); color: var(--color-muted); font-size: var(--text-2xs); font-family: var(--font-outlier); transition: background var(--dur-micro) var(--ease-out); }
-.file-actions button .icon { width: 12px; height: 12px; }
-.file-actions button:hover { background: var(--color-paper-3); color: var(--color-ink); }
+/* 预览操作（返回 / Git Diff / 全屏阅读 / 文件夹定位）已收进 .inspector-header：头部在滚动区外，
+   不依赖 position:sticky，HTML 预览切全出血后也不会跟着内容滚走。 */
 .file-preview { max-height: calc(100vh - 150px); color: var(--color-ink-soft); }
-/* HTML 预览：全出血沉浸式。去掉面板留白与边框，iframe 铺满工具栏以下的全部空间。 */
+/* HTML 预览：全出血沉浸式。去掉面板留白与边框，iframe 铺满头部以下的全部空间。 */
 .inspector-content.is-html-preview { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
-.inspector-content.is-html-preview .file-actions { margin: 0; padding: var(--space-2xs) var(--space-sm); border-bottom: var(--rule-soft); background: var(--surface-raised); }
 .file-html-preview { display: block; width: 100%; height: auto; min-height: 0; flex: 1 1 0; border: 0; border-radius: 0; background: var(--surface-content); }
 .diff-preview { color: var(--color-ink-soft); }
 /* ── 「改动」面板：一行一个文件，右侧是 +N/-N（与工具块的 .tool-changes 同一套配色）。 ── */

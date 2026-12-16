@@ -248,6 +248,8 @@ export const PLAN_DISABLED_TOOLS = new Set([
   'run_skill', // fork 子 agent 执行面;plan 模式不应派生子工作流
   'computer', // 桌面操控:plan 只读模式无论开关状态都永远屏蔽
   'run_flow', // 回放录制的 desktop flow:同 computer,plan 模式永远屏蔽
+  'generate_image',
+  'generate_video',
   'render_ui', // 生成并落盘 UI 预览文件:plan 只读模式不做落盘副作用
   'arena', // 并行派生候选子 agent 并写工作区:plan 只读模式不允许
   'message_bus', // 写 .mocode/bus 消息文件:plan 只读模式不做落盘副作用

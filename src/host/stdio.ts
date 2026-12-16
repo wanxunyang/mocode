@@ -47,6 +47,7 @@ import '../tools/builtins/index.js';
 import type { InterventionRequest, InterventionResult } from '../ui/intervention.js';
 import { muteStdoutOutput } from '../ui/output-sink.js';
 import { setAskHumanHandler } from '../tools/builtins/ask-human.js';
+import { promptWithMail } from '../mail/index.js';
 import { HOST_PROTOCOL_VERSION, parseCommand, type HostCommand, type HostEnvelope } from './protocol.js';
 // ── 面板数据源（会话 / 回滚 / 改动 / 用量 / 记忆 / 设置）──
 // 这些在 terminal 里各是一个斜杠命令，命令体本身是 ui/layout 渲染 + 数据拼装两段；
@@ -89,6 +90,9 @@ import { recordSuggestionOffered, resolveSuggestionAdoption } from '../agent/sug
 interface ApprovalWaiter {
   resolve: (result: InterventionResult) => void;
   runId: string;
+  kind: 'permission' | 'ask_human';
+  /** 权限面板首个选项（允许一次）；切到自动批准时用它放行挂起的权限审批。 */
+  allowValue?: string;
 }
 
 let initialized: Promise<void> | null = null;
@@ -289,6 +293,21 @@ function applyAgentMode(mode: HostMode): HostMode {
   return previous;
 }
 
+/** 运行中切换自动批准：改 activeRun 标志，切到自动时放行挂起的权限审批（ask_human 不动）。 */
+function setAutoApprove(command: Extract<HostCommand, { type: 'set_auto_approve' }>): void {
+  if (closing) return;
+  const autoApprove = command.autoApprove === true;
+  if (activeRun) activeRun.autoApprove = autoApprove;
+  if (!autoApprove) return;
+  const runId = activeRun?.id;
+  for (const [approvalId, waiter] of approvals) {
+    if (waiter.runId !== runId || waiter.kind !== 'permission') continue;
+    approvals.delete(approvalId);
+    waiter.resolve({ action: 'selected', ...(waiter.allowValue !== undefined ? { value: waiter.allowValue } : {}) });
+    emit('approval_resolved', { approvalId, source: 'auto_approve' }, waiter.runId);
+  }
+}
+
 function createSession(): void {
   const activeRuntime = runtime();
   sessionId = activeRuntime.session.create();
@@ -366,31 +385,50 @@ function waitForApproval(
   kind: 'permission' | 'ask_human' = 'permission',
 ): Promise<InterventionResult> {
   if (closing) return Promise.resolve({ action: 'cancelled' });
-  const approvalId = randomUUID();
-  emit(
-    'approval_requested',
-    {
-      approvalId,
-      // `kind` 让控制面能区分「工具权限面板」与「Worker 主动提问」：措辞、默认选项、
-      // 以及回答后回给模型的话术都不一样。旧客户端不认识它会忽略，行为与以前一致。
-      kind,
-      title: request.title,
-      detail: request.detail ?? '',
-      options: (request.options ?? []).map((option) => (typeof option === 'string' ? option : option.label)),
-      // 下面四项以前都没过协议，导致控制面只能「猜」：
-      //   type       — choice / input。input 形态没有选项，必须给输入框；
-      //   allowCustom — 默认 true，控制面据此决定是否露出「其他…」输入；
-      //   defaultIndex — 危险操作把它落在「拒绝」上；不传就是默认高亮首项，
-      //                  用户顺手回车就放行了 rm -rf；
-      //   seed       — input 形态的预填文本（例如建议的路径）。
-      type: request.type,
-      allowCustom: request.allowCustom !== false,
-      defaultIndex: request.defaultIndex ?? 0,
-      seed: request.seed ?? '',
+  let approvalId = '';
+  const local = (): Promise<InterventionResult> => {
+    approvalId = randomUUID();
+    emit(
+      'approval_requested',
+      {
+        approvalId,
+        // `kind` 让控制面能区分「工具权限面板」与「Worker 主动提问」：措辞、默认选项、
+        // 以及回答后回给模型的话术都不一样。旧客户端不认识它会忽略，行为与以前一致。
+        kind,
+        title: request.title,
+        detail: request.detail ?? '',
+        options: (request.options ?? []).map((option) => (typeof option === 'string' ? option : option.label)),
+        // 下面四项以前都没过协议，导致控制面只能「猜」：
+        //   type       — choice / input。input 形态没有选项，必须给输入框；
+        //   allowCustom — 默认 true，控制面据此决定是否露出「其他…」输入；
+        //   defaultIndex — 危险操作把它落在「拒绝」上；不传就是默认高亮首项，
+        //                  用户顺手回车就放行了 rm -rf；
+        //   seed       — input 形态的预填文本（例如建议的路径）。
+        type: request.type,
+        allowCustom: request.allowCustom !== false,
+        defaultIndex: request.defaultIndex ?? 0,
+        seed: request.seed ?? '',
+      },
+      runId,
+    );
+    const first = request.options?.[0];
+    const allowValue = typeof first === 'string' ? first : first?.label;
+    return new Promise<InterventionResult>((resolve) =>
+      approvals.set(approvalId, { resolve, runId, kind, ...(allowValue !== undefined ? { allowValue } : {}) }),
+    );
+  };
+  // 本地走审批卡；配置了邮箱时超时改发提醒邮件，用户可直接回邮件作答，先答者胜。
+  return promptWithMail(request, {
+    local,
+    onRemoteResolve: (result) => {
+      const waiter = approvals.get(approvalId);
+      if (waiter) {
+        approvals.delete(approvalId);
+        waiter.resolve(result);
+      }
+      emit('approval_resolved', { approvalId, source: 'email' }, runId);
     },
-    runId,
-  );
-  return new Promise<InterventionResult>((resolve) => approvals.set(approvalId, { resolve, runId }));
+  });
 }
 
 /**
@@ -1740,6 +1778,8 @@ async function handle(command: HostCommand): Promise<void> {
       return resolveApproval(command);
     case 'set_mode':
       return setMode(command);
+    case 'set_auto_approve':
+      return setAutoApprove(command);
     case 'sessions':
       return sessionsCommand(command);
     case 'rollback':

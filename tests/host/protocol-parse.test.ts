@@ -63,6 +63,21 @@ test('set_mode 只接受 auto/plan', () => {
   assert.equal(parseCommand({ id: 'm3', type: 'set_mode' }), null);
 });
 
+test('set_auto_approve 只接受布尔值（缺字段 / 字符串一律拒绝）', () => {
+  assert.deepEqual(parseCommand({ id: 'aa1', type: 'set_auto_approve', autoApprove: true }), {
+    id: 'aa1',
+    type: 'set_auto_approve',
+    autoApprove: true,
+  });
+  assert.deepEqual(parseCommand({ id: 'aa2', type: 'set_auto_approve', autoApprove: false }), {
+    id: 'aa2',
+    type: 'set_auto_approve',
+    autoApprove: false,
+  });
+  assert.equal(parseCommand({ id: 'aa3', type: 'set_auto_approve', autoApprove: 'true' }), null);
+  assert.equal(parseCommand({ id: 'aa4', type: 'set_auto_approve' }), null);
+});
+
 test('输入框工具清单请求只接受自己的请求 ID', () => {
   assert.deepEqual(parseCommand({ id: 'panel-1', type: 'composer_catalog', sessionId: 'ignored' }), {
     id: 'panel-1',

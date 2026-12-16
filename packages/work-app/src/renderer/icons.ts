@@ -108,6 +108,8 @@ export const ICONS: Record<string, string> = {
   // 工具行(tool-entry)专用
   'terminal': `<svg ${SVG_ATTRS}><rect x="2.5" y="3.5" width="15" height="13" rx="2"/><path d="M6 8l2.5 2.5L6 13"/><path d="M10.5 13H14"/></svg>`,
   'wrench': `<svg ${SVG_ATTRS}><path d="M13.5 6.5a3.5 3.5 0 0 0-4.6 4.6L4 15.9 6.1 18l4.8-4.9a3.5 3.5 0 0 0 4.6-4.6l-2.6 2.6-2.4-2.4 2.6-2.6z"/></svg>`,
+  // 邮件通知设置
+  'mail': `<svg ${SVG_ATTRS}><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M3 6l7 5 7-5"/></svg>`,
 };
 
 /**

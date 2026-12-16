@@ -12,7 +12,15 @@ import { buildWorkDisciplineSection, inferModelFamily, PLAN_USAGE_GUIDANCE } fro
 import { buildValidationCommandsSection } from '../verification/prompt.js';
 import { getActivePresetName, readPreset } from './presets.js';
 import { detectLanguage, setLanguage, t, type Language } from '../i18n/index.js';
-import { describeDeferredTools, isProfileName, profileHasGroup, type ProfileName } from './profiles.js';
+import {
+  describeDeferredTools,
+  DEFERRED_TOOL_NAMES,
+  deferredGroupForTool,
+  isProfileName,
+  profileHasGroup,
+  type ProfileName,
+} from './profiles.js';
+import { readMediaConfig, type MediaKind } from '../media/config.js';
 // shell.ts 是纯叶子(只 import node 内置):PLATFORM_NOTE 的措辞必须跟 run_command/dev_server
 // 实际 spawn 的默认 shell 一致,单一事实源,防「文案说 cmd、实际跑 bash」漂移。
 import { defaultShellKind } from '../runtime/shell.js';
@@ -617,7 +625,7 @@ export function buildBasePrompt(sessionId = getCurrentSessionId()): string {
   // 回复语言不写入提示词:模型按用户当轮提问语言自动识别(Voice 段的
   // "Match the user's style and language" 已覆盖),/language 只切换终端 UI 文案。
   const staticBody = `## Identity
-You are mocode, a terminal coding agent created by Wan Engineer.
+You are mocode, a general-purpose agent created by Wan Engineer.
 
 ## Core behavior
 Complete programming tasks through an "analyze → call tool → observe result → decide next step" loop until solved.
@@ -631,7 +639,7 @@ Complete programming tasks through an "analyze → call tool → observe result 
 - Understand: use existing conversation and tool evidence before gathering more.
 - Plan: ${PLAN_USAGE_GUIDANCE}
 - Delegate: when the \`sub-agent\` tool is exposed, prefer it for exploration-heavy work (unfamiliar subsystems, multi-file audits, open-ended "how does X work here" investigation) and for independent sub-tasks — emit several \`sub-agent\` calls in ONE message and they run concurrently. A worker returns only its summary, so its tool noise never floods the main context. Keep single known-path reads and trivial lookups inline.
-- Deferred tools: these tools are hidden from the tools schema; to use one, first call \`search_tools\` (exact \`tool_names\` or Chinese/English \`queries\`) to get its full JSON Schema in the tool result, then execute it via \`defer_execute({ tool, arguments })\`. Their schemas stay in conversation history — reuse them without searching again. Re-run \`search_tools\` only for a tool you have not loaded or after context compaction. Deferred tools: ${describeDeferredTools()}.
+- Deferred tools: these tools are hidden from the tools schema; to use one, first call \`search_tools\` (exact \`tool_names\` or Chinese/English \`queries\`) to get its full JSON Schema in the tool result, then execute it via \`defer_execute({ tool, arguments })\`. Their schemas stay in conversation history — reuse them without searching again. Re-run \`search_tools\` only for a tool you have not loaded or after context compaction. Deferred tools: ${describeDeferredTools(availableDeferredToolNames())}.
 - Implement: edit against a fresh read (see Tool policy); change scope follows Engineering principles.
 - Verify: only for work that changes code or behavior, and only when the risk is worth it — pure answers and read-only analysis need no verification. Whether and what to run follows Engineering principles; use Validation commands for exact commands.
 - Report: stop when done and give honest conclusions with path:line references (see Reporting).
@@ -656,6 +664,7 @@ ${buildWorkDisciplineSection(inferModelFamily(config.model))}
 
 ## Environment
 ${PLATFORM_NOTE}
+- Intermediate artifacts (throwaway scripts, probe output, debug logs, exported dumps, downloaded archives, screenshots): write ONLY under \`.mocode/scratch/<sessionId>/\` — never to the project root, never to \`.mocode/\` root, never to \`.claude/\` / \`.trae/\` / other agents' directories. That directory is deleted when the session ends, so anything you need to keep must be moved into its real destination before reporting.
 
 ## Safety
 - Get confirmation before irreversible or outward-facing actions such as deletion, push, production changes, or external requests, unless explicitly authorized.
@@ -984,6 +993,35 @@ export function isComputerUseRouteAllowed(): boolean {
 /** memory-read / memory-write 的工具面 gate；与 Memory Index 是否注入分开显示。 */
 export function isMemoryRouteAllowed(): boolean {
   return isRouteCapabilityAllowed('MEMORY_ENABLED');
+}
+
+/**
+ * 单个延迟工具当前是否可用（逐次判定，不缓存）。
+ * media 三个工具各看自己的开关 + 完整配置：没开开关或没配齐 URL/Key/模型 → 不进工具面；
+ * 其余簇按各自的 env gate（显式 false 才否决）。
+ */
+export function isDeferredToolAllowed(toolName: string): boolean {
+  const group = deferredGroupForTool(toolName);
+  switch (group) {
+    case undefined:
+    case 'extras':
+      return true;
+    case 'media':
+      return readMediaConfig(toolName.slice('generate_'.length) as MediaKind) !== null;
+    case 'frontend':
+      return isFrontendRouteAllowed();
+    case 'computer':
+      return isComputerUseRouteAllowed();
+    case 'subagent':
+      return isSubAgentRouteAllowed();
+    case 'memory':
+      return isMemoryEnabled();
+  }
+}
+
+/** 当前可用的延迟工具名（系统提示与 search_tools 共用同一份判定）。 */
+export function availableDeferredToolNames(): string[] {
+  return DEFERRED_TOOL_NAMES.filter(isDeferredToolAllowed);
 }
 
 /**

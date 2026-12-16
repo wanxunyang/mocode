@@ -15,6 +15,7 @@ export type ToolGroup =
   | 'computer'
   | 'memory'
   | 'subagent'
+  | 'media'
   | 'extras';
 
 export type ProfileName = 'coding' | 'frontend' | 'computer-use' | 'research' | 'full';
@@ -36,6 +37,7 @@ export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   computer: ['computer', 'run_flow'],
   memory: ['memory', 'session_search'],
   subagent: ['sub-agent'],
+  media: ['generate_image', 'generate_video'],
   extras: ['dev_server', 'render_ui', 'arena', 'message_bus'],
 };
 
@@ -44,6 +46,14 @@ export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
  * 名字列表即延迟工具全集，也是系统提示与 search_tools 描述的唯一来源。
  */
 export const DEFERRED_TOOL_METADATA: Record<string, { summary: string; aliases: readonly string[] }> = {
+  generate_image: {
+    summary: 'generate an image from a prompt and save it in the workspace',
+    aliases: ['生图', '图片', '绘图', '画图', 'image'],
+  },
+  generate_video: {
+    summary: 'generate a video or resume a video generation task',
+    aliases: ['视频', '动画', '生视频', 'video'],
+  },
   browser: {
     summary: 'control a real Chromium page: navigate, click, fill, read text, console and network',
     aliases: ['浏览器', '网页', '前端', '自动化', 'page', 'dom', 'console', 'network'],
@@ -90,6 +100,27 @@ export const DEFERRED_TOOL_METADATA: Record<string, { summary: string; aliases: 
   },
 };
 
+/** 按需簇（延迟层）名字；media 簇按类别单独判定可用性，其余按 env gate。 */
+export type DeferredGroupName = 'frontend' | 'computer' | 'subagent' | 'memory' | 'extras' | 'media';
+
+/** 延迟簇全集：顺序即 deferredGroupForTool 的遍历顺序。 */
+export const DEFERRED_GROUP_NAMES: readonly DeferredGroupName[] = [
+  'frontend',
+  'computer',
+  'subagent',
+  'memory',
+  'extras',
+  'media',
+];
+
+/** 工具名 → 所属按需簇；常驻工具返回 undefined。 */
+export function deferredGroupForTool(toolName: string): DeferredGroupName | undefined {
+  for (const group of DEFERRED_GROUP_NAMES) {
+    if (TOOL_GROUPS[group].includes(toolName)) return group;
+  }
+  return undefined;
+}
+
 /** 延迟工具名全集（系统提示 / 禁用集合 / defer_execute 判定共用）。 */
 export const DEFERRED_TOOL_NAMES: readonly string[] = Object.keys(DEFERRED_TOOL_METADATA);
 
@@ -97,9 +128,9 @@ export function deferredToolSummary(name: string): string {
   return DEFERRED_TOOL_METADATA[name]?.summary ?? name;
 }
 
-/** 系统提示 / search_tools 描述里的延迟工具清单：`name: summary; …`。 */
-export function describeDeferredTools(): string {
-  return DEFERRED_TOOL_NAMES.map((name) => `${name}: ${deferredToolSummary(name)}`).join('; ');
+/** 延迟工具清单：`name: summary; …`。传 names 可只列当前可用工具。 */
+export function describeDeferredTools(names: readonly string[] = DEFERRED_TOOL_NAMES): string {
+  return names.map((name) => `${name}: ${deferredToolSummary(name)}`).join('; ');
 }
 
 /** 对 name / summary / aliases 做大小写不敏感的子串匹配，多词取并集（中英文皆可）。 */
@@ -125,7 +156,18 @@ export const PROFILE_GROUPS: Record<ProfileName, readonly ToolGroup[]> = {
   // 项目源码只读调研:不直接暴露 core-write;仍可写 session note/memory,skill 有独立执行语义。
   research: ['core-read', 'agent-meta', 'web', 'memory'],
   // 全量:所有簇。
-  full: ['core-read', 'core-write', 'agent-meta', 'web', 'frontend', 'computer', 'memory', 'subagent', 'extras'],
+  full: [
+    'core-read',
+    'core-write',
+    'agent-meta',
+    'web',
+    'frontend',
+    'computer',
+    'memory',
+    'subagent',
+    'extras',
+    'media',
+  ],
 };
 
 export const PROFILE_NAMES = Object.keys(PROFILE_GROUPS) as ProfileName[];

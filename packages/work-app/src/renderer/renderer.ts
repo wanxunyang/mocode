@@ -375,6 +375,11 @@ declare global {
       mcpConfigPath: () => Promise<string>;
       getSettings: () => Promise<Record<string, boolean | string>>;
       setSettings: (patch: Record<string, boolean | string>) => Promise<Record<string, boolean | string>>;
+      getMediaSettings: () => Promise<MediaSettingsView>;
+      setMediaSettings: (value: MediaSettingsPatch) => Promise<{ok:boolean; error?:'invalid'|'key'|'save'}>;
+      getMailSettings: () => Promise<{ user: string; pass: string; to: string; smtpHost: string; smtpPort: number; smtpSecure: boolean; imapHost: string; imapPort: number; imapSecure: boolean; enabled: boolean }>;
+      setMailSettings: (input: Record<string, unknown>) => Promise<{ ok: boolean; message?: string; settings: { user: string; pass: string; to: string; smtpHost: string; smtpPort: number; smtpSecure: boolean; imapHost: string; imapPort: number; imapSecure: boolean; enabled: boolean } }>;
+      testMail: () => Promise<{ ok: boolean; smtp: 'ok' | 'fail'; imap: 'ok' | 'fail' | 'skipped'; error?: string }>;
       embeddingStatus: () => Promise<EmbeddingSettingsStatus>;
       embeddingAction: (action: EmbeddingAction, modelId?: string) => Promise<EmbeddingSettingsResult>;
       onEmbeddingProgress: (callback: (value: EmbeddingOperation | null) => void) => () => void;
@@ -434,6 +439,8 @@ function setEmptyStateVisible(visible: boolean): void {
 }
 const sendButton = $('#send-button') as HTMLButtonElement; const inspector = $('#inspector'); const inspectorContent = $('#inspector-content');
 const inspectorTitle = $('#inspector-title'); const inspectorTabs = $('#inspector-tabs');
+const inspectorBack = $('#inspector-back') as HTMLButtonElement;
+const inspectorActions = $('#inspector-actions');
 const composerArea = $('.composer-area');
 const composerCard = $('.composer');
 const composerPlan = $('#composer-plan');
@@ -472,7 +479,40 @@ let activeInspectorTab: InspectorTab = 'files';
  * 没有它就没法复原用户正在看的那份文档。
  */
 let previewFilePath: string | null = null;
+/**
+ * 检查器头部的返回箭头与操作区（Git Diff / 全屏阅读 / 文件夹定位）。
+ *
+ * 放在头部而不是内容里：面板内容是一整块滚动区，旧实现把按钮塞进 .inspector-content 里靠
+ * position: sticky 粘顶，HTML 预览切成全出血 flex 布局后直接失效（按钮跟着滚、还压在 iframe 上）。
+ * 每个视图在渲染时自己声明返回去向与操作按钮，refreshInspector 开头统一清空，避免残留上一个视图的按钮。
+ */
+let inspectorBackHandler: (() => void) | null = null;
+function resetInspectorHeaderTools(): void {
+  inspectorBackHandler = null;
+  inspectorBack.classList.add('hidden');
+  inspectorActions.innerHTML = '';
+}
+function showInspectorBack(labelKey: LocaleKey, handler: () => void): void {
+  inspectorBackHandler = handler;
+  inspectorBack.classList.remove('hidden');
+  inspectorBack.title = t(labelKey);
+  inspectorBack.setAttribute('aria-label', t(labelKey));
+}
+inspectorBack.addEventListener('click', () => { inspectorBackHandler?.(); });
 type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
+/** 新建会话的默认权限偏好（设置页可改）；不传则默认权限。 */
+const DEFAULT_AUTO_APPROVE_KEY = 'mocode-default-auto-approve';
+function defaultAutoApprove(): boolean {
+  try { return localStorage.getItem(DEFAULT_AUTO_APPROVE_KEY) === '1'; } catch { return false; }
+}
+function setDefaultAutoApprove(enabled: boolean): void {
+  try { localStorage.setItem(DEFAULT_AUTO_APPROVE_KEY, enabled ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
+  // 尚未提交的新会话草稿没有独立偏好时由默认值兜底；已有显式记录也同步成新默认，
+  // 否则在设置页改了默认权限，回来输入框还显示旧值会像没生效。
+  const draft = composerPreferences.get('');
+  if (draft) composerPreferences.set('', { ...draft, autoApprove: enabled });
+  renderComposerPreferences();
+}
 const defaultComposerPreferences: ComposerPreferences = { mode: 'auto', autoApprove: false };
 const composerPreferences = new Map<string, ComposerPreferences>();
 let submittingPrompt = false;
@@ -1176,6 +1216,7 @@ function openChangeDiff(taskId: string, path: string): void {
   hideBrowserPanel();
   hideTerminalPanel();
   inspectorContent.classList.remove('is-html-preview');
+  resetInspectorHeaderTools();
   syncScmTabs();
   closeSourceControl();
   closeHistory();
@@ -2626,16 +2667,30 @@ function setFoldProcess(enabled: boolean): void {
   try { localStorage.setItem(FOLD_PROCESS_KEY, enabled ? '1' : '0'); } catch { /* 无 localStorage 则仅本次生效 */ }
 }
 
+/**
+ * 本轮成功收口时的耗时（ms）：只在 run_completed(completed) 到 finish() 这一次 finalizeTurn 之间有效，
+ * 让折叠行显示「任务完成 · 用时 Xs」；失败 / 中止 / 历史回放仍是「运行过程 + 工具计数」。
+ */
+let completedTurnElapsedMs: number | null = null;
+function formatElapsedMs(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
 /** 折叠/展开运行过程：共享核心在 tool-render.ts，桌面与手机同一实现。 */
 function unfoldProcess(host: HTMLElement): void {
   unfoldProcessShared(host);
 }
 function foldRunProcess(message: HTMLElement): HTMLElement | null {
+  const elapsedMs = message === activeAssistant ? completedTurnElapsedMs : null;
   return foldRunProcessShared(message, {
     enabled: foldProcessMode,
     process: t('tool.process'),
     ranTools: (n) => t('status.ranTools', { n }),
     narration: (n) => t('tool.processNarration', { n }),
+    ...(elapsedMs != null
+      ? { completedLabel: t('tool.taskDone'), elapsedMs, elapsed: (ms: number) => t('tool.processElapsed', { time: formatElapsedMs(ms) }) }
+      : {}),
   });
 }
 
@@ -3476,7 +3531,7 @@ function setRunning(running: boolean): void {
   sendButton.disabled = submittingPrompt || isCompacting(viewingTaskId()) || (!stop && !hasDraft);
   sendButton.title = stop ? t('composer.stop') : t('composer.send');
   sendButton.setAttribute('aria-label', t(stop ? 'composer.stopAria' : 'composer.sendAria'));
-  permissionButton.disabled = running || isCompacting(viewingTaskId()) || submittingPrompt;
+  permissionButton.disabled = isCompacting(viewingTaskId()) || submittingPrompt;
   if (permissionButton.disabled) hidePermissionMenu();
 }
 function resizePrompt(): void {
@@ -5170,13 +5225,13 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
   setRunning(isRunning(task?.id));
   try {
     if (!task) {
-      const preferences = composerPreferences.get('');
+      // 新会话创建时把当前生效的偏好（含设置页的默认权限）落到任务上：
+      // 否则任务一旦有了 id，后面的「默认权限只作用新建会话」分支就套不回来了。
+      const preferences = composerPreferences.get('') ?? composerPreferencesFor('');
       const created = await window.mocode.createTask('', undefined);
       task = created.task;
-      if (preferences) {
-        composerPreferences.set(task.id, preferences);
-        composerPreferences.delete('');
-      }
+      composerPreferences.set(task.id, preferences);
+      composerPreferences.delete('');
       updateState(created.state);
       renderComposerPreferences();
     }
@@ -5596,6 +5651,22 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       syncAttention();
       break;
     }
+    case 'approval_resolved': {
+      // 邮件回复先答了：收起同一张审批卡，任务回到运行态。
+      const resolvedId = String(payload.approvalId ?? '');
+      const pending = stream.pendingApproval;
+      if (pending && String(pending.approvalId ?? '') === resolvedId) {
+        stream.pendingApproval = null;
+        if (viewing) {
+          approvalPanel.classList.add('hidden');
+          approvalPanel.classList.remove('is-collapsed');
+          approvalCollapsedFor = '';
+          applyStatus(stream, viewing, busyStatus('thinking', 'status.thinking'));
+        }
+        syncAttention();
+      }
+      break;
+    }
     // 系统通知被点击：主进程只发「去这个任务」的信号，怎么摆审批卡是渲染层的事。
     // 窗口已在主进程里 restore + focus 过，这里只负责切任务并把审批卡摆出来。
     case 'attention_open': {
@@ -5643,7 +5714,10 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       if (snapshot) stream.items.push(snapshot);
       if (viewing) {
         updateContextUsage(stream.contextUsage);
+        completedTurnElapsedMs = payload.terminationReason === 'completed' && stream.startedAt
+          ? Date.now() - stream.startedAt : null;
         finish();
+        completedTurnElapsedMs = null;
         if (snapshot) renderChangeSnapshot(taskId, snapshot);
       }
       else notifyBackground(taskId, t('status.completed'));
@@ -6007,6 +6081,7 @@ function renderFileTree(files: string[], openPaths: Set<string>, baseRoot: strin
 async function refreshInspector(): Promise<void> {
   // HTML 预览是沉浸式的：离开它先摘掉全出血类，否则其它视图会丢掉面板内边距。
   inspectorContent.classList.remove('is-html-preview');
+  resetInspectorHeaderTools();
   // 浏览器视图不复用这块 innerHTML：<webview> 被移除就等于换 guest 进程，登录态与
   // agent 正在操作的那一页会一起丢（见 browser-panel.ts 顶部约束）。
   if (activeInspectorTab === 'browser') {
@@ -6346,15 +6421,21 @@ async function previewFile(file: string): Promise<void> {
       : asHtml
         ? `<iframe class="file-html-preview" sandbox="allow-scripts" srcdoc="${escapeHtml(raw)}"${pathAttrs}></iframe>`
         : `<pre class="file-preview"${pathAttrs}>${escapeHtml(raw)}</pre>`}`;
-  // 第三个按钮：在文件管理器里定位。预览是「读」，定位是「我要拿去用」—— 读完想拷/双击运行时不必手点目录。
-  // 文档多一个「全屏阅读」：检查器最宽也就半个窗口，读长文档要的是没有别的东西（见 doc-view.ts）。
-  // ⚠ 图标占位必须是按钮**内部**的 `<svg class="icon" data-icon>`，绝不能写在 `<button>` 上。
-  // mountIcons → setIcon 是「把整个元素换成 svg」并只继承 class，写在 button 上等于把这个
-  // 按钮整个换成一张图标：id 没了、文字没了。previewFile 后面 `$('#reveal-file').addEventListener`
-  // 随之抛 TypeError，中断这条函数余下的全部接线（back-to-files / show-diff / 代码块增强 /
-  // 路径链接化），表现为「点 md 就卡住、面板点不动」。
-  const readButton = asDoc ? `<button id="read-doc" title="${escapeHtml(t('doc.read'))}"><svg class="icon" data-icon="maximize"></svg>${t('doc.read')}</button>` : '';
-  inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-files">${t('inspector.backToFiles')}</button><button id="show-diff">${t('inspector.gitDiff')}</button>${readButton}<button id="reveal-file" title="${escapeHtml(t('fileLink.reveal', { path: file }))}"><svg class="icon" data-icon="folder-open"></svg>${t('inspector.reveal')}</button></div>${body}`;
+  // 操作按钮收进检查器头部（滚动区之外，永远固定）：返回箭头在标题左侧，Git Diff / 全屏阅读 /
+  // 文件夹定位是右侧图标按钮，文案走 title / aria-label。面板只有 ~340px，旧的一排带描边文字按钮
+  // 挤在滚动内容里还要靠 sticky 粘顶，HTML 预览切全出血后更会直接失效。
+  // ⚠ 图标占位必须是按钮**内部**的 `<svg class="icon" data-icon>`，绝不能写在 `<button>` 上：
+  // mountIcons → setIcon 会把整个元素换成 svg，写在 button 上连 id 一起换没。
+  const actionButton = (id: string, icon: string, title: string, ariaLabel = title) =>
+    `<button id="${id}" title="${escapeHtml(title)}" aria-label="${escapeHtml(ariaLabel)}"><svg class="icon" data-icon="${icon}"></svg></button>`;
+  inspectorActions.innerHTML = [
+    actionButton('show-diff', 'changes', t('inspector.gitDiff')),
+    ...(asDoc ? [actionButton('read-doc', 'maximize', t('doc.read'))] : []),
+    actionButton('reveal-file', 'folder-open', t('fileLink.reveal', { path: file }), t('inspector.reveal')),
+  ].join('');
+  mountIcons(inspectorActions);
+  showInspectorBack('inspector.backToFiles', () => { previewFilePath = null; activeInspectorTab = 'files'; void refreshInspector(); });
+  inspectorContent.innerHTML = body;
   mountIcons(inspectorContent);
   // 带上预览的基准根：预览读的是「选中空间」下的相对路径，不能让它落回任务工作区去猜。
   $('#reveal-file').addEventListener('click', () => void revealFileInFolder(file, selectedProject()?.root ?? ''));
@@ -6378,7 +6459,6 @@ async function previewFile(file: string): Promise<void> {
       });
     }
   }
-  $('#back-to-files').addEventListener('click', () => { previewFilePath = null; activeInspectorTab = 'files'; void refreshInspector(); });
   $('#show-diff').addEventListener('click', () => {
     // 与源代码管理面板同一套并排渲染：左原始 / 右改动后 + 双行号。解析不了才退回原文。
     const raw = diff.error ?? diff.content ?? '';
@@ -6387,8 +6467,9 @@ async function previewFile(file: string): Promise<void> {
       oldSide: t('diff.oldSide'),
       newSide: t('diff.newSide'),
     });
-    inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-files">${t('inspector.backToFiles')}</button></div>${rendered ?? `<pre class="file-preview diff-preview">${escapeHtml(raw)}</pre>`}`;
-    $('#back-to-files').addEventListener('click', () => void previewFile(file));
+    inspectorActions.innerHTML = '';
+    showInspectorBack('inspector.backToPreview', () => void previewFile(file));
+    inspectorContent.innerHTML = rendered ?? `<pre class="file-preview diff-preview">${escapeHtml(raw)}</pre>`;
   });
 }
 
@@ -6401,6 +6482,7 @@ async function previewFile(file: string): Promise<void> {
  * 这一版先把「改了什么、改成什么样」摆出来，用户据此自己去终端 / 源代码管理里操作。
  */
 async function renderChangesPanel(): Promise<void> {
+  resetInspectorHeaderTools();
   const taskId = viewingTaskId();
   if (!taskId) { inspectorContent.innerHTML = `<p class="inspector-empty">${t('changes.noTask')}</p>`; return; }
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
@@ -6436,6 +6518,11 @@ async function renderChangesPanel(): Promise<void> {
 async function showChangeDiff(taskId: string, path: string): Promise<void> {
   if (!path) return;
   inspectorTitle.textContent = path;
+  inspectorActions.innerHTML = '';
+  showInspectorBack('changes.back', () => {
+    inspectorTitle.textContent = t('tools.changes');
+    void renderChangesPanel();
+  });
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
   const result = await window.mocode.taskChangeDiff({ taskId, path });
   if (activeInspectorTab !== 'changes' || viewingTaskId() !== taskId) return;
@@ -6449,13 +6536,8 @@ async function showChangeDiff(taskId: string, path: string): Promise<void> {
       newSide: t('diff.newSide'),
     })
     : null;
-  inspectorContent.innerHTML = `<div class="file-actions"><button id="back-to-changes">${t('changes.back')}</button></div>`
-    + (rendered ?? (body.trim() ? `<pre class="file-preview diff-preview">${escapeHtml(body)}</pre>` : `<p class="inspector-empty">${t('changes.noDiff')}</p>`))
+  inspectorContent.innerHTML = (rendered ?? (body.trim() ? `<pre class="file-preview diff-preview">${escapeHtml(body)}</pre>` : `<p class="inspector-empty">${t('changes.noDiff')}</p>`))
     + (result.truncated ? `<p class="inspector-empty">${t('changes.diffTruncated')}</p>` : '');
-  $('#back-to-changes').addEventListener('click', () => {
-    inspectorTitle.textContent = t('tools.changes');
-    void renderChangesPanel();
-  });
 }
 
 /* ── 「检查」面板 ──────────────────────────────────────────────
@@ -6687,7 +6769,25 @@ $('#add-attachment').addEventListener('click', async () => {
 function composerPreferencesFor(taskId = viewingTaskId()): ComposerPreferences {
   const stored = composerPreferences.get(taskId ?? '');
   if (stored) return stored;
+  // 设置页的默认权限只作用在新建会话：还没发过话（无 id 的草稿，或刚建好还没开跑的
+  // 空任务）用它兜底；已有会话保持默认权限，直到用户在输入框里手动改。
+  const task = taskId ? state?.tasks.find((item) => item.id === taskId) : undefined;
+  if (!taskId || (task && !task.sessionId)) {
+    return { ...defaultComposerPreferences, autoApprove: defaultAutoApprove() };
+  }
   return { ...defaultComposerPreferences };
+}
+
+/** 设置页「新建会话默认权限」的选中态：与主题行同理，点和设置里共用一份状态。 */
+function refreshDefaultPermissionSegmented(): void {
+  const current = defaultAutoApprove();
+  settingsSection?.querySelectorAll<HTMLButtonElement>('.settings-default-permission').forEach((button) => {
+    const active = (button.dataset.defaultAutoApprove === 'true') === current;
+    button.setAttribute('aria-checked', String(active));
+    button.classList.toggle('active', active);
+    const radio = button.querySelector<HTMLElement>('.settings-row-radio');
+    if (radio) radio.innerHTML = active ? icon('check') : '';
+  });
 }
 
 function renderComposerPreferences(): void {
@@ -6710,6 +6810,12 @@ function renderComposerPreferences(): void {
 function updateComposerPreferences(update: Partial<ComposerPreferences>): void {
   composerPreferences.set(viewingTaskId() ?? '', { ...composerPreferencesFor(), ...update });
   renderComposerPreferences();
+  if (update.autoApprove === undefined) return;
+  const taskId = viewingTaskId();
+  // 运行中也允许切换：主进程把这条命令转给正在跑的 host，下一处权限检查立即生效。
+  if (taskId && isRunning(taskId) && executionModeOf(selectedTask()) !== 'supervisor') {
+    window.mocode.send({ type: 'set_auto_approve', id: taskId, autoApprove: update.autoApprove });
+  }
 }
 
 /** 排队行悬停全文的浮层；惰性创建，见 showQueuePreview。 */
@@ -7383,13 +7489,15 @@ function refreshLanguageSegmented(): void {
 }
 
 /* ── 设置弹窗:左侧分类导航 + 右侧内容 ─────────────────────── */
-type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'graph-search' | 'archives' | 'appearance' | 'about';
+type SettingsSectionId = 'model' | 'behavior' | 'usage' | 'voice' | 'media' | 'mail' | 'graph-search' | 'archives' | 'appearance' | 'about';
 /** 分类元数据存 i18n key（不存译文）—— 模块级常量在启动时求值一次，存译文会锁死语言。 */
 const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; labelKey: LocaleKey; icon: string; descKey: LocaleKey }> = [
   { id: 'model', labelKey: 'settings.model', icon: 'spark-bot', descKey: 'settings.modelDesc' },
   { id: 'behavior', labelKey: 'settings.behavior', icon: 'wrench', descKey: 'settings.behaviorDesc' },
   { id: 'usage', labelKey: 'settings.usage', icon: 'files', descKey: 'settings.usageDesc' },
   { id: 'voice', labelKey: 'settings.voice', icon: 'mic', descKey: 'settings.voiceDesc' },
+  { id: 'media', labelKey: 'settings.media', icon: 'spark-bot', descKey: 'media.hint' },
+  { id: 'mail', labelKey: 'settings.mail', icon: 'mail', descKey: 'settings.mailDesc' },
   { id: 'graph-search', labelKey: 'settings.graphSearch', icon: 'search', descKey: 'settings.graphSearchDesc' },
   { id: 'archives', labelKey: 'settings.archives', icon: 'history', descKey: 'settings.archivesDesc' },
   { id: 'appearance', labelKey: 'settings.appearance', icon: 'sun', descKey: 'settings.appearanceDesc' },
@@ -7423,12 +7531,7 @@ const SETTING_GROUPS: Array<{ titleKey: LocaleKey; hintKey: LocaleKey; items: Ar
   {
     titleKey: 'settings.groupTools',
     hintKey: 'settings.groupToolsHint',
-    items: [
-      { key: 'subAgent', labelKey: 'setting.subAgent', hintKey: 'setting.subAgentHint' },
-      { key: 'frontendTools', labelKey: 'setting.frontendTools', hintKey: 'setting.frontendToolsHint' },
-      { key: 'computerUse', labelKey: 'setting.computerUse', hintKey: 'setting.computerUseHint' },
-      { key: 'mcp', labelKey: 'setting.mcp', hintKey: 'setting.mcpHint' },
-    ],
+    items: [{ key: 'mcp', labelKey: 'setting.mcp', hintKey: 'setting.mcpHint' }],
   },
 ];
 const SETTING_ITEMS = SETTING_GROUPS.flatMap((group) => group.items);
@@ -9698,6 +9801,177 @@ async function renderSettingsVoiceSection(): Promise<void> {
   });
 }
 
+/** 「媒体生成」分类：图片 / 视频 两张配置卡，复用设置页的开关行与表单控件。 */
+type MediaKind = 'image' | 'video';
+type MediaRow = { enabled: boolean; baseURL: string; model: string; hasKey: boolean };
+type MediaSettingsView = Record<MediaKind, MediaRow> & {videoProvider:'ark'|'dashscope'};
+type MediaSettingsPatch = MediaSettingsView & Record<MediaKind, MediaRow & {apiKey:string}>;
+async function renderSettingsMediaSection(): Promise<void> {
+  const target = settingsSection;
+  if (!target) return;
+  const holder = document.createElement('div');
+  target.replaceChildren(holder);
+  let state: MediaSettingsView;
+  try { state = await window.mocode.getMediaSettings(); }
+  catch { holder.textContent = t('media.loadFailed'); return; }
+  if (!holder.isConnected || settingsActiveSection !== 'media') return;
+  const videoBase = (provider:string) => provider === 'ark' ? 'https://ark.cn-beijing.volces.com/api/v3' : 'https://dashscope.aliyuncs.com/api/v1';
+  const field = (id:string, label:string, value:string, placeholder = '', type = 'text', wide = false) =>
+    `<label class="field${wide ? ' media-field-wide' : ''}"><span class="field-label">${escapeHtml(label)}</span><input id="media-${id}" class="field-input" type="${type}" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" spellcheck="false"></label>`;
+  const kindBlock = (kind:MediaKind) => `
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${escapeHtml(t(`media.${kind}`))}</b><span>${state[kind].hasKey ? escapeHtml(t('media.keepKey')) : ''}</span></div>
+      <div class="settings-list media-kind-switch">
+        <button type="button" class="settings-row settings-toggle" data-media-enabled="${kind}" role="switch" aria-checked="${state[kind].enabled ? 'true' : 'false'}">
+          <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t(`media.enable.${kind}`))}</span><span class="settings-row-sub">${escapeHtml(t('media.enableHint'))}</span></span>
+          <span class="settings-switch" aria-hidden="true"></span>
+        </button>
+      </div>
+      <div class="media-grid">
+        ${kind === 'video' ? `<label class="field media-field-wide"><span class="field-label">${escapeHtml(t('media.provider'))}</span><select id="media-provider" class="field-input"><option value="ark" ${state.videoProvider==='ark'?'selected':''}>${escapeHtml(t('media.ark'))}</option><option value="dashscope" ${state.videoProvider==='dashscope'?'selected':''}>DashScope</option></select></label>` : ''}
+        ${field(kind+'-url','Base URL',state[kind].baseURL,kind==='video'?videoBase(state.videoProvider):'https://api.openai.com/v1','url',true)}
+        ${field(kind+'-model',t('settings.model'),state[kind].model)}
+        ${field(kind+'-key','API Key','',state[kind].hasKey?t('media.keepKey'):'','password')}
+      </div>
+    </div>`;
+  const kinds: readonly MediaKind[] = ['image','video'];
+  holder.innerHTML = `<form class="media-settings-form">
+    <p class="media-settings-hint">${escapeHtml(t('media.hint'))}</p>
+    ${kinds.map(kindBlock).join('')}
+    <div class="media-actions"><button type="submit" class="settings-action primary">${escapeHtml(t('media.save'))}</button></div>
+  </form>`;
+  const fieldOf = (id:string) => holder.querySelector<HTMLInputElement>(`#media-${id}`)!;
+  const provider = holder.querySelector<HTMLSelectElement>('#media-provider')!;
+  provider.onchange = () => { fieldOf('video-url').placeholder = videoBase(provider.value); };
+  const toggleOf = (kind:MediaKind) => holder.querySelector<HTMLButtonElement>(`[data-media-enabled="${kind}"]`)!;
+  // 每个工具一个开关，互不影响：关掉哪类，那个工具就退出 Agent 的工具面。
+  holder.querySelectorAll<HTMLButtonElement>('[data-media-enabled]').forEach(button => {
+    button.onclick = () => { button.setAttribute('aria-checked', String(button.getAttribute('aria-checked') !== 'true')); };
+  });
+  const form = holder.querySelector('form')!;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const row = (kind:MediaKind) => ({...state[kind],enabled:toggleOf(kind).getAttribute('aria-checked') === 'true',baseURL:fieldOf(kind+'-url').value,model:fieldOf(kind+'-model').value,apiKey:fieldOf(kind+'-key').value});
+    const button = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const result = await window.mocode.setMediaSettings({ image:row('image'),video:row('video'),videoProvider:provider.value==='ark'?'ark':'dashscope' });
+      if (!result.ok) { showToast('error', t(result.error==='key'?'media.keyError':result.error==='invalid'?'media.invalid':'media.saveFailed')); return; }
+      showToast('info',t('media.saved'));
+      if (settingsActiveSection==='media' && holder.isConnected) await renderSettingsMediaSection();
+    } catch { showToast('error',t('media.saveFailed')); } finally { button.disabled = false; }
+  };
+}
+
+async function renderSettingsMailSection(): Promise<void> {
+  if (!settingsSection) return;
+  let view = {
+    user: '', pass: '', to: '', smtpHost: '', smtpPort: 465, smtpSecure: true, imapHost: '', imapPort: 993, imapSecure: true, enabled: true,
+  };
+  try { view = await window.mocode.getMailSettings(); }
+  catch (error) { console.error('[mail] settings', error); }
+  const esc = escapeHtml;
+  settingsSection.innerHTML = `
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mail.enable')}</b><span>${t('mail.enableHint')}</span></div>
+      <div class="settings-list">
+        <button class="settings-row settings-toggle" data-mail-enabled role="switch" aria-checked="${view.enabled ? 'true' : 'false'}">
+          <span class="settings-row-body"><span class="settings-row-title">${t('mail.enable')}</span><span class="settings-row-sub">${t('mail.enableHint')}</span></span>
+          <span class="settings-switch" aria-hidden="true"></span>
+        </button>
+      </div>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mail.account')}</b><span>${t('mail.accountHint')}</span></div>
+      <div class="settings-list settings-mail-form">
+        <label class="field"><span class="field-label">${t('mail.user')}</span><input class="field-input" type="email" autocomplete="off" spellcheck="false" data-mail-field="user" value="${esc(view.user)}" placeholder="you@example.com" /></label>
+        <label class="field"><span class="field-label">${t('mail.pass')}</span><input class="field-input" type="password" autocomplete="new-password" spellcheck="false" data-mail-field="pass" value="${esc(view.pass)}" placeholder="••••••••" /></label>
+        <label class="field"><span class="field-label">${t('mail.to')} <span class="field-optional">${t('mail.toHint')}</span></span><input class="field-input" type="email" autocomplete="off" spellcheck="false" data-mail-field="to" value="${esc(view.to)}" placeholder="you@example.com" /></label>
+      </div>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mail.smtp')}</b><span>SMTP</span></div>
+      <div class="settings-list settings-mail-form">
+        <div class="settings-mail-inline">
+          <label class="field"><span class="field-label">${t('mail.host')}</span><input class="field-input" type="text" autocomplete="off" spellcheck="false" data-mail-field="smtpHost" value="${esc(view.smtpHost)}" placeholder="smtp.qq.com" /></label>
+          <label class="field settings-mail-port"><span class="field-label">${t('mail.port')}</span><input class="field-input" type="number" min="1" max="65535" data-mail-field="smtpPort" value="${view.smtpPort}" /></label>
+        </div>
+        <label class="settings-mail-check"><input type="checkbox" data-mail-field="smtpSecure" ${view.smtpSecure ? 'checked' : ''} /><span>${t('mail.secure')}</span></label>
+      </div>
+    </div>
+    <div class="settings-block">
+      <div class="settings-block-head"><b>${t('mail.imap')}</b><span>IMAP</span></div>
+      <div class="settings-list settings-mail-form">
+        <div class="settings-mail-inline">
+          <label class="field"><span class="field-label">${t('mail.host')}</span><input class="field-input" type="text" autocomplete="off" spellcheck="false" data-mail-field="imapHost" value="${esc(view.imapHost)}" placeholder="imap.qq.com" /></label>
+          <label class="field settings-mail-port"><span class="field-label">${t('mail.port')}</span><input class="field-input" type="number" min="1" max="65535" data-mail-field="imapPort" value="${view.imapPort}" /></label>
+        </div>
+        <label class="settings-mail-check"><input type="checkbox" data-mail-field="imapSecure" ${view.imapSecure ? 'checked' : ''} /><span>${t('mail.secure')}</span></label>
+      </div>
+    </div>
+    <div class="settings-mail-actions">
+      <button class="settings-action" type="button" data-mail-action="test">${t('mail.test')}</button>
+      <button class="settings-action primary" type="button" data-mail-action="save">${t('mail.save')}</button>
+    </div>
+  `;
+  const readForm = () => {
+    const value = (name: string): string => settingsSection!.querySelector<HTMLInputElement>(`[data-mail-field="${name}"]`)?.value.trim() ?? '';
+    const checked = (name: string): boolean => settingsSection!.querySelector<HTMLInputElement>(`[data-mail-field="${name}"]`)?.checked ?? false;
+    return {
+      user: value('user'),
+      pass: settingsSection!.querySelector<HTMLInputElement>('[data-mail-field="pass"]')?.value ?? '',
+      to: value('to'),
+      smtpHost: value('smtpHost'),
+      smtpPort: Number(value('smtpPort')) || 465,
+      smtpSecure: checked('smtpSecure'),
+      imapHost: value('imapHost'),
+      imapPort: Number(value('imapPort')) || 993,
+      imapSecure: checked('imapSecure'),
+      enabled: settingsSection!.querySelector<HTMLButtonElement>('[data-mail-enabled]')?.getAttribute('aria-checked') !== 'false',
+    };
+  };
+  const save = async (): Promise<boolean> => {
+    try {
+      const result = await window.mocode.setMailSettings(readForm());
+      if (!result.ok) { showToast('error', t('mail.saveFailed', { msg: result.message ?? '' }), 4000); return false; }
+      view = result.settings;
+      return true;
+    } catch (error) {
+      showToast('error', t('mail.saveFailed', { msg: String(error) }), 4000);
+      return false;
+    }
+  };
+  settingsSection.querySelector<HTMLButtonElement>('[data-mail-enabled]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    const next = button.getAttribute('aria-checked') !== 'true';
+    button.setAttribute('aria-checked', String(next));
+    await save();
+  });
+  settingsSection.querySelector<HTMLButtonElement>('[data-mail-action="save"]')?.addEventListener('click', async () => {
+    if (await save()) {
+      showToast('success', t('mail.saved'));
+      await renderSettingsMailSection();
+    }
+  });
+  settingsSection.querySelector<HTMLButtonElement>('[data-mail-action="test"]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget as HTMLButtonElement;
+    const form = readForm();
+    if (!form.user || !form.pass || !form.smtpHost || !form.imapHost) { showToast('info', t('mail.notConfigured'), 3000); return; }
+    if (!(await save())) return;
+    button.disabled = true;
+    button.textContent = t('mail.testing');
+    try {
+      const result = await window.mocode.testMail();
+      if (result.ok) showToast('success', t('mail.testOk'), 4000);
+      else showToast('error', t('mail.testFail', { error: result.error ?? `${result.smtp}/${result.imap}` }), 5000);
+    } catch (error) {
+      showToast('error', t('mail.testFail', { error: String(error) }), 5000);
+    }
+    if (settingsActiveSection === 'mail') await renderSettingsMailSection();
+  });
+}
+
 /** 「外观」分类：主题 + 界面语言。 */
 function renderSettingsAppearanceSection(): void {
   if (!settingsSection) return;
@@ -9784,6 +10058,21 @@ function renderSettingsAppearanceSection(): void {
       </div>
     </div>
     <div class="settings-block">
+      <div class="settings-block-head"><b>${t('settings.defaultPermission')}</b><span>${t('settings.defaultPermissionHint')}</span></div>
+      <div class="settings-list" role="radiogroup" aria-label="${t('settings.defaultPermission')}">
+        <button type="button" class="settings-row settings-default-permission" data-default-auto-approve="false" role="radio" aria-checked="false">
+          <span class="settings-row-radio"></span>
+          <span class="settings-row-icon">${icon('shield')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('composer.permissionDefault')}</span><span class="settings-row-sub">${t('composer.permissionDefaultDetail')}</span></span>
+        </button>
+        <button type="button" class="settings-row settings-default-permission" data-default-auto-approve="true" role="radio" aria-checked="false">
+          <span class="settings-row-radio"></span>
+          <span class="settings-row-icon">${icon('bolt')}</span>
+          <span class="settings-row-body"><span class="settings-row-title">${t('composer.permissionAuto')}</span><span class="settings-row-sub">${t('settings.defaultPermissionAutoHint')}</span></span>
+        </button>
+      </div>
+    </div>
+    <div class="settings-block">
       <div class="settings-block-head"><b>${t('appearance.session')}</b><span>${t('appearance.sessionHint')}</span></div>
       <div class="settings-list">
         <button class="settings-row settings-toggle" data-clean-run role="switch" aria-checked="${cleanRunMode ? 'true' : 'false'}">
@@ -9825,6 +10114,15 @@ function renderSettingsAppearanceSection(): void {
   refreshThemeSegmented();
   refreshLanguageSegmented();
   refreshAccentChips();
+  refreshDefaultPermissionSegmented();
+  settingsSection.querySelectorAll<HTMLButtonElement>('.settings-default-permission').forEach((button) => {
+    button.addEventListener('click', () => {
+      const enabled = button.dataset.defaultAutoApprove === 'true';
+      setDefaultAutoApprove(enabled);
+      refreshDefaultPermissionSegmented();
+      showToast('success', t('settings.defaultPermissionSaved', { value: t(enabled ? 'composer.permissionAuto' : 'composer.permissionDefault') }), 2000);
+    });
+  });
   settingsSection.querySelectorAll<HTMLButtonElement>('.settings-theme').forEach((button) => {
     button.addEventListener('click', () => {
       applyTheme(button.dataset.theme as 'light' | 'dark' | 'system');
@@ -10045,6 +10343,8 @@ async function renderSettingsSection(): Promise<void> {
     await renderPanel('usage', settingsSection);
   }
   else if (settingsActiveSection === 'voice') await renderSettingsVoiceSection();
+  else if (settingsActiveSection === 'media') await renderSettingsMediaSection();
+  else if (settingsActiveSection === 'mail') await renderSettingsMailSection();
   else if (settingsActiveSection === 'graph-search') await renderSettingsGraphSearchSection();
   else if (settingsActiveSection === 'archives') await renderArchiveSettings(settingsSection);
   else if (settingsActiveSection === 'appearance') renderSettingsAppearanceSection();

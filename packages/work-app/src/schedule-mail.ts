@@ -9,7 +9,7 @@
  * 任何一步失败（入口不存在、spawn 失败、SMTP 报错）都只返回状态，绝不影响任务结果。
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { resolveMocodeHostLaunchSpec } from '@mocode/runtime/host';
@@ -65,6 +65,39 @@ export function sendScheduleMail(payload: ScheduleMailPayload): Promise<Schedule
         // 找不到 model/mail 配置时核心退出码非 0：对用户而言是「没发」，不是「发失败」。
         if (!error) return resolve('sent');
         resolve(error.code === 1 ? 'failed' : 'failed');
+      },
+    );
+  });
+}
+
+export interface MailTestOutcome {
+  ok: boolean;
+  smtp: 'ok' | 'fail';
+  imap: 'ok' | 'fail' | 'skipped';
+  error?: string;
+}
+
+/** 设置页「发送测试邮件」：spawn 核心入口跑 SMTP+IMAP 自检，结果写回临时文件。 */
+export function testConfiguredMail(): Promise<MailTestOutcome> {
+  const entry = resolveMocodeEntry();
+  if (!entry) return Promise.resolve({ ok: false, smtp: 'fail', imap: 'skipped', error: 'mocode entry not found' });
+  let dir: string;
+  try {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'mocode-mail-test-'));
+  } catch {
+    return Promise.resolve({ ok: false, smtp: 'fail', imap: 'skipped', error: 'temp dir failed' });
+  }
+  const out = path.join(dir, 'result.json');
+  return new Promise<MailTestOutcome>((resolve) => {
+    execFile(
+      process.execPath,
+      [entry, '--mail-test', out],
+      { timeout: SEND_TIMEOUT_MS, windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } },
+      () => {
+        let parsed: MailTestOutcome | null = null;
+        try { parsed = JSON.parse(readFileSync(out, 'utf8')) as MailTestOutcome; } catch { /* 没写出结果就按失败 */ }
+        rmSync(dir, { recursive: true, force: true });
+        resolve(parsed ?? { ok: false, smtp: 'fail', imap: 'skipped', error: 'test failed' });
       },
     );
   });

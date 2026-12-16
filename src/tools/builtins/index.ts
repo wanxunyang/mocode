@@ -27,6 +27,8 @@ import { renderUiTool } from './render-ui.js';
 import { searchToolsTool } from './search-tools.js';
 import { deferExecuteTool } from './defer-execute.js';
 
+import { generateImageTool, generateVideoTool } from './media.js';
+
 const pathResource = (args: Record<string, unknown>): string[] =>
   typeof args.path === 'string' && args.path ? [`file:${args.path}`] : ['workspace'];
 const workspaceResource = (): string[] => ['workspace'];
@@ -71,6 +73,8 @@ export const BUILTIN_TOOLS = {
   run_flow: runFlowTool,
   session_search: sessionSearchTool,
   render_ui: renderUiTool,
+  generate_image: generateImageTool,
+  generate_video: generateVideoTool,
   search_tools: searchToolsTool,
   defer_execute: deferExecuteTool,
 } as const satisfies Record<string, Tool>;
@@ -149,6 +153,8 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   message_bus: { effect: 'write', concurrency: 'serial', resources: () => ['message-bus'] },
   // render_ui 只写 .mocode/previews/ 下的内部预览文件，不碰用户代码、不作 mutation 追踪/回滚；
   // 串行 + 固定资源键排队（与 plan_update/note_append 同款）。
+  generate_image: { effect: 'write', concurrency: 'serial', supportsAbort: true },
+  generate_video: { effect: 'write', concurrency: 'serial', supportsAbort: true },
   render_ui: { effect: 'write', concurrency: 'serial', resources: () => ['ui-preview'] },
   // search_tools 纯读 registry 元数据，无副作用；串行即可。
   search_tools: { effect: 'read', concurrency: 'serial' },

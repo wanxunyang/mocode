@@ -99,7 +99,7 @@
         <aside id="inspector" class="inspector hidden">
           <!-- 左沿拖拽手柄：与侧栏 #sidebar-resize 同一套交互（拖拽改宽 / 双击复位 / 宽度持久化）。 -->
           <div class="inspector-resize" id="inspector-resize" data-i18n-aria="a11y.inspectorResize" role="separator" aria-orientation="vertical"></div>
-          <header class="inspector-header"><b id="inspector-title" data-i18n="inspector.files">文件</b><button id="close-inspector" data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="icon" data-icon="close"></svg></button></header>
+          <header class="inspector-header"><div class="inspector-header-lead"><button id="inspector-back" class="hidden"><svg class="icon" data-icon="arrow-left"></svg></button><b id="inspector-title" data-i18n="inspector.files">文件</b></div><div class="inspector-header-actions"><div id="inspector-actions" class="inspector-actions"></div><button id="close-inspector" data-i18n-title="common.close" data-i18n-aria="common.close"><svg class="icon" data-icon="close"></svg></button></div></header>
           <!-- 源代码管理内部的页签：暂存改动与 Git 历史同属"源代码管理"，
                不再各占九宫格里一个入口。只在 source / history 视图可见。 -->
           <div id="inspector-tabs" class="inspector-tabs hidden" role="tablist"><button id="scm-tab-changes" role="tab" class="inspector-tab active" data-i18n="scm.tabChanges">更改</button><button id="scm-tab-history" role="tab" class="inspector-tab" data-i18n="scm.tabHistory">历史</button></div>
@@ -176,7 +176,7 @@
               </button>
               <button class="composer-option" type="button" role="menuitemradio" aria-checked="false" data-auto-approve="true">
                 <span class="composer-option-icon"><svg class="icon" data-icon="bolt"></svg></span>
-                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="composer.permissionAuto">自动批准</span><span class="composer-option-detail" data-i18n="composer.permissionAutoDetail">本任务自动批准常规操作，高风险操作沿用原有审批规则</span></span>
+                <span class="composer-option-copy"><span class="composer-option-name" data-i18n="composer.permissionAuto">自动批准</span><span class="composer-option-detail" data-i18n="composer.permissionAutoDetail">本任务自动批准全部工具操作（含工作区外文件修改、shell 命令与敏感操作），不弹权限确认</span></span>
                 <svg class="icon composer-option-check" data-icon="check"></svg>
               </button>
             </div>

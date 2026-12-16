@@ -6,8 +6,8 @@
  *    就以为自己在改本项目。
  *  - 工作区外也提供「以后不再询问此工具」:用户主动选它即全局放行该工具(含越界写)。
  *  - 会话/项目级授权仍然可记住,但粒度是「工具 + 目录」:同目录第二个文件不再问,换目录要再问。
- *  - 自动批准(autoApprove)覆盖越界写 —— 用户显式选了自动批准,跨工作区编辑不再逐次点头;
- *    硬闸仍在:strict 沙箱、risk=dangerous、forceOnce(computer 敏感内容 / 敏感 flow)。
+ *  - 自动批准(autoApprove)覆盖本轮一切权限确认 —— 含越界写、risk=dangerous(run_command 等)
+ *    与 forceOnce(computer 敏感内容 / 敏感 flow);仍生效的只有非弹窗硬闸:strict 沙箱与 signal 中止。
  *  - 读(read_file)不弹确认:读无副作用。
  */
 import test, { afterEach, beforeEach } from 'node:test';
@@ -151,6 +151,45 @@ test('会话级授权按目录记住:同目录第二个文件不再问,换目录
   } finally {
     rmSync(fresh, { recursive: true, force: true });
   }
+});
+
+test('自动批准同时覆盖工作区内写、越界写、dangerous 工具与 forceOnce 审查', async () => {
+  const dangerousStub: Tool = { ...writeStub, name: 'run_command', risk: 'dangerous' };
+  const dangerousRec = recorder(t('permission.deny'));
+  assert.equal(
+    await checkPermissionWithConfig(permissionConfig, dangerousStub, { command: 'rm -rf build' }, undefined, {
+      prompt: dangerousRec.prompt,
+      autoApprove: true,
+    }),
+    'allow',
+  );
+  assert.equal(dangerousRec.seen.length, 0, 'autoApprove 下 dangerous 工具不弹窗');
+
+  // computer 敏感文本命中 forceOnce 审查:自动批准下也不弹。
+  const computerStub: Tool = { ...writeStub, name: 'computer', risk: 'dangerous' };
+  const forceOnceRec = recorder(t('permission.deny'));
+  assert.equal(
+    await checkPermissionWithConfig(
+      permissionConfig,
+      computerStub,
+      { action: 'type', text: 'password: hunter2' },
+      undefined,
+      { prompt: forceOnceRec.prompt, autoApprove: true },
+    ),
+    'allow',
+  );
+  assert.equal(forceOnceRec.seen.length, 0, 'autoApprove 下 forceOnce 审查不弹窗');
+
+  // 中止信号仍然生效:自动批准不是「取消不停」。
+  const abort = new AbortController();
+  abort.abort();
+  assert.equal(
+    await checkPermissionWithConfig(permissionConfig, writeStub, { path: 'src/a.ts', content: 'x' }, abort.signal, {
+      prompt: recorder(t('permission.allow')).prompt,
+      autoApprove: true,
+    }),
+    'deny',
+  );
 });
 
 test('自动批准同时覆盖工作区内写与越界写', async () => {

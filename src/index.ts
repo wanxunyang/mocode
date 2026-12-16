@@ -1,5 +1,5 @@
 import { exitAltScreen } from './ui/layout.js';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { readConfigFile } from './config/file.js';
 import { detectLanguage, setLanguage, t } from './i18n/index.js';
 import { shutdownRuntime, shutdownRuntimeSync } from './runtime/shutdown.js';
@@ -163,6 +163,44 @@ async function main(): Promise<void> {
     const code = await runSuperviseCli(args.slice(1));
     await shutdownRuntime();
     process.exit(code);
+  }
+
+  if (args.includes('--mail-test') || args.includes('--notify-schedule-result')) {
+    // 内部邮件模式不走 config/index.ts（不触发模型校验/loadEnvFiles），
+    // 手动从 ~/.mocode/config 回填邮件相关 env，否则直接读文件配置的用户两项都读不到。
+    const saved = readConfigFile();
+    for (const [key, value] of Object.entries(saved)) {
+      if (key.startsWith('MOCODE_MAIL_') || key.startsWith('MOCODE_SMTP_') || key.startsWith('MOCODE_IMAP_')) {
+        if (process.env[key] === undefined) process.env[key] = value;
+      }
+    }
+  }
+
+  if (args.includes('--mail-test')) {
+    const out = args[args.indexOf('--mail-test') + 1];
+    if (!out) process.exit(1);
+    try {
+      const { sendTestMail } = await import('./mail/index.js');
+      const result = await sendTestMail();
+      writeFileSync(out, JSON.stringify(result), 'utf8');
+      process.exit(result.ok ? 0 : 2);
+    } catch (cause) {
+      try {
+        writeFileSync(
+          out,
+          JSON.stringify({
+            ok: false,
+            smtp: 'fail',
+            imap: 'skipped',
+            error: cause instanceof Error ? cause.message : String(cause),
+          }),
+          'utf8',
+        );
+      } catch {
+        /* ignore */
+      }
+      process.exit(2);
+    }
   }
 
   if (args.includes('--notify-schedule-result')) {

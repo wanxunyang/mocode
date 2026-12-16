@@ -158,6 +158,41 @@ export const sessionCommands: CommandHandler[] = [
     layout.contentWrite(`${ui.dim}(dry-run;加 --yes 执行,归档/清除不可逆)${ui.reset}\n`);
     return next();
   },
+  // /gc [--yes]:中间产物回收(mocode 自己的 .mocode/{scratch,screenshots,previews,dev-servers,
+  // browser,bus,orchestrations,schedules/runs} 按 TTL 清理;MOCODE_TRANSIENT_TTL_DAYS 默认 7 天)。
+  // 默认(及 --dry-run)只列计划;--yes 才真删——删除不可逆,用显式参数。
+  async (ctx) => {
+    if (ctx.line !== '/gc' && !ctx.line.startsWith('/gc ')) return unhandled();
+    const args = ctx.line.slice(3).trim();
+    if (args && args !== '--yes' && args !== '--dry-run') {
+      layout.contentWrite(`${ui.yellow}用法: /gc [--dry-run|--yes]${ui.reset}\n`);
+      return next();
+    }
+    const fmt = (n: number): string =>
+      n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : `${(n / 1024).toFixed(0)}KB`;
+    if (args === '--yes') {
+      const result = ctx.runtime.session.gcTransient({ dryRun: false });
+      layout.contentWrite(
+        `${ui.accent}已清理 ${result.removed} 项中间产物,回收 ${fmt(result.bytesReclaimed)}${ui.reset}\n`,
+      );
+      return next();
+    }
+    const plan = ctx.runtime.session.planTransientGc();
+    if (plan.items.length === 0) {
+      layout.contentWrite(`${ui.dim}(没有需要清理的中间产物)${ui.reset}\n`);
+      return next();
+    }
+    for (const it of plan.items.slice(0, 30)) {
+      layout.contentWrite(
+        `  ${ui.yellow}清理${ui.reset}  ${it.rel}  ${it.ageDays.toFixed(0)}天  ${fmt(it.sizeBytes)}\n`,
+      );
+    }
+    if (plan.items.length > 30) layout.contentWrite(`  ${ui.dim}…还有 ${plan.items.length - 30} 项${ui.reset}\n`);
+    layout.contentWrite(
+      `  ${ui.dim}共 ${plan.items.length} 项,可回收 ${fmt(plan.bytesReclaimable)}(dry-run;加 --yes 执行)${ui.reset}\n`,
+    );
+    return next();
+  },
   // /ssearch <关键词>:跨会话搜索归档(episodic),命中显示 id/日期/摘要。
   // 未 purge 的会话可直接 /resume <id> 取回;已 purge 仅可检索摘要。
   (ctx) => {

@@ -1,7 +1,7 @@
 import type { Tool, ToolOutcome } from '../types.js';
 import { defaultToolRuntime } from '../registry.js';
 import { validateToolArguments } from '../validation.js';
-import { DEFERRED_TOOL_NAMES, isDeferredTool, isDeferredToolHardDisabled } from '../tool-activation.js';
+import { isDeferredTool, isDeferredToolHardDisabled } from '../tool-activation.js';
 
 /**
  * defer_execute：延迟工具的通用执行壳。
@@ -21,7 +21,7 @@ export const deferExecuteTool: Tool = {
   risk: 'safe',
   description: [
     "Execute a deferred tool by name with its arguments, after validating them against that tool's JSON Schema.",
-    `Deferred tools: ${DEFERRED_TOOL_NAMES.join(', ')}.`,
+    'Only deferred tools currently exposed (see the system prompt) are executable; a tool that is switched off or unconfigured is not registered at all.',
     'First call `search_tools` for the tool to read its schema, then call `defer_execute({ tool, arguments })`.',
     'If validation fails, call `search_tools` again to refresh the schema; do not guess parameter names.',
     'Do not pass resident tools (read_file, write_file, run_command, …) — call those directly.',

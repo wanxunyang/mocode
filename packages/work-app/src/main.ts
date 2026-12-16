@@ -122,7 +122,8 @@ import { MemoryEmbeddingService } from './embedding/service.js';
 import type { EmbeddingAction } from './embedding/models.js';
 import { createScheduleStore, type DesktopSchedule } from './schedules.js';
 import { cronMatches } from './schedules.js';
-import { sendScheduleMail } from './schedule-mail.js';
+import { sendScheduleMail, testConfiguredMail } from './schedule-mail.js';
+import { guessMailHosts, mailSettingsPatch, parseMailSettings, type MailSettingsView } from './mail-settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const appIconPath = path.join(__dirname, 'assets', 'icon.png');
@@ -873,7 +874,6 @@ const exactlyTrue = (value: string | undefined): boolean => (value ?? '').trim()
 const SETTING_TOGGLES = {
   autoCompact: { env: 'AUTO_COMPACT', on: notOff },
   memory: { env: 'MEMORY_ENABLED', on: exactlyTrue },
-  subAgent: { env: 'MOCODE_SUBAGENT_ENABLED', on: exactlyTrue },
   autoReflect: { env: 'AUTO_REFLECT', on: notOff },
   // MCP 总开关（core 的 readMcpServers 认 MOCODE_MCP_ENABLED=false）。
   mcp: { env: 'MOCODE_MCP_ENABLED', on: notOff },
@@ -882,9 +882,6 @@ const SETTING_TOGGLES = {
   proactive: { env: 'MOCODE_MEMORY_PROACTIVE', on: notOff },
   episodic: { env: 'MOCODE_MEMORY_EPISODIC', on: notOff },
   consolidate: { env: 'MOCODE_MEMORY_CONSOLIDATE', on: notOff },
-  // 默认不挂的工具簇（/fe、/cu）：显式 true 才进默认工具面。
-  frontendTools: { env: 'MOCODE_FRONTEND_TOOLS_ENABLED', on: exactlyTrue },
-  computerUse: { env: 'MOCODE_COMPUTER_USE_ENABLED', on: exactlyTrue },
 } as const;
 type SettingKey = keyof typeof SETTING_TOGGLES;
 
@@ -1098,6 +1095,8 @@ function launchScheduleRun(schedule: DesktopSchedule): { task: TaskRecord; busy:
   broadcastState();
   void ensureAgent(task).send({
     type: 'run', id: task.id, prompt: schedule.prompt,
+    // 定时任务无人值守：一律自动批准，避免卡在权限确认弹窗上整晚不干活。
+    autoApprove: true,
     // 带上会话 id，host 的 prepareSession 才会读回那条对话继续，而不是另开一个新会话。
     ...(boundSession ? { sessionId: boundSession } : {}),
   } as HostCommand);
@@ -1646,6 +1645,11 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
     task.status = 'waiting';
     // 审批 / 提问的标题就是「它在等什么」，直接放进通知体，用户不点开也大致知道要答什么。
     notifyNeedsAttention(task, String(payload.title ?? '').trim());
+  }
+  // 邮件回复先答了：任务已不再卡在等待确认上，侧栏/提醒条要跟着回到运行态。
+  if (event === 'approval_resolved') {
+    task.status = 'running';
+    notifiedWaitingTasks.delete(task.id);
   }
   // 一旦它重新动起来，就把「提醒过」的记录清掉：下次再卡住要重新提醒一次。
   if (event === 'status' || event === 'run_started' || event === 'run_aborted' || event === 'run_completed' || event === 'run_failed') {
@@ -2753,6 +2757,14 @@ function handleAgentSend(value: Record<string, unknown>): void {
   const id = typeof value.id === 'string' ? value.id : randomUUID();
   const task = taskById(id);
   if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
+  // 运行中切换自动批准：只转发给已在跑的单会话 host（没有实例就等下一次 run 带上新偏好）。
+  // 命令 id 用合成值，避免 host 报错被归到任务 id 上。
+  if (value.type === 'set_auto_approve') {
+    const live = agents.get(id);
+    if (!live) return;
+    void live.send({ id: `set-auto-approve-${randomUUID()}`, type: 'set_auto_approve', autoApprove: value.autoApprove === true } as HostCommand);
+    return;
+  }
   // Super Agent 任务走自己的实例。识别依据是任务记录，不是客户端临时传的字段。
   const wantsSupervisor = task.executionMode === 'supervisor' || value.executionMode === 'supervisor';
   if (wantsSupervisor && !handleSupervisorCommand(task, value)) return;
@@ -3866,7 +3878,52 @@ function installIpc(): void {
     // 第一次添加且当前没有激活预设时，顺手把第一个设为当前 —— 与新增模型表单的默认行为一致。
     return { ok: true, added, message: tMain('main.provider.added', { n: added.length }) };
   });
+  ipcMain.handle('work:get-media-settings', async () => {
+    const { mediaSettingsView } = await import('./media-settings.js');
+    return mediaSettingsView(readUserConfig());
+  });
+  ipcMain.handle('work:set-media-settings', async (_event, payload: unknown) => {
+    const { mediaSettingsPatch } = await import('./media-settings.js');
+    const current = readUserConfig();
+    const result = mediaSettingsPatch(payload, current);
+    if (!result.ok) return result;
+    const patch = result.patch;
+    // Never inherit a credential from a different endpoint via the host's environment.
+    for (const kind of ['IMAGE', 'VIDEO']) {
+      const key = `MEDIA_${kind}_API_KEY`;
+      if (!(key in patch)) patch[key] = current[key] || null;
+    }
+    try { writeUserConfig(patch); } catch { return { ok: false, error: 'save' }; }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === null) delete process.env[key];
+      else process.env[key] = value;
+    }
+    restartAllAgents();
+    return { ok: true };
+  });
   ipcMain.handle('work:get-settings', () => readSettings());
+  // 邮件远程审批 / 定时任务结果邮件：与终端共享 ~/.mocode/config 的同一组 MOCODE_MAIL_* 键。
+  ipcMain.handle('work:get-mail-settings', () => parseMailSettings(readUserConfig()));
+  ipcMain.handle('work:set-mail-settings', (_event, raw: Partial<MailSettingsView>) => {
+    const snapshot = parseMailSettings(readUserConfig());
+    const input = raw && typeof raw === 'object' ? { ...raw } : {};
+    const guess = guessMailHosts(input.user ?? snapshot.user);
+    if (guess) {
+      if (!(input.smtpHost ?? snapshot.smtpHost).trim()) input.smtpHost = guess.smtp;
+      if (!(input.imapHost ?? snapshot.imapHost).trim()) input.imapHost = guess.imap;
+    }
+    const patch = mailSettingsPatch(input, snapshot);
+    try { writeUserConfig(patch); } catch (error) { return { ok: false, message: tMain('main.mail.writeFail', { msg: (error as Error).message }), settings: snapshot }; }
+    // 非空值同步到本进程 env，重启后的 host / 定时任务子进程读同一份 config。
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === null) delete process.env[key];
+      else process.env[key] = value;
+    }
+    // host 启动时固化邮箱配置：空闲实例换代，运行中的下一轮生效（不会打断正在跑的任务）。
+    restartAllAgents();
+    return { ok: true, settings: parseMailSettings(readUserConfig()) };
+  });
+  ipcMain.handle('work:test-mail', () => testConfiguredMail());
   ipcMain.handle('work:set-settings', (_event, patch: Record<string, unknown>) => {
     if (!patch || typeof patch !== 'object') return readSettings();
     if (isPetCharacter(patch.petCharacter)) {

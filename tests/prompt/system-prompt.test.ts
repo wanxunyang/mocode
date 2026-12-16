@@ -30,5 +30,5 @@ test('plan 模式追加只读约束段', () => {
 test('Skills 段仍在系统提示内（effectiveSystemPrompt 未被绕过）', () => {
   const prompt = buildSystemMessage({ memoryEnabled: false });
   // skills 段只在存在可用 skill 时出现；这里断言的是「没被拼成残缺的 base」。
-  assert.ok(prompt.includes('terminal coding agent'), 'base 主体必须存在');
+  assert.ok(prompt.includes('general-purpose agent'), 'base 主体必须存在');
 });

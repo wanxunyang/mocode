@@ -51,12 +51,15 @@ import {
   describeCondition,
   parseWaitCondition,
   pickTypeMethod,
+  shouldRetrySettle,
+  sleepWithSignal,
   waitUntil,
   WAIT_UNTIL_DEFAULT_TIMEOUT_MS,
   WAIT_UNTIL_MAX_TIMEOUT_MS,
   WAIT_UNTIL_MIN_TIMEOUT_MS,
   type ElementTarget,
 } from '../../runtime/wait-until.js';
+import { annotateMarks, markRectForElement, type MarkBox } from '../../runtime/screen-marks.js';
 import {
   appendTrace,
   buildTraceEntry,
@@ -99,6 +102,21 @@ function diffThreshold(): number {
 
 const WAIT_MAX_MS = 10000;
 const SCROLL_MAX = 10;
+
+/**
+ * 输入动作后重抓的收尾预算:首帧差异低于阈值时,最多再等几轮、每轮间隔多久。
+ * 注入刚返回时界面常常还没重绘完,立刻截屏会误判「没变化」并把旧帧当结果回灌。
+ * 只有「首帧没变化」才付这笔延迟;真变了立刻返回。可以设 MOCODE_CU_SETTLE_RETRIES=0 关掉。
+ */
+const SETTLE_INTERVAL_MS = 200;
+const SETTLE_DEFAULT_RETRIES = 2;
+function settleRetries(): number {
+  const raw = Number(process.env.MOCODE_CU_SETTLE_RETRIES);
+  if (!Number.isInteger(raw) || raw < 0 || raw > 5) return SETTLE_DEFAULT_RETRIES;
+  return raw;
+}
+/** 不改变画面的动作(显式等待 / 读光标)不做收尾重抓。 */
+const NO_SETTLE_ACTIONS: ReadonlySet<string> = new Set(['wait', 'cursor_position']);
 
 const ACTIONS = [
   'screenshot',
@@ -652,6 +670,8 @@ export interface ComputerMetric {
   diff?: number;
   /** 差分命中、未回灌图片。 */
   skipped: boolean;
+  /** 动作后收尾等待累计毫秒(重抓等界面重绘)。 */
+  settleMs?: number;
 }
 
 const METRIC_CAP = 50;
@@ -1099,13 +1119,32 @@ const computerToolBase: Tool = {
           const att = await toAttachment(shot.path, m);
           commitFrame(att.img);
           m.bytes = att.bytes;
+          // set-of-marks:把 ref 直接画在截图上(黄框 + 左上角编号),模型读图上编号,
+          // 不必自己把文本里的坐标表映射到画面。只标画得出来的元素,越界的不标。
+          const marks: MarkBox[] = [];
+          for (const it of items) {
+            const rect = markRectForElement(it.node.rect, screen, att.img.width, att.img.height);
+            if (rect) marks.push({ label: it.ref, rect });
+          }
+          const marked = marks.length > 0 ? annotateMarks(att.img, marks) : att.img;
+          const markedBuf = encodePng(marked);
+          m.bytes = markedBuf.length;
+          const note =
+            marks.length > 0
+              ? ` ${marks.length} of ${items.length} elements are outlined on the attached screenshot and labeled with their ref (eN).`
+              : '';
           return {
             status: 'success',
             code: 'OK',
             retryable: false,
-            output: text,
+            output: `${text}${note}`,
             modelAttachments: [
-              { type: 'image', name: 'computer-inspect.png', mime: 'image/png', dataUrl: att.dataUrl },
+              {
+                type: 'image',
+                name: 'computer-inspect.png',
+                mime: 'image/png',
+                dataUrl: `data:image/png;base64,${markedBuf.toString('base64')}`,
+              },
             ],
           };
         }
@@ -1209,11 +1248,24 @@ const computerToolBase: Tool = {
       if (action === 'left_mouse_up') pendingMouseDown = false;
 
       t = Date.now();
-      const after = await capturePrimary(ctx?.signal);
+      let after = await capturePrimary(ctx?.signal);
       m.captureMs += Date.now() - t;
       const geometryStale = syncGeometry(after);
 
-      const att = await toAttachment(after.path, m);
+      let att = await toAttachment(after.path, m);
+      // 收尾:首帧与上一帧相同不代表动作无效,可能只是 UI 还没重绘。
+      // 以同一基准(lastFrame 未变)重抓到有变化或预算用尽为止;真变了立刻停。
+      const retries = NO_SETTLE_ACTIONS.has(action) ? 0 : settleRetries();
+      let settleAttempts = 0;
+      while (shouldRetrySettle(att.diff, settleAttempts + 1, retries, diffThreshold())) {
+        settleAttempts++;
+        const ts = Date.now();
+        await sleepWithSignal(SETTLE_INTERVAL_MS, ctx?.signal);
+        after = await capturePrimary(ctx?.signal);
+        m.captureMs += Date.now() - ts;
+        att = await toAttachment(after.path, m);
+      }
+      if (settleAttempts > 0) m.settleMs = settleAttempts * SETTLE_INTERVAL_MS;
       m.bytes = att.bytes;
       m.diff = att.diff;
 

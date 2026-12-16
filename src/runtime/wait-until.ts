@@ -218,6 +218,31 @@ export async function waitUntil(cond: WaitCondition, timeoutMs: number, deps: Wa
   }
 }
 
+// ── 动作后收尾(computer 注入后等界面重绘)───────────────────────────────
+
+/** 带 abort 的 sleep:abort 时立刻 resolve。 */
+export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return defaultSleep(ms, signal);
+}
+
+/**
+ * computer 输入动作后是否再抓一帧等重绘。
+ *
+ * 注入刚返回时 UI 往往还没画完:首帧差异低于阈值不等于「动作没生效」。只在有基准
+ * (diff !== undefined)、重试预算未用尽、且差异仍低于阈值时重抓;预算用尽后按首帧判定。
+ */
+export function shouldRetrySettle(
+  diff: number | undefined,
+  attempts: number,
+  retries: number,
+  threshold: number,
+): boolean {
+  if (diff === undefined) return false;
+  if (retries <= 0) return false;
+  if (attempts > retries) return false;
+  return diff < threshold;
+}
+
 // ── type 输入方式 ──────────────────────────────────────────────────────
 
 export type TypeMethod = 'keys' | 'paste';

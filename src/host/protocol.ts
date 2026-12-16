@@ -177,6 +177,12 @@ export function parseCommand(value: unknown): HostCommand | null {
     const mode = oneOf(input.mode, MODES);
     return mode ? { id, type: 'set_mode', mode } : null;
   }
+  if (input.type === 'set_auto_approve') {
+    // 缺字段 / 非布尔一律拒绝：权限开关不能因拼错值而静默落在任意一侧。
+    return typeof input.autoApprove === 'boolean'
+      ? { id, type: 'set_auto_approve', autoApprove: input.autoApprove }
+      : null;
+  }
   if (input.type === 'sessions') {
     const action = oneOf(input.action, SESSION_ACTIONS);
     if (!action) return null;
