@@ -36,7 +36,7 @@ import { loadDocumentImages } from './doc-images.js';
 import { renderMermaidBlocks, refreshMermaidTheme } from './mermaid.js';
 import { t, getLang, setLang, onLangChange, applyStaticI18n, initLangFromConfig, MOD, SUPPORTED_LANGS, LANG_NAMES, type LocaleKey, type SupportedLang } from '../i18n/index.js';
 import type { RecoverySnapshot, StreamNotice } from '../recovery-log.js';
-import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot } from '../change-snapshot.js';
+import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot, type ChangeSnapshotFile } from '../change-snapshot.js';
 import { transcriptSource, type HistoryItem } from '../transcript-view.js';
 import type { WorkAttachment, AttachmentResult, AttachmentErrorCode } from '../attachment-types.js';
 import type { EmbeddingAction, EmbeddingOperation, EmbeddingSettingsResult, EmbeddingSettingsStatus } from '../embedding/models.js';
@@ -60,7 +60,7 @@ import {
 import { supervisorBoardHtml, supervisorCardHtml, type SupervisorViewLabels } from './supervisor-view.js';
 import type { RunView } from '@mocode/protocol/supervisor';
 // 一轮跑完后摆在会话下方的「本轮改动」长条列表（结构纯函数，事件与语言由本文件提供）。
-import { changesBarHtml, type ChangesBarFile, type ChangesBarLabels } from './changes-bar.js';
+import { changesBarHtml, type ChangesBarLabels } from './changes-bar.js';
 // 「检查」面板把 `pm run x` 拼成命令行：与主进程用同一份纯函数，避免两处拼法漂移。
 import { checkCommand, type PackageManager } from '../checks.js';
 // 空间内联区/展开区都要把「任务」与「终端会话」按时间混排：规则单独成纯函数，可单测。
@@ -71,6 +71,7 @@ import { ToolTurnOwner } from './tool-turn-owner.js';
 import { resolveSteerTextPlacement } from './steer-text-sink.js';
 import {
   reasoningCapabilityForPreset,
+  type AdjustableEffort,
   type EffortValue,
   type ReasoningCapability,
   type WorkPresetDraft,
@@ -1150,12 +1151,27 @@ function completedAssistantTurn(): HTMLElement | null {
  * 不该影响 B 轮（早先那条全局长条只有一个开关，是因为那时只显示最新一轮）。
  * 重画而非只切 class —— 开合状态同时决定 caret 方向与 aria-expanded。
  */
-function paintTurnChanges(container: HTMLElement, taskId: string, files: ChangesBarFile[]): void {
+/** 每张「本轮改动」卡片的完整数据（含这一轮 diff）：WeakMap 避免把 diff 串写进 DOM dataset。 */
+const turnChangeFiles = new WeakMap<HTMLElement, ChangeSnapshotFile[]>();
+/** 右侧面板当前正在看的那一轮改动；null = 看整任务的累计改动（旧的「全部改动」入口）。 */
+let roundChanges: { taskId: string; files: ChangeSnapshotFile[] } | null = null;
+
+function paintTurnChanges(container: HTMLElement, taskId: string, files: ChangeSnapshotFile[]): void {
   const expanded = container.dataset.expanded !== '0';
   container.innerHTML = changesBarHtml(files, expanded, changesBarLabels());
   mountIcons(container);
   container.querySelectorAll<HTMLButtonElement>('[data-change-path]').forEach((row) => {
-    row.addEventListener('click', () => openChangeDiff(taskId, row.dataset.changePath ?? ''));
+    const path = row.dataset.changePath ?? '';
+    const file = files.find((item) => item.path === path);
+    row.addEventListener('click', () => {
+      hideChangeHover();
+      openRoundChanges(taskId, files, path);
+    });
+    // 悬停长条：在该文件行旁边弹出这一轮的 diff，可在弹窗里上下滚动查看。
+    row.addEventListener('mouseenter', (event) => { if (file?.diff) showChangeHover(row, file, event); });
+    row.addEventListener('mouseleave', scheduleHideChangeHover);
+    row.addEventListener('focus', () => { if (file?.diff) showChangeHover(row, file); });
+    row.addEventListener('blur', scheduleHideChangeHover);
   });
   container.querySelector('[data-changes-all]')?.addEventListener('click', () => openInspector('changes'));
   // 标题行整行都是折叠开关（「全部改动」在它右边，不共用点击区）。
@@ -1166,7 +1182,7 @@ function paintTurnChanges(container: HTMLElement, taskId: string, files: Changes
 }
 
 /** 把改动清单挂到某条助手消息尾部；同一轮再次到来时原地重画，不叠第二张。 */
-function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: ChangesBarFile[]): void {
+function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: ChangeSnapshotFile[]): void {
   if (!turn || !files.length) return;
   // 挂在正文容器里（正文 / 工具行之后）：它是这一轮回答的收尾，不是独立的一段消息。
   // 落到 .message 上会被 grid 摆到操作按钮那一行，还得为「没改文件的轮次」多留一个空行。
@@ -1179,9 +1195,9 @@ function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: Chan
     // 入场动画只播一次：折叠 / 展开与本轮重画都走 paintTurnChanges，不该再闪一遍。
     container.addEventListener('animationend', () => container!.classList.remove('is-entering'), { once: true });
   }
-  // 数据同时留在 dataset 上：切语言要按新文案重画，而那次重画没有事件可用。
+  // 数据留在 WeakMap 里：切语言要按新文案重画，而那次重画没有事件可用。
   container.dataset.taskId = taskId;
-  container.dataset.changes = JSON.stringify(files);
+  turnChangeFiles.set(container, files);
   paintTurnChanges(container, taskId, files);
 }
 
@@ -1192,24 +1208,18 @@ function renderChangeSnapshot(taskId: string, snapshot: ChangeSnapshot): void {
   attachTurnChanges(turn, taskId, snapshot.files);
 }
 
-/** 切语言：卡片文案是生成时写死的，就地按新语言重画每一张（文件清单从 dataset 里取回来）。 */
+/** 切语言：卡片文案是生成时写死的，就地按新语言重画每一张（文件清单从 WeakMap 里取回来）。 */
 function relabelTurnChanges(): void {
   for (const container of Array.from(conversation.querySelectorAll<HTMLElement>('.message-changes'))) {
-    const raw = container.dataset.changes;
-    if (!raw) continue;
-    try { paintTurnChanges(container, container.dataset.taskId ?? '', changeFilesFrom(JSON.parse(raw))); } catch { /* 坏数据保持原样 */ }
+    const files = turnChangeFiles.get(container);
+    if (!files) continue;
+    paintTurnChanges(container, container.dataset.taskId ?? '', files);
   }
 }
 
-/**
- * 打开右侧面板看某个文件的改动（长条点击）。
- *
- * 走「改动」面板那套逐文件 diff：先把它需要的视图前置条件摆好（面板可见、浏览器 / 终端
- * 让位、页签同步），再直接铺这一条 —— 不能让 refreshInspector 先画一遍列表再被覆盖，
- * 那会出现「点一下先闪一下列表」。
- */
-function openChangeDiff(taskId: string, path: string): void {
-  if (!path) return;
+/** 打开右侧面板看某一轮（仅该轮）的改动；`focusPath` 有值时直接展开该文件的这一轮 diff。 */
+function openRoundChanges(taskId: string, files: ChangeSnapshotFile[], focusPath?: string): void {
+  roundChanges = { taskId, files };
   activeInspectorTab = 'changes';
   inspector.classList.remove('hidden');
   inspectorContent.classList.remove('hidden');
@@ -1220,8 +1230,108 @@ function openChangeDiff(taskId: string, path: string): void {
   syncScmTabs();
   closeSourceControl();
   closeHistory();
-  void showChangeDiff(taskId, path);
+  if (focusPath) showRoundChangeDiff(focusPath);
+  else renderRoundChangesPanel();
 }
+
+/** 「本轮改动」文件列表（只读本轮，不混入其它轮次与工作区未提交改动）。 */
+function renderRoundChangesPanel(): void {
+  if (!roundChanges) return;
+  resetInspectorHeaderTools();
+  inspectorTitle.textContent = t('changes.roundTitle');
+  const files = roundChanges.files;
+  if (!files.length) { inspectorContent.innerHTML = `<p class="inspector-empty">${escapeHtml(t('changes.roundEmpty'))}</p>`; return; }
+  const rows = files.map((file) => {
+    const added = file.added > 0 ? `<span class="diff-add">+${file.added}</span>` : '';
+    const removed = file.removed > 0 ? `<span class="diff-del">-${file.removed}</span>` : '';
+    const badge = file.untracked ? `<span class="changes-badge">${t('changes.untracked')}</span>` : '';
+    return `<button class="inspector-row changes-row" data-round-change-path="${escapeHtml(file.path)}" title="${escapeHtml(file.path)}"><span class="changes-path">${escapeHtml(file.path)}</span><span class="changes-stat">${badge}${added}${removed}</span></button>`;
+  }).join('');
+  inspectorContent.innerHTML = `<p class="tree-note">${escapeHtml(t('changes.roundCount', { n: String(files.length) }))}</p>`
+    + `<div class="changes-list">${rows}</div>`
+    + `<p class="inspector-hint">${escapeHtml(t('changes.roundHint'))}</p>`;
+  inspectorContent.querySelectorAll<HTMLButtonElement>('[data-round-change-path]').forEach((button) =>
+    button.addEventListener('click', () => showRoundChangeDiff(button.dataset.roundChangePath ?? '')),
+  );
+}
+
+/** 本轮单个文件的 diff：数据直接来自这一轮快照，不再拿 git HEAD 重算。 */
+function showRoundChangeDiff(path: string): void {
+  if (!path || !roundChanges) return;
+  const file = roundChanges.files.find((item) => item.path === path);
+  inspectorTitle.textContent = path;
+  inspectorActions.innerHTML = '';
+  showInspectorBack('changes.back', () => { renderRoundChangesPanel(); });
+  if (!file) { inspectorContent.innerHTML = `<p class="inspector-empty">${escapeHtml(t('changes.noDiff'))}</p>`; return; }
+  if (file.diff === undefined) {
+    // 旧会话没有记录本轮 diff：退回原有逻辑展示当前 HEAD 差异，并在下方注明。
+    inspectorContent.innerHTML = `<p class="inspector-empty">${escapeHtml(t('changes.roundNoDiff'))}</p>`;
+    return;
+  }
+  const body = file.diff;
+  const rendered = renderRoundDiff(body);
+  inspectorContent.innerHTML = (rendered ?? (body.trim() ? `<pre class="file-preview diff-preview">${escapeHtml(body)}</pre>` : `<p class="inspector-empty">${t('changes.noDiff')}</p>`))
+    + (file.diffTruncated ? `<p class="inspector-empty">${t('changes.diffTruncated')}</p>` : '');
+}
+
+/* ── 悬停在「本轮改动」文件条上：浮出这一轮的 diff 弹窗（可上下滚）── */
+let changeHoverEl: HTMLElement | null = null;
+let changeHoverTimer = 0;
+
+function ensureChangeHover(): HTMLElement {
+  if (changeHoverEl) return changeHoverEl;
+  const pop = document.createElement('section');
+  pop.className = 'change-hover-pop hidden';
+  pop.setAttribute('role', 'tooltip');
+  pop.innerHTML = '<div class="change-hover-head"></div><div class="change-hover-body"></div>';
+  pop.addEventListener('mouseenter', () => { if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; } });
+  pop.addEventListener('mouseleave', scheduleHideChangeHover);
+  document.body.append(pop);
+  changeHoverEl = pop;
+  return pop;
+}
+
+function hideChangeHover(): void {
+  if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; }
+  if (!changeHoverEl) return;
+  changeHoverEl.classList.add('hidden');
+  changeHoverEl.querySelector('.change-hover-body')!.innerHTML = '';
+}
+
+function scheduleHideChangeHover(): void {
+  if (changeHoverTimer) clearTimeout(changeHoverTimer);
+  changeHoverTimer = window.setTimeout(() => { changeHoverTimer = 0; hideChangeHover(); }, 180);
+}
+
+function renderRoundDiff(text: string): string | null {
+  return renderUnifiedDiff(text, { hideFileHeaders: true, moreLines: (n) => t('tool.moreLines', { n }) });
+}
+
+function showChangeHover(anchor: HTMLElement, file: ChangeSnapshotFile, pointer?: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
+  if (!file.diff) return;
+  if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; }
+  const pop = ensureChangeHover();
+  (pop.querySelector('.change-hover-head') as HTMLElement).textContent = file.path;
+  const rendered = renderRoundDiff(file.diff);
+  (pop.querySelector('.change-hover-body') as HTMLElement).innerHTML = rendered ?? `<pre class="file-preview diff-preview">${escapeHtml(file.diff)}</pre>`;
+  pop.classList.remove('hidden');
+  const row = anchor.getBoundingClientRect();
+  const margin = 12;
+  const gap = 8;
+  // 先扣除整行和间距，再限制弹窗高度，避免贴边时把弹窗推回鼠标所在行。
+  const above = row.top - gap - margin;
+  const below = window.innerHeight - row.bottom - gap - margin;
+  const available = Math.floor(Math.max(above, below));
+  if (available <= 0) { hideChangeHover(); return; }
+  pop.style.maxHeight = `min(70vh, 540px, ${available}px)`;
+  const rect = pop.getBoundingClientRect();
+  const top = above >= rect.height ? row.top - gap - rect.height : row.bottom + gap;
+  const x = pointer?.clientX ?? (row.left + row.right) / 2;
+  const left = Math.max(margin, Math.min(x - rect.width / 2, window.innerWidth - rect.width - margin));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${top}px`;
+}
+
 
 /* ── 需要人工介入：标题栏徽章 + 会话区横条 ──────────────────
  * 为什么两处都要：审批卡本身是浮在会话底部的浮层，用户往上翻历史 / 在看别的任务时就
@@ -3992,7 +4102,7 @@ const requestScrollSync = frameThrottle(() => {
   jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
-conversation.addEventListener('scroll', () => { requestScrollSync(); }, { passive: true });
+conversation.addEventListener('scroll', () => { requestScrollSync(); hideChangeHover(); }, { passive: true });
 jumpToLatest.addEventListener('click', () => {
   smartScrollToBottom(true);
   userScrolled = false;
@@ -5038,6 +5148,7 @@ function ensureSearchOverlay(): HTMLElement {
   searchOverlay = overlay;
   return overlay;
 }
+$('#show-conv-search').addEventListener('click', openConvSearch);
 function openConvSearch(): void {
   const overlay = ensureSearchOverlay();
   const input = overlay.querySelector('input') as HTMLInputElement;
@@ -5984,6 +6095,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
 }
 
 function openInspector(tab: InspectorTab): void {
+  // 从工具箱 / 「全部改动」进入改动面板 = 看整任务累计改动，退出上一轮的局部视图。
+  if (tab === 'changes') roundChanges = null;
   activeInspectorTab = tab; inspector.classList.remove('hidden'); void refreshInspector();
 }
 
@@ -6131,6 +6244,7 @@ async function refreshInspector(): Promise<void> {
   }
   if (activeInspectorTab === 'changes') {
     inspectorTitle.textContent = t('tools.changes');
+    if (roundChanges && roundChanges.taskId === viewingTaskId()) { renderRoundChangesPanel(); return; }
     await renderChangesPanel();
     return;
   }
@@ -7188,7 +7302,13 @@ for (const [selector, tab] of [['#show-files', 'files'], ['#show-source-control'
   $(selector).addEventListener('click', () => {
     hideToolsMenu();
     if (inspector.classList.contains('hidden')) { openInspector(tab); return; }
-    if (activeInspectorTab !== tab) { activeInspectorTab = tab; void refreshInspector(); return; }
+    if (activeInspectorTab !== tab) {
+      // 工具箱切到「改动」= 看整任务累计改动，退出上一轮的局部视图。
+      if (tab === 'changes') roundChanges = null;
+      activeInspectorTab = tab;
+      void refreshInspector();
+      return;
+    }
     inspector.classList.add('hidden');
     closeSourceControl();
     closeHistory();
@@ -8663,6 +8783,9 @@ let modelFormActivate = true;
 /** 目录/原预设的元数据；模型或端点被改后不再沿用，避免能力张冠李戴。 */
 let modelFormSource: Partial<WorkPresetDraft> = {};
 let modelFormEffort: EffortValue = 'auto';
+/** 手工勾选的「该模型支持的思考档位」；null = 沿用自动识别，不落盘覆盖。 */
+let modelFormLevels: AdjustableEffort[] | null = null;
+const ADJUSTABLE_EFFORTS: AdjustableEffort[] = ['off', 'low', 'medium', 'high'];
 /** 每次打开/关闭都作废旧 IPC；迟到的 A 回读不能覆盖 B 或新建表单。 */
 let modelFormGeneration = 0;
 
@@ -8672,12 +8795,23 @@ function effortLabel(value: EffortValue): string {
   return t(`effort.${value}` as LocaleKey);
 }
 
-/** 自动始终可选；其它档位严格按该模型 + 端点的能力开放。 */
-function effortOptionsHtml(capability: ReasoningCapability, selected: EffortValue): string {
-  return EFFORT_ITEMS.map((item) => {
-    const enabled = item.value === 'auto' || capability.supportedEfforts.includes(item.value);
-    return `<button type="button" class="effort-option" data-effort="${item.value}" aria-pressed="${selected === item.value}" ${enabled ? '' : 'disabled'}>${escapeHtml(t(item.labelKey))}</button>`;
-  }).join('');
+/** 思考档位永远允许手动选择；传入 allowed 时只展示该模型勾选的档位（+ 自动）。 */
+function effortOptionsHtml(selected: EffortValue, allowed?: readonly AdjustableEffort[]): string {
+  const items = allowed
+    ? EFFORT_ITEMS.filter((item) => item.value === 'auto' || item.value === selected || allowed.includes(item.value as AdjustableEffort))
+    : EFFORT_ITEMS;
+  return items
+    .map((item) =>
+      `<button type="button" class="effort-option" data-effort="${item.value}" aria-pressed="${selected === item.value}">${escapeHtml(t(item.labelKey))}</button>`,
+    )
+    .join('');
+}
+
+/** 「该模型支持的思考档位」勾选网格；始终可点，不按识别结果锁死。 */
+function levelsOptionsHtml(allowed: readonly AdjustableEffort[]): string {
+  return ADJUSTABLE_EFFORTS.map((value) =>
+    `<button type="button" class="effort-option" data-level="${value}" aria-pressed="${allowed.includes(value)}">${escapeHtml(effortLabel(value))}</button>`,
+  ).join('');
 }
 
 function reasoningHelpText(capability: ReasoningCapability, selected: EffortValue): string {
@@ -8727,9 +8861,14 @@ function syncFormReasoning(): void {
     contextWindow: 0,
     maxTokens: rawMaxTokens ? Number(rawMaxTokens) : undefined,
     ...modelFormMetadata(model, baseURL, provider),
+    ...(modelFormLevels !== null ? { reasoningEfforts: modelFormLevels } : {}),
   });
-  if (modelFormEffort !== 'auto' && !capability.supportedEfforts.includes(modelFormEffort)) modelFormEffort = 'auto';
-  modelFormField<HTMLElement>('model-form-effort').innerHTML = effortOptionsHtml(capability, modelFormEffort);
+  modelFormField<HTMLElement>('model-form-levels').innerHTML = levelsOptionsHtml(capability.supportedEfforts);
+  // 手工勾选了档位时，「当前档位」只在勾选范围内选（+ 自动）；未勾选过则保留全部五档可手填。
+  modelFormField<HTMLElement>('model-form-effort').innerHTML = effortOptionsHtml(
+    modelFormEffort,
+    modelFormLevels !== null ? capability.supportedEfforts : undefined,
+  );
   modelFormField<HTMLElement>('model-form-reasoning-hint').textContent = reasoningHelpText(capability, modelFormEffort);
 }
 
@@ -8764,6 +8903,7 @@ function ensureModelForm(): HTMLElement {
     if (!template) return;
     modelFormSource = {};
     modelFormEffort = 'auto';
+    modelFormLevels = null;
     modelFormField<HTMLSelectElement>('model-form-provider').value = template.provider;
     modelFormField<HTMLInputElement>('model-form-baseurl').value = template.baseURL;
     modelFormField<HTMLInputElement>('model-form-model').value = template.model;
@@ -8791,6 +8931,18 @@ function ensureModelForm(): HTMLElement {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-effort]');
     if (!button || button.disabled) return;
     modelFormEffort = (button.dataset.effort ?? 'auto') as EffortValue;
+    syncFormReasoning();
+  });
+  modelFormField<HTMLElement>('model-form-levels').addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-level]');
+    if (!button) return;
+    const next = new Set<AdjustableEffort>();
+    modelFormField<HTMLElement>('model-form-levels').querySelectorAll<HTMLButtonElement>('[data-level]').forEach((el) => {
+      const on = el === button ? el.getAttribute('aria-pressed') !== 'true' : el.getAttribute('aria-pressed') === 'true';
+      if (on) next.add(el.dataset.level as AdjustableEffort);
+    });
+    modelFormLevels = ADJUSTABLE_EFFORTS.filter((value) => next.has(value));
+    if (modelFormEffort !== 'auto' && !modelFormLevels.includes(modelFormEffort)) modelFormEffort = 'auto';
     syncFormReasoning();
   });
   modelFormField<HTMLElement>('model-form-cache').addEventListener('click', () => {
@@ -8853,6 +9005,7 @@ function clearFormError(): void {
 function clearModelFormFields(): void {
   modelFormSource = {};
   modelFormEffort = 'auto';
+  modelFormLevels = null;
   modelFormField<HTMLSelectElement>('model-form-template').value = '';
   modelFormField<HTMLSelectElement>('model-form-template').disabled = false;
   modelFormField<HTMLSelectElement>('model-form-provider').value = 'openai';
@@ -8948,6 +9101,7 @@ function openModelForm(name?: string, prefill?: CatalogPrefill & { suggestedName
     const preset = detail.preset;
     modelFormSource = { ...preset };
     modelFormEffort = preset.reasoningEffort ?? 'auto';
+    modelFormLevels = preset.reasoningEfforts ?? null;
     modelFormField<HTMLInputElement>('model-form-name').value = preset.name;
     modelFormField<HTMLSelectElement>('model-form-provider').value = preset.provider;
     modelFormField<HTMLInputElement>('model-form-baseurl').value = preset.baseURL;
@@ -9002,14 +9156,6 @@ function collectModelDraft(): ModelDraft | null {
   const maxTokensValue = modelFormField<HTMLInputElement>('model-form-max-tokens').value.trim();
   const maxTokens = maxTokensValue ? Number(maxTokensValue) : undefined;
   if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens <= 0)) return flag('model-form-max-tokens', t('modelForm.errorMaxTokens'));
-  const capability = reasoningCapabilityForPreset({
-    provider, baseURL, apiKey, model, contextWindow, maxTokens,
-    ...modelFormMetadata(model, baseURL, provider),
-  });
-  if (modelFormEffort !== 'auto' && !capability.supportedEfforts.includes(modelFormEffort)) {
-    showFormError(t('modelForm.errorEffortUnsupported'));
-    return null;
-  }
   return {
     provider,
     baseURL,
@@ -9018,6 +9164,7 @@ function collectModelDraft(): ModelDraft | null {
     contextWindow: Math.floor(contextWindow),
     maxTokens,
     reasoningEffort: modelFormEffort,
+    ...(modelFormLevels !== null ? { reasoningEfforts: modelFormLevels } : {}),
     anthropicPromptCache: provider === 'anthropic' && modelFormField<HTMLElement>('model-form-cache').getAttribute('aria-checked') === 'true',
     ...(ownerId ? { providerId: ownerId } : {}),
     ...modelFormMetadata(model, baseURL, provider),
@@ -10807,14 +10954,6 @@ function ensureModelHover(): HTMLElement {
   el.addEventListener('input', (event) => {
     const input = event.target as HTMLInputElement;
     if (!input.matches('[data-hover-max-tokens]') || !modelHoverPreset) return;
-    const raw = input.value.trim();
-    const capability = reasoningCapabilityForPreset({ ...modelHoverPreset, maxTokens: raw ? Number(raw) : undefined });
-    if (modelHoverEffort !== 'auto' && !capability.supportedEfforts.includes(modelHoverEffort)) {
-      modelHoverEffort = 'auto';
-      el.querySelectorAll<HTMLButtonElement>('[data-effort]').forEach((option) => {
-        option.setAttribute('aria-pressed', String(option.dataset.effort === 'auto'));
-      });
-    }
     syncModelHoverControls();
   });
   el.addEventListener('change', (event) => {
@@ -10887,12 +11026,6 @@ function syncModelHoverControls(): void {
     ...modelHoverPreset,
     maxTokens: rawMaxTokens ? Number(rawMaxTokens) : undefined,
   }) : null;
-  modelHoverEl?.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach((control) => {
-    const effort = control.dataset.effort as EffortValue | undefined;
-    // 保存期间仍接受新的输入/档位；saveModelHover 会把最新草稿排到写入链末尾。
-    // 加载阶段面板里还没有控件，因此不需要再用 modelHoverSaving 禁用整页。
-    control.disabled = !!effort && effort !== 'auto' && !capability?.supportedEfforts.includes(effort);
-  });
   const hint = modelHoverEl?.querySelector<HTMLElement>('[data-hover-reasoning-hint]');
   if (hint && capability) hint.textContent = reasoningHelpText(capability, modelHoverEffort);
 }
@@ -10956,7 +11089,10 @@ async function openModelHover(name: string, anchor: HTMLElement): Promise<void> 
         <label class="model-hover-field"><span>${t('modelForm.maxTokens')} · tokens</span><input class="model-hover-input" data-hover-max-tokens type="number" min="1" step="1000" value="${detail.preset.maxTokens ?? ''}" /></label>
       </div>
       <div class="model-hover-section"><div class="model-hover-section-head"><span>${t('modelForm.reasoning')}</span><span>${escapeHtml(detail.preset.name)}</span></div>
-        <div class="effort-segmented" role="group" aria-label="${t('modelForm.reasoning')}">${effortOptionsHtml(capability, modelHoverEffort)}</div>
+        <div class="effort-segmented" role="group" aria-label="${t('modelForm.reasoning')}">${effortOptionsHtml(
+          modelHoverEffort,
+          detail.preset.reasoningEfforts !== undefined ? capability.supportedEfforts : undefined,
+        )}</div>
         <p class="model-hover-hint" data-hover-reasoning-hint>${escapeHtml(reasoningHelpText(capability, modelHoverEffort))}</p>
       </div>
       <p class="model-hover-hint">${t('modelForm.hoverHint')}</p>
@@ -10987,17 +11123,12 @@ function saveModelHover(): Promise<void> {
   const rawMaxTokens = el.querySelector<HTMLInputElement>('[data-hover-max-tokens]')?.value.trim() ?? '';
   const maxTokens = rawMaxTokens ? Number(rawMaxTokens) : undefined;
   const effort = modelHoverEffort;
-  const capability = reasoningCapabilityForPreset({ ...preset, maxTokens });
   if (!Number.isInteger(contextWindow) || contextWindow <= 0) {
     modelHoverStatus(t('modelForm.errorWindow'), true);
     return Promise.resolve();
   }
   if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens <= 0)) {
     modelHoverStatus(t('modelForm.errorMaxTokens'), true);
-    return Promise.resolve();
-  }
-  if (effort !== 'auto' && !capability.supportedEfforts.includes(effort)) {
-    modelHoverStatus(t('modelForm.errorEffortUnsupported'), true);
     return Promise.resolve();
   }
   // 入队时就冻结名称与草稿。之后 hover 到 B / 关闭面板都不能让 A 的待写操作变成写 B。

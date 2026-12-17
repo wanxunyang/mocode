@@ -72,6 +72,8 @@ export interface ModelPreset {
   anthropicPromptCache: boolean;
   /** 思考强度(P3);绑模型保存,缺省 auto(不下发)。 */
   reasoningEffort?: ReasoningEffort;
+  /** 用户手工勾选的「该模型支持的思考档位」;非空时覆盖自动探测。 */
+  reasoningEfforts?: Array<Exclude<ReasoningEffort, 'auto'>>;
   /**
    * 归属的提供商 id(见 config/providers.ts)。可选:旧预设没有这一层,
    * 未归档的预设照常可用,只是不在「提供商」视图里归组。
@@ -149,6 +151,13 @@ export function parsePreset(raw: string): ModelPreset {
     reasoningEffort = parseReasoningEffort(obj.reasoningEffort);
     if (!reasoningEffort) throw new Error(`预设 ${name}: reasoningEffort 非法(off|low|medium|high|auto)`);
   }
+  const reasoningEfforts: Array<Exclude<ReasoningEffort, 'auto'>> = [];
+  if (Array.isArray(obj.reasoningEfforts)) {
+    for (const raw of obj.reasoningEfforts) {
+      const effort = parseReasoningEffort(raw);
+      if (effort && effort !== 'auto' && !reasoningEfforts.includes(effort)) reasoningEfforts.push(effort);
+    }
+  }
   // ── 目录可选字段:只在「存在且类型正确」时采纳,缺失/错误即 undefined,不报错 ──
   const extra: Partial<
     Pick<ModelPreset, 'providerId' | 'catalogProvider' | 'catalogModel' | 'capabilities' | 'pricing'>
@@ -185,6 +194,7 @@ export function parsePreset(raw: string): ModelPreset {
     ...(maxTokens ? { maxTokens } : {}),
     anthropicPromptCache,
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(reasoningEfforts && reasoningEfforts.length ? { reasoningEfforts } : {}),
     ...extra,
   };
 }

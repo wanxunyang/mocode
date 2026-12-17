@@ -34,7 +34,7 @@ import {
 import { clampToWorkArea } from './window-fit.js';
 import { SupervisorAgent, type SupervisorPanelState } from './supervisor-controller.js';
 import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
-import { compactedHistorySummary, type HistoryItem } from './transcript-view.js';
+import { compactedHistorySummary, seedBranchRecovery, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
 // 浏览器面板的分区名由主进程与渲染层共用，见 browser-panel.ts。
 import { panelPartitionFor } from './browser-panel.js';
@@ -471,10 +471,11 @@ async function announceChangedFiles(taskId: string, payload: Record<string, unkn
   // 那种文件点开永远是一份空白 diff，列出来只会误导。
   const files = await filterIgnoredPaths(project.root, listed);
   if (!files.length) return;
-  const result = await gitFileStats(project.root, files);
+  // 本轮行数由快照内的 diff 决定；这里只传过滤后路径，避免混入 HEAD 累计值。
+  const result = Array.isArray(payload.editedFileDiffs) ? null : await gitFileStats(project.root, files);
   // 期间又开了新一轮（或任务被删）：这份快照已经不属于屏上那条消息了。
   if (changedFilesSeq.get(taskId) !== seq || !taskById(taskId)) return;
-  const stats = result.ok && result.stats.length
+  const stats = result?.ok && result.stats.length
     ? result.stats
     : files.map((file) => ({ path: file, added: 0, removed: 0, untracked: false }));
   const envelope: RecoveryEnvelope = { type: 'event', event: 'run_changed_files', requestId: taskId, payload: { changeSnapshotId, files: stats } };
@@ -3229,6 +3230,7 @@ function installIpc(): void {
       title: tMain('main.fork.title', { title: task.title }).slice(0, 160),
       status: 'completed', createdAt: now, updatedAt: now, changedFiles: [], sessionId: newSessionId,
     };
+    seedBranchRecovery(taskRecovery(branch.id), sessionHistory(project, newSessionId));
     discardEmptyDrafts(branch.id);
     state.tasks.unshift(branch);
     state.selectedTaskId = branch.id;

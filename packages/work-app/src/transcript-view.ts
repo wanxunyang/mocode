@@ -1,5 +1,5 @@
 import type { WorkAttachment } from './attachment-types.js';
-import type { RecoverySnapshot, RecoveryStreamItem } from './recovery-log.js';
+import type { RecoveryLog, RecoverySnapshot, RecoveryStreamItem } from './recovery-log.js';
 
 export type HistoryItem = {
   role: 'user' | 'assistant' | 'tool' | 'summary';
@@ -14,6 +14,19 @@ export function compactedHistorySummary(message: Record<string, unknown>, index:
   if (index === 0 || message.role !== 'system' || typeof message.content !== 'string') return;
   const marker = /^# 会话摘要[ \t]*(?:\r?\n|$)/.exec(message.content);
   if (marker) return { role: 'summary', text: message.content.slice(marker[0].length).trim() };
+}
+
+/** 分支的桌面日志也要从分叉前的第一轮开始，否则首发后实时流会遮住模型历史。 */
+export function seedBranchRecovery(log: RecoveryLog, history: readonly HistoryItem[]): void {
+  for (const [index, item] of history.entries()) {
+    if (item.role === 'user') log.user(item.text, item.attachments);
+    else if (item.role === 'assistant') log.event({ type: 'event', event: 'text_delta', payload: { text: item.text } });
+    else if (item.role === 'tool') {
+      log.event({ type: 'event', event: 'tool_completed', payload: {
+        id: `branch-${index}`, name: item.name, arguments: item.arguments, output: item.text,
+      } });
+    }
+  }
 }
 
 function hasAssistantHistory(items: readonly RecoveryStreamItem[]): boolean {

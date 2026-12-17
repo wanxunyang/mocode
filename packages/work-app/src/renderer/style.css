@@ -1359,6 +1359,15 @@ textarea::placeholder { color: var(--text-subtle); }
 /* 窄屏：目录前缀让位，文件名与增删行数要留住。 */
 @media (max-width: 60rem) { .changes-bar-dir { display: none; } }
 
+/* ── 悬停「本轮改动」文件条弹出的本轮 diff 预览 ──
+ * 固定定位浮层，体量够大且 body 可上下滚：diff 常常超出屏幕，不滚动就只能看前几行。
+ * pointer-events: auto 是为了让鼠标能移进弹窗里滚动（配合 renderer 的延迟隐藏）。 */
+.change-hover-pop { position: fixed; z-index: var(--z-tooltip); width: min(720px, calc(100vw - 48px)); max-height: min(70vh, 540px); display: flex; flex-direction: column; overflow: hidden; pointer-events: auto; border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); }
+.change-hover-pop.hidden { display: none; }
+.change-hover-head { flex: 0 0 auto; padding: 8px 12px; border-bottom: var(--rule-soft); overflow: hidden; color: var(--color-ink-soft); font-family: var(--font-outlier); font-size: var(--text-2xs); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
+.change-hover-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2xs); }
+.change-hover-body .udiff { border: 0; background: transparent; }
+
 /* 窄滚动条（6px 槽）统一修拇指可见性。
  * 全局 ::-webkit-scrollbar-thumb 带 `border: 3px solid transparent` + `background-clip: content-box`，
  * 6px 槽扣掉两侧 3px 后内容盒宽度 = 0 —— 拇指**完全不可见**（探针实测 visibleThumb=0），

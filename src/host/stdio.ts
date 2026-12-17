@@ -55,6 +55,7 @@ import { HOST_PROTOCOL_VERSION, parseCommand, type HostCommand, type HostEnvelop
 import { readGlobalUsage, summarizeGlobalUsage } from '../session/global-usage.js';
 import { summarizeUsage } from '../session/usage-stats.js';
 import { unifiedFileDiff } from '../changeset/unified-diff.js';
+import { roundDiff } from './round-diff.js';
 import type { Snapshot } from '../rollback/index.js';
 import {
   buildMemoryHealth,
@@ -675,6 +676,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         // 「本轮改动」的展示来源：只含 write_file/edit_file 这类显式编辑。
         // changedFiles 保留工作区差量语义（打包产物也在），供编排治理 / trace / headless 用。
         editedFiles: result.editedFiles ?? [],
+        // 本轮该文件 from-to diff（轮末立刻从回滚快照算）：点开卡片只该看这一轮改了什么，
+        // 而非当前工作区相对 HEAD 的累计差异。
+        editedFileDiffs: roundEditedFileDiffs(result.editedFiles ?? []),
         usage: result.usage,
         provider: runtime().context.config.provider,
         promptCache: runtime().context.config.provider === 'anthropic' && runtime().context.config.anthropicPromptCache,
@@ -1188,6 +1192,60 @@ function readWorkspaceText(relativePath: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** 单文件本轮 diff 的落盘上限（字符）。 */
+const ROUND_FILE_DIFF_LIMIT = 20_000;
+/** 一轮全部文件 diff 的总预算（字符）：防止一次大重构把恢复日志写爆。 */
+const ROUND_DIFF_TOTAL_LIMIT = 300_000;
+
+/**
+ * 本轮显式编辑文件的逐文件 unified diff（轮末从回滚快照算 before，磁盘读 after）。
+ *
+ * 为什么要 host 在 run_completed 当场算：回滚快照的 before 只存在于这一轮的事务里，
+ * 事后拿 git HEAD 去比得到的是累计差异，历史轮次在后续提交后甚至会归零。
+ */
+function roundEditedFileDiffs(
+  editedFiles: readonly string[],
+): Array<{ path: string; diff: string; truncated?: boolean }> {
+  if (!editedFiles.length) return [];
+  const store = runtime().context.rollbackStore;
+  const turnId = store.getCurrentTurnId();
+  // 同一 path 在本轮可能被多次写入：取 sequence 最早的那份快照，它的 before 才是本轮起点。
+  const byPath = new Map<string, Snapshot>();
+  for (const snapshot of store.snapshotsSince(Math.max(0, turnId - 1))) {
+    if (snapshot.turnId !== turnId) continue;
+    const key = snapshot.path.replaceAll('\\', '/');
+    const existing = byPath.get(key);
+    const nextSeq = snapshot.sequence ?? Number.MAX_SAFE_INTEGER;
+    const existingSeq = existing?.sequence ?? Number.MAX_SAFE_INTEGER;
+    if (!existing || nextSeq < existingSeq) byPath.set(key, snapshot);
+  }
+  const diffs: Array<{ path: string; diff: string; truncated?: boolean }> = [];
+  const seen = new Set<string>();
+  let budget = ROUND_DIFF_TOTAL_LIMIT;
+  for (const raw of editedFiles) {
+    const key = raw.replaceAll('\\', '/');
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const snapshot = byPath.get(key);
+    if (!snapshot || snapshot.contentUnavailable) continue;
+    if (snapshot.kind !== 'file' && snapshot.kind !== 'missing') continue;
+    const before = snapshot.kind === 'missing' ? null : snapshotTextOf(snapshot);
+    if (snapshot.kind === 'file' && before === null) continue;
+    const after = readWorkspaceText(raw);
+    const diff = budget > 0 ? roundDiff(key, before, after) : null;
+    if (diff === null) {
+      diffs.push({ path: key, diff: '', truncated: true });
+      continue;
+    }
+    const limit = Math.min(ROUND_FILE_DIFF_LIMIT, budget);
+    const truncated = diff.length > limit;
+    const slice = truncated ? diff.slice(0, limit) : diff;
+    budget -= slice.length;
+    diffs.push({ path: key, diff: slice, ...(truncated ? { truncated: true } : {}) });
+  }
+  return diffs;
 }
 
 /**

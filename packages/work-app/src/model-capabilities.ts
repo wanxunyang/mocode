@@ -20,6 +20,17 @@ export function parseEffort(value: unknown): EffortValue | undefined {
     : undefined;
 }
 
+/** 解析手工勾选的思考档位清单（可调四档，去重保序）；非数组返回 undefined，空数组=明确只留自动。 */
+export function parseReasoningEfforts(value: unknown): AdjustableEffort[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: AdjustableEffort[] = [];
+  for (const item of value) {
+    const effort = parseEffort(item);
+    if (effort && effort !== 'auto' && !out.includes(effort)) out.push(effort);
+  }
+  return out;
+}
+
 export interface WorkPresetFile {
   name: string;
   provider: 'openai' | 'anthropic' | 'google';
@@ -30,6 +41,8 @@ export interface WorkPresetFile {
   anthropicPromptCache: boolean;
   /** 每模型独立的思考强度；缺省 auto = 不下发，沿用后端默认。 */
   reasoningEffort?: EffortValue;
+  /** 用户手工勾选的「该模型支持的思考档位」；非空时覆盖能力探测结果，可选空数组=清空。 */
+  reasoningEfforts?: AdjustableEffort[];
   /** 单次回复输出上限；缺省不下发。 */
   maxTokens?: number;
   /**
@@ -68,7 +81,6 @@ export interface ReasoningCapability {
  * 同档映射到多个后端值时，必须也修改 core；这里刻意不引入 core，守住 renderer 边界。 */
 const TOGGLE_PROVIDERS = new Set(['zhipuai', 'volcengine', 'moonshotai']);
 const EFFORT_PROVIDERS = new Set(['openai', 'openrouter', 'xai']);
-const CATALOG_PROVIDERS = new Set(['deepseek', 'alibaba', ...TOGGLE_PROVIDERS, ...EFFORT_PROVIDERS]);
 
 function catalogEffortMap(values: string[] | undefined, mediumPrefersHigh: boolean): ReasoningCapability['effortMap'] {
   if (!values?.length) return mediumPrefersHigh ? { low: 'low', medium: 'high', high: 'high' } : {};
@@ -93,7 +105,7 @@ function catalogEffortMap(values: string[] | undefined, mediumPrefersHigh: boole
 }
 
 /** 创建表单与悬停页共用的「支持不支持 / 支持几档」探测。请求翻译只在 core 发生。 */
-export function reasoningCapabilityForPreset(preset: WorkPresetDraft): ReasoningCapability {
+function deriveReasoningCapability(preset: WorkPresetDraft): ReasoningCapability {
   const model = preset.model.toLowerCase();
   const catalogKnown = typeof preset.capabilities?.reasoning === 'boolean';
   const options = preset.capabilities?.reasoningOptions ?? [];
@@ -106,7 +118,11 @@ export function reasoningCapabilityForPreset(preset: WorkPresetDraft): Reasoning
   const regexSupported = openAiModel || deepseekModel || qwenModel || toggleModel;
   const supported = catalogKnown ? preset.capabilities?.reasoning === true : preset.provider === 'anthropic' || regexSupported;
   const unsupported = (mode: ReasoningCapability['mode']): ReasoningCapability => ({ supported, supportedEfforts: [], mode, effortMap: {} });
-  if (!supported) return unsupported(catalogKnown ? 'unsupported' : 'unknown');
+  if (!supported) {
+    // 未识别能力 ≠ 不支持：放开四档让用户手动指定，别替用户挡掉手填。
+    if (!catalogKnown) return { supported: true, supportedEfforts: ['off', 'low', 'medium', 'high'], mode: 'unknown', effortMap: {} };
+    return unsupported('unsupported');
+  }
   // R1 会思考，但没有可供用户调节的开关或档位。
   if (/deepseek[-_]?r1/.test(model)) return unsupported('unsupported');
 
@@ -164,6 +180,20 @@ export function reasoningCapabilityForPreset(preset: WorkPresetDraft): Reasoning
   if (openAiModel) {
     return { supported: true, supportedEfforts: ['low', 'medium', 'high'], mode: 'levels', effortMap: catalogEffortMap(effortOption?.values, false) };
   }
-  // 目录可能描述思考能力，但 core 没实现这个厂商的字段方言：只允许 auto。
-  return unsupported(CATALOG_PROVIDERS.has(provider) ? 'unsupported' : 'unknown');
+  // 目录可能描述思考能力，但 core 没实现这个厂商的字段方言：识别不了就放开手填，别拦。
+  return { supported: true, supportedEfforts: ['off', 'low', 'medium', 'high'], mode: 'unknown', effortMap: {} };
+}
+
+/** 预设里手工勾选的思考档位优先于自动探测结果；始终允许再改。 */
+export function reasoningCapabilityForPreset(preset: WorkPresetDraft): ReasoningCapability {
+  const capability = deriveReasoningCapability(preset);
+  const custom = parseReasoningEfforts(preset.reasoningEfforts);
+  if (custom === undefined) return capability;
+  const toggleShape = custom.length === 2 && custom.includes('off') && custom.includes('high');
+  return {
+    ...capability,
+    supported: true,
+    supportedEfforts: custom,
+    mode: toggleShape ? 'toggle' : 'levels',
+  };
 }

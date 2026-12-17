@@ -11,7 +11,36 @@ import {
   readRecoveryAsync,
   recoveryLog,
 } from '../../packages/work-app/src/recovery-log.js';
-import { compactedHistorySummary, transcriptSource } from '../../packages/work-app/src/transcript-view.js';
+import {
+  compactedHistorySummary,
+  seedBranchRecovery,
+  transcriptSource,
+} from '../../packages/work-app/src/transcript-view.js';
+
+test('分支首发和重新打开都保留分叉前的多轮对话', () =>
+  withRoot(async (root) => {
+    const history = [
+      { role: 'user', text: '一' },
+      { role: 'assistant', text: '答一' },
+      { role: 'user', text: '二' },
+      { role: 'tool', name: 'read_file', text: '结果' },
+      { role: 'assistant', text: '答二' },
+    ] as const;
+    const log = recoveryLog(root, 'branch');
+    seedBranchRecovery(log, history);
+    const initial = await readRecoveryAsync(root, 'branch');
+    const live = { running: true, items: [...(initial?.items ?? []), { kind: 'user' as const, text: '三' }] };
+    assert.equal(transcriptSource(live, initial, history), 'live');
+    assert.deepEqual(
+      live.items.map((i) => (i.kind === 'tool' ? i.output : 'text' in i ? i.text : '')),
+      ['一', '答一', '二', '结果', '答二', '三'],
+    );
+    log.user('三');
+    log.event(event('text_delta', { text: '答三' }));
+    log.close();
+    const reopened = await readRecoveryAsync(root, 'branch');
+    assert.deepEqual(reopened?.items, [...live.items, { kind: 'text', text: '答三' }]);
+  }));
 
 /** 临时 root：同步 / 异步回调都支持（瘦身那几条要走 await）。 */
 async function withRoot(run: (root: string) => void | Promise<void>): Promise<void> {

@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { parseEffort, type WorkPresetDraft, type WorkPresetFile } from './model-capabilities.js';
+import { parseEffort, parseReasoningEfforts, type WorkPresetDraft, type WorkPresetFile } from './model-capabilities.js';
 
 export * from './model-capabilities.js';
 
@@ -32,7 +32,10 @@ export function normalizeWorkPresetDraft(
     maxTokens = Math.floor(input.maxTokens);
   }
   const reasoningEffort = parseEffort(input.reasoningEffort);
+  const reasoningEfforts = parseReasoningEfforts(input.reasoningEfforts);
   const value: WorkPresetDraft = {
+    // 显式 undefined 覆盖旧值，清空手工档位清单后回落到自动识别。
+    reasoningEfforts,
     provider,
     baseURL,
     apiKey,

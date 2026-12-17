@@ -32,6 +32,8 @@ export interface UnifiedDiffLabels {
   oldSide?: string;
   /** 右列表头。 */
   newSide?: string;
+  /** 单文件视图已有路径标题，仍解析路径以选择高亮语言。 */
+  hideFileHeaders?: boolean;
 }
 
 /**
@@ -258,6 +260,7 @@ export function renderUnifiedDiff(text: string, labels: UnifiedDiffLabels = {}):
     if (unit.kind === 'file') {
       const found = pathFromLine(unit.text ?? '');
       if (found) lang = langForPath(found);
+      if (labels.hideFileHeaders) { consumed += unit.sourceRows; continue; }
     }
     html.push(renderUnit(unit, lang));
     consumed += unit.sourceRows;

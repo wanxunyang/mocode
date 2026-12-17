@@ -137,7 +137,7 @@ test('未知端点未知模型不伪造档位；显式无思考能力也不可�
       capabilities: { reasoning: true, reasoningOptions: [{ type: 'effort', values: ['low', 'high'] }] },
     }),
   );
-  assert.deepEqual(unknown.supportedEfforts, []);
+  assert.deepEqual(unknown.supportedEfforts, ['off', 'low', 'medium', 'high']);
   assert.equal(unknown.mode, 'unknown');
 
   const unsupported = reasoningCapabilityForPreset(
@@ -148,6 +148,29 @@ test('未知端点未知模型不伪造档位；显式无思考能力也不可�
   );
   assert.deepEqual(unsupported.supportedEfforts, []);
   assert.equal(unsupported.mode, 'unsupported');
+});
+
+test('手工勾选的思考档位覆盖探测结果；空清单只留自动；读写保留该字段', (t) => {
+  const custom = reasoningCapabilityForPreset(
+    preset({ model: 'mystery-model', reasoningEfforts: ['low', 'medium', 'high'] }),
+  );
+  assert.deepEqual(custom.supportedEfforts, ['low', 'medium', 'high']);
+  assert.equal(custom.mode, 'levels');
+
+  const empty = reasoningCapabilityForPreset(preset({ model: 'mystery-model', reasoningEfforts: [] }));
+  assert.deepEqual(empty.supportedEfforts, []);
+
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'mocode-model-config-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'custom.json');
+  const normalized = normalizeWorkPresetDraft(preset({ reasoningEfforts: ['off', 'high'] }));
+  assert.equal(normalized.ok, true);
+  if (!normalized.ok) return;
+  writeWorkPreset(file, { name: 'custom', anthropicPromptCache: false, ...normalized.value });
+  assert.deepEqual(readWorkPreset(file)?.reasoningEfforts, ['off', 'high']);
+  // 清空手工清单：写 undefined 后旧值随之消失，回落到自动识别。
+  writeWorkPreset(file, { ...readWorkPreset(file)!, reasoningEfforts: undefined });
+  assert.equal('reasoningEfforts' in (JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>), false);
 });
 
 test('预设读写保留目录元数据及未来字段，显式清空 maxTokens', (t) => {
