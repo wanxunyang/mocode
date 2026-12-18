@@ -4231,6 +4231,9 @@ function installIpc(): void {
     }
     return { ok: browserHostFor().navigate(url) };
   });
+  ipcMain.handle('work:browser-agent-viewport', (_event, id: string, start: boolean) => {
+    if (typeof id === 'string' && typeof start === 'boolean') browserHost?.agentViewport(id, start);
+  });
   ipcMain.handle('work:browser-command', (_event, command: string) => {
     if (command !== 'back' && command !== 'forward' && command !== 'reload') return { ok: false };
     return { ok: browserHostFor().command(command) };

@@ -56,6 +56,8 @@ interface Entry {
  */
 export const PANEL_BLANK_URL = `${BROWSER_PANEL_START_URL}${BROWSER_PANEL_SENTINEL}`;
 
+const AGENT_VIEWPORT = { width: 1440, height: 900 };
+
 export class BrowserHost {
   private readonly entries = new Map<string, Entry>();
   private active: Entry | null = null;
@@ -79,17 +81,49 @@ export class BrowserHost {
     }
     this.active = entry;
     if (!win.contentView.children.includes(entry.view)) win.contentView.addChildView(entry.view);
-    entry.view.setBounds(this.bounds);
+    this.fitViewport(entry);
     entry.view.setVisible(true);
     this.visible = true;
     this.emit(entry);
+  }
+
+  private readonly leases = new Map<string, ReturnType<typeof setTimeout>>();
+
+  // 多个 Agent 共享视图，最后一次操作结束后恢复预览。异常退出也能超时恢复。
+  agentViewport(id: string, start: boolean): void {
+    clearTimeout(this.leases.get(id));
+    if (start) this.leases.set(id, setTimeout(() => this.agentViewport(id, false), 120_000));
+    else this.leases.delete(id);
+    if (this.active && !this.disposed) this.fitViewport(this.active);
+  }
+
+  private fitViewport(entry: Entry): void {
+    if (!this.bounds || this.active !== entry) return;
+    if (this.leases.size) {
+      entry.view.webContents.disableDeviceEmulation();
+      // 保留一个像素在窗口内，完全移出时 Chromium 会停止合成并忽略尺寸更新。
+      entry.view.setBounds({ x: 1 - AGENT_VIEWPORT.width, y: 0, ...AGENT_VIEWPORT });
+      entry.view.setVisible(true);
+      return;
+    }
+    entry.view.setVisible(this.visible);
+    const { x, y, width, height } = this.bounds;
+    const scale = Math.min(width / AGENT_VIEWPORT.width, height / AGENT_VIEWPORT.height);
+    if (scale <= 0) return;
+    const w = Math.ceil(AGENT_VIEWPORT.width * scale);
+    const h = Math.ceil(AGENT_VIEWPORT.height * scale);
+    entry.view.setBounds({ x: x + Math.floor((width - w) / 2), y, width: w, height: h });
+    entry.view.webContents.enableDeviceEmulation({
+      screenPosition: 'desktop', screenSize: AGENT_VIEWPORT, viewPosition: { x: 0, y: 0 },
+      viewSize: AGENT_VIEWPORT, deviceScaleFactor: 1, scale,
+    });
   }
 
   /** 隐藏视图（关面板 / 被弹窗遮住）：只 setVisible，不销毁页面。 */
   hide(): void {
     if (!this.active) return;
     this.visible = false;
-    this.active.view.setVisible(false);
+    if (!this.leases.size) this.active.view.setVisible(false);
   }
 
   navigate(rawUrl: string): boolean {
@@ -118,6 +152,8 @@ export class BrowserHost {
   /** 空间被移除 / 应用退出时回收（同一分区的其它视图保留）。 */
   dispose(): void {
     this.disposed = true;
+    for (const timer of this.leases.values()) clearTimeout(timer);
+    this.leases.clear();
     const win = this.getWindow();
     for (const entry of this.entries.values()) {
       if (win && !win.isDestroyed()) {
@@ -168,7 +204,7 @@ export class BrowserHost {
     const emit = (): void => this.emit(entry);
     contents.on('did-start-loading', emit);
     contents.on('did-stop-loading', emit);
-    contents.on('did-navigate', emit);
+    contents.on('did-navigate', () => { this.fitViewport(entry); emit(); });
     contents.on('did-navigate-in-page', emit);
     contents.on('page-title-updated', emit);
     contents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {

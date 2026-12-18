@@ -48,7 +48,7 @@ export const ICONS: Record<string, string> = {
   'checks': `<svg ${SVG_ATTRS}><path d="M4 5.5l1.5 1.5L8 4.5"/><path d="M4 11l1.5 1.5L8 10"/><path d="M4 16.5l1.5 1.5L8 15.5"/><path d="M11 6h5M11 11.5h5M11 17h5"/></svg>`,
 
   // composer
-  'paper-airplane': `<svg ${SVG_ATTRS}><path d="M10 2.5 16.5 17 10 14 3.5 17ZM10 2.5V14"/></svg>`,
+  'paper-airplane': `<svg ${SVG_ATTRS}><path fill="currentColor" stroke="none" d="M10 2.5 16.5 17 10 14 3.5 17Z"/></svg>`,
   'square': `<svg viewBox="0 0 20 20" fill="currentColor" stroke="none"><rect x="6" y="6" width="8" height="8" rx="1"/></svg>`,
   'shield': `<svg ${SVG_ATTRS}><path d="M10 2.5l6 2.4v4.5c0 3.6-2.2 6.2-6 8.1-3.8-1.9-6-4.5-6-8.1V4.9z"/><path d="M7.3 10l1.8 1.8 3.8-3.9"/></svg>`,
   'bolt': `<svg ${SVG_ATTRS}><path d="M11 2.5 4 11h5l-1 6.5 8-9h-5z"/></svg>`,

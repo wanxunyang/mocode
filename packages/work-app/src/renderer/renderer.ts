@@ -4078,10 +4078,12 @@ function scheduleFollowBottom(): void {
  * 窗口内每帧检查一次，一旦用户自己滚了（userScrolled）或窗口到期立刻退出，不留常驻 rAF。
  */
 const TASK_SWITCH_PIN_MS = 1000;
+let switchPinGeneration = 0;
 function scheduleTaskSwitchScroll(): void {
+  const generation = ++switchPinGeneration;
   const until = Date.now() + TASK_SWITCH_PIN_MS;
   const tick = (): void => {
-    if (userScrolled || Date.now() > until) return;
+    if (generation !== switchPinGeneration || userScrolled || Date.now() > until) return;
     if (!isAtBottom()) pinToBottom();
     requestAnimationFrame(tick);
   };
@@ -4102,6 +4104,10 @@ const requestScrollSync = frameThrottle(() => {
   jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
+// scroll 状态要到下一帧才同步，贴底回调可能先执行。上滚时立即作废本次切换的贴底任务。
+conversation.addEventListener('wheel', (event) => {
+  if (event.deltaY < 0 && !event.ctrlKey) switchPinGeneration++;
+}, { passive: true });
 conversation.addEventListener('scroll', () => { requestScrollSync(); hideChangeHover(); }, { passive: true });
 jumpToLatest.addEventListener('click', () => {
   smartScrollToBottom(true);
@@ -5138,13 +5144,13 @@ function ensureSearchOverlay(): HTMLElement {
   const overlay = document.createElement('div');
   overlay.className = 'conv-search hidden';
   overlay.innerHTML = `<div class="conv-search-bar">
-    <input type="text" placeholder="${t('search.convPlaceholder')}" />
-    <span class="conv-search-status"></span>
-    <button data-prev title="${t('search.prev')}">↑</button>
-    <button data-next title="${t('search.next')}">↓</button>
-    <button data-close title="${t('cheatsheet.close')} (Esc)">×</button>
+    <input type="search" autocomplete="off" spellcheck="false" placeholder="${t('search.convPlaceholder')}" />
+    <span class="conv-search-status" aria-live="polite"></span>
+    <button type="button" data-prev aria-label="${t('search.prev')}" title="${t('search.prev')}">↑</button>
+    <button type="button" data-next aria-label="${t('search.next')}" title="${t('search.next')}">↓</button>
+    <button type="button" data-close aria-label="${t('cheatsheet.close')}" title="${t('cheatsheet.close')} (Esc)">×</button>
   </div>`;
-  document.body.append(overlay);
+  $('#show-conv-search').before(overlay);
   searchOverlay = overlay;
   return overlay;
 }
@@ -5345,6 +5351,10 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
       composerPreferences.delete('');
       updateState(created.state);
       renderComposerPreferences();
+    } else if (!task.sessionId && !composerPreferences.has(task.id)) {
+      // 「新建会话」按钮会先建一个无 sessionId 的空任务，输入框此时用的是设置页默认权限兜底。
+      // 首轮发送前把它冻结到任务上：run_started 写入 sessionId 后不会再退回默认权限。
+      composerPreferences.set(task.id, composerPreferencesFor(task.id));
     }
     if (!task.title.trim() && !task.sessionId) {
       const next = await window.mocode.renameTask(task.id, prompt ? summarizePrompt(prompt) : batch[0]?.name ?? t('composer.fileFallback'));

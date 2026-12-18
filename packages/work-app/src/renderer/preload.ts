@@ -270,6 +270,7 @@ contextBridge.exposeInMainWorld('mocode', {
     ipcRenderer.invoke('work:browser-show', payload),
   browserHide: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:browser-hide'),
   browserNavigate: (url: string): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:browser-navigate', url),
+  browserAgentViewport: (id: string, start: boolean): Promise<void> => ipcRenderer.invoke('work:browser-agent-viewport', id, start),
   browserCommand: (command: 'back' | 'forward' | 'reload'): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:browser-command', command),
   onBrowserState: (callback: (state: BrowserViewState) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, payload: BrowserViewState) => callback(payload);

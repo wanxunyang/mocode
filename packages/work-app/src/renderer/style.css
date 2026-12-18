@@ -561,7 +561,8 @@ body.sidebar-resizing * { cursor: ew-resize !important; }
  * 这一档比框架面再压一截(与工具卡同档):这枚按钮浮在会话区正中上方、周围全是壁纸,
  * 只按 --wallpaper-alpha 全量给会有肉眼可辨的方板感。描边与阴影一并收掉 ——
  * 30px 的小方块里,那圈 1px 亮边比底色更显眼。 */
-:root[data-wallpaper="on"] .workspace-actions > button {
+:root[data-wallpaper="on"] .workspace-actions > button,
+:root[data-wallpaper="on"] .workspace-actions .conv-search-bar {
   background: color-mix(in oklab, var(--surface-raised) max(20%, calc(var(--wallpaper-alpha, 72%) - 45%)), transparent);
   border-color: color-mix(in oklab, var(--border-subtle) 45%, transparent);
   box-shadow: none;
@@ -2690,13 +2691,67 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .cheatsheet-card footer { padding: var(--space-xs) var(--space-md) var(--space-sm); color: var(--color-subtle); font-size: var(--text-2xs); border-top: var(--rule-soft); }
 
 /* ── Conversation search (Ctrl/Cmd+F) ─────────────────── */
-.conv-search { position: fixed; z-index: var(--z-modal); top: var(--space-sm); right: var(--space-sm); animation: fade-in var(--dur-short) var(--ease-out) both; }
+.workspace-actions:has(> .conv-search:not(.hidden)) {
+  max-width: calc(100% - 2 * var(--space-md));
+  height: 30px;
+  align-items: center;
+}
+.workspace:has(.inspector:not(.hidden)) .workspace-actions:has(> .conv-search:not(.hidden)) {
+  max-width: calc(100% - var(--inspector-width, 340px) - 2 * var(--space-md) - var(--space-xs));
+}
+.workspace-actions > button { flex-shrink: 0; }
+.conv-search:not(.hidden) + #show-conv-search { display: none; }
+.conv-search {
+  width: 400px;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+  animation: fade-in var(--dur-short) var(--ease-out) both;
+}
 .conv-search.hidden { display: none; }
-.conv-search-bar { display: flex; align-items: center; gap: var(--space-2xs); padding: 6px var(--space-xs); border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-raised); }
-.conv-search-bar input { width: 220px; height: 28px; border: 0; outline: 0; padding: 0 var(--space-2xs); color: var(--color-ink); background: transparent; font-size: var(--text-sm); }
-.conv-search-status { color: var(--color-subtle); font-size: var(--text-2xs); font-family: var(--font-outlier); white-space: nowrap; }
-.conv-search-bar button { width: 26px; height: 26px; border-radius: var(--radius-sm); color: var(--color-subtle); font-size: var(--text-sm); line-height: 1; display: grid; place-items: center; transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out); }
-.conv-search-bar button:hover { background: var(--color-paper-3); color: var(--color-ink); }
+.conv-search-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: 2px var(--space-2xs);
+  border: var(--rule-hair);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-raised);
+  -webkit-app-region: no-drag;
+}
+.conv-search-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 220px;
+  height: 30px;
+  border: 0;
+  outline: 0;
+  padding: 0 var(--space-2xs);
+  color: var(--color-ink);
+  background: transparent;
+  font-size: var(--text-sm);
+}
+.conv-search-status { color: var(--color-subtle); font-size: var(--text-2xs); font-family: var(--font-outlier); white-space: nowrap; user-select: none; }
+.conv-search-bar button {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  color: var(--color-subtle);
+  font-size: var(--text-md);
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+  transition: background var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+.conv-search-bar button:hover, .conv-search-bar button:focus-visible { background: var(--color-paper-3); color: var(--color-ink); }
+.conv-search-bar button:active { background: var(--color-paper-2); }
 .conv-search-hit { padding: 1px 2px; border-radius: 2px; background: color-mix(in srgb, var(--color-warn) 35%, transparent); color: inherit; }
 .conv-search-current { background: var(--color-warn); color: var(--color-ink); }
 

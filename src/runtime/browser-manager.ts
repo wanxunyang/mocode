@@ -244,6 +244,43 @@ function createSessionRecord(input: {
  * （对应实现在 packages/work-app/src/browser-host.ts 的 PANEL_BLANK_URL，改动需同步。）
  */
 const PANEL_SENTINEL = '#mocode-browser-panel';
+let openingPanel: Promise<BrowserSessionSnapshot> | undefined;
+
+// 只在桌面端自身的 renderer 触发已有菜单入口，不把应用 UI 当成工具会话。
+function appShell(browser: Browser): Page | undefined {
+  return browser
+    .contexts()
+    .flatMap((context) => context.pages())
+    .find((page) => /^file:\/\/.*\/renderer\/index\.html(?:[?#]|$)/.test(page.url()));
+}
+
+async function withViewport<T>(session: SessionRecord, action: () => Promise<T>): Promise<T> {
+  const browser = session.attached && session.context.browser();
+  const shell = browser && appShell(browser);
+  if (!shell) return action();
+  const id = randomBytes(16).toString('hex');
+  const set = (start: boolean) => shell.evaluate(`window.mocode?.browserAgentViewport?.('${id}', ${start})`);
+  try {
+    await set(true);
+    await session.page.waitForFunction('innerWidth === 1440 && innerHeight === 900', undefined, { timeout: 3000 });
+    return await action();
+  } finally {
+    if (!shell.isClosed()) await set(false);
+  }
+}
+
+async function requestPanel(browser: Browser): Promise<boolean> {
+  const shell = appShell(browser);
+  if (!shell) return false;
+  return shell.evaluate(`(() => {
+    const button = document.getElementById('show-browser');
+    const panel = document.getElementById('browser-panel');
+    if (!button || !panel) return false;
+    // 菜单是切换按钮，另一个运行时已打开时不能再点一次。
+    if (panel.closest('.hidden')) button.click();
+    return !panel.closest('.hidden');
+  })()`);
+}
 
 /**
  * 接管宿主应用面板里的页面（`connectOverCDP`）。
@@ -256,6 +293,15 @@ async function openAttachedSession(endpoint: string): Promise<BrowserSessionSnap
   const existing = sessions.get(ATTACHED_SESSION_ID);
   if (existing && !existing.page.isClosed()) return describe(existing);
 
+  if (!openingPanel) {
+    openingPanel = attachPanel(endpoint).finally(() => {
+      openingPanel = undefined;
+    });
+  }
+  return openingPanel;
+}
+
+async function attachPanel(endpoint: string): Promise<BrowserSessionSnapshot> {
   const playwright = await loadDriver();
   if (!attachPromise) {
     attachPromise = playwright.chromium.connectOverCDP(endpoint) as Promise<Browser>;
@@ -273,6 +319,7 @@ async function openAttachedSession(endpoint: string): Promise<BrowserSessionSnap
   }
 
   const wanted = process.env.MOCODE_BROWSER_PANEL_MATCH ?? '';
+  let requested = false;
   let picked: { context: BrowserContext; page: Page } | null = null;
   for (let attempt = 0; attempt < ATTACH_WAIT_ATTEMPTS && !picked; attempt++) {
     // 两轮：先找用户真正打开的站点，再退到面板哨兵空白页 —— 后者保证「用户刚打开面板、
@@ -292,12 +339,13 @@ async function openAttachedSession(endpoint: string): Promise<BrowserSessionSnap
       }
       if (picked) break;
     }
+    if (!picked && !requested) requested = await requestPanel(browser);
     if (!picked) await new Promise((resolve) => setTimeout(resolve, ATTACH_WAIT_INTERVAL_MS));
   }
   if (!picked) {
     throw new BrowserManagerError(
       'EXECUTION_ERROR',
-      'The app browser panel has no page open yet. Open the Browser view in the app and retry.',
+      requested ? 'Timed out waiting for the app browser panel page.' : 'The app browser panel is unavailable.',
     );
   }
 
@@ -418,7 +466,7 @@ export async function navigate(opts: { sessionId?: string; url: string; timeoutM
 export async function click(opts: { sessionId?: string; selector: string; timeoutMs?: number }): Promise<ActionResult> {
   const session = requireSession(opts.sessionId);
   try {
-    await session.page.click(opts.selector, { timeout: resolveTimeout(opts.timeoutMs) });
+    await withViewport(session, () => session.page.click(opts.selector, { timeout: resolveTimeout(opts.timeoutMs) }));
   } catch (error) {
     wrapActionError(error);
   }
@@ -507,9 +555,12 @@ export async function screenshot(opts: {
   const timeout = resolveTimeout(opts.timeoutMs);
   let buffer: Buffer;
   try {
-    buffer = opts.selector
-      ? await session.page.locator(opts.selector).screenshot({ timeout, type: 'png' })
-      : await session.page.screenshot({ timeout, type: 'png', fullPage: opts.fullPage === true });
+    const options = { timeout, type: 'png', scale: session.attached ? 'css' : 'device' } as const;
+    buffer = await withViewport(session, () =>
+      opts.selector
+        ? session.page.locator(opts.selector).screenshot(options)
+        : session.page.screenshot({ ...options, fullPage: opts.fullPage === true }),
+    );
   } catch (error) {
     wrapActionError(error);
   }
