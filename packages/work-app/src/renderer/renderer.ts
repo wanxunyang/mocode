@@ -11304,6 +11304,10 @@ sendButton.addEventListener('click', () => {
   promptInput.focus({ preventScroll: true });
   void submit();
 });
+// 输入卡可能在会话切换的滚动/重绘事件中失去焦点；点击输入区域时强制恢复，避免 IME 没有文字目标而飘到左上角。
+promptInput.addEventListener('pointerdown', () => {
+  if (document.activeElement !== promptInput) promptInput.focus({ preventScroll: true });
+});
 promptInput.addEventListener('input', resizePrompt);
 promptInput.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229 || slashPicker.handleKeyDown(event)) return;
