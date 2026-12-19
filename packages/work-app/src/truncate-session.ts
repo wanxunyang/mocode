@@ -87,17 +87,45 @@ export function isRealUserMessage(message: Record<string, unknown>): boolean {
  * 把会话砍到「第 userIndex 条用户消息」之前 —— 那条 user 本身以及它之后的一整轮都作废。
  * userIndex 是**用户消息序号**(不是 history 数组下标):中间夹着多少 tool / assistant 都不影响。
  */
-export function truncateSessionAtUser(record: RawSessionRecord, userIndex: number, messages: TruncateMessages): { ok: boolean; message?: string } {
+export function truncateSessionAtUser(record: RawSessionRecord, userIndex: number, messages: TruncateMessages, displayed?: readonly string[]): { ok: boolean; message?: string } {
   if (!record || !Array.isArray(record.history)) return { ok: false, message: messages.noHistory };
   const userAt: number[] = [];
   record.history.forEach((message, index) => { if (isRealUserMessage(message)) userAt.push(index); });
-  if (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= userAt.length) {
-    // 上下文压缩会把老消息换成摘要 —— 那一刻起这条 user 已不在会话里,索引无从谈起。
-    return { ok: false, message: messages.compacted };
+  const mismatch = { ok: false, message: messages.noHistory };
+  if (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= (displayed ?? userAt).length) return mismatch;
+  const prompts = userAt.map(index => {
+    const { content } = record.history[index]!;
+    if (!Array.isArray(content)) return content as string;
+    return contentTextOf({ content: content.filter(part => part?.type === 'text' && !part.attachment) });
+  });
+  const queries = record.queryHistory;
+  let cut = userIndex;
+  let queryCut = userIndex;
+  if (displayed) {
+    // 恢复日志在提交时就记一条，引导则到 step 边界才进入 history。中断可能留下空档。
+    // 从两端分别匹配，只有所有可行对齐给出同一截断位置时才允许改写。
+    const boundary = (values: readonly string[]): number | undefined => {
+      let left = 0;
+      for (let i = 0; i < userIndex; i++) if (left < values.length && displayed[i] === values[left]) left++;
+      let right = values.length;
+      for (let i = displayed.length - 1; i >= userIndex; i--) if (right && displayed[i] === values[right - 1]) right--;
+      return left === right ? left : undefined;
+    };
+    const mapped = boundary(prompts);
+    if (mapped === undefined) return mismatch;
+    if (mapped === 0 && prompts[mapped] !== displayed[userIndex] &&
+        record.history.slice(1, userAt[0]).some(m => m.role === 'system')) {
+      return { ok: false, message: messages.compacted };
+    }
+    cut = mapped;
+    queryCut = queries?.length ? boundary(queries) ?? -1 : 0;
+    if (queryCut < 0) return mismatch;
+    // 没有任何已落盘的锚点时，不可用一份不相关的日志清空会话。
+    if (!prompts.length && !queries?.length) return mismatch;
   }
-  const remaining = record.history.slice(0, userAt[userIndex]!);
+  const remaining = record.history.slice(0, userAt[cut] ?? record.history.length);
   record.history = remaining;
-  if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, userIndex);
+  if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, queryCut);
   const nextFirstUser = remaining.find((message) => isRealUserMessage(message));
   record.firstUser = nextFirstUser ? contentTextOf(nextFirstUser).replace(/\n/g, ' ').trim().slice(0, 40) : '';
   return { ok: true };

@@ -54,6 +54,7 @@ import {
   warmUpRecognizer,
   type VoiceDownloadProgress,
 } from './voice/asr.js';
+import { VoiceSelection } from './voice/remote.js';
 import {
   SESSION_DIR_RE,
   archiveProjectSession,
@@ -502,7 +503,7 @@ function pushRenderer(channel: string, payload: unknown): void {
     else if (channel === 'work:supervisor-state') mobileServer.broadcast('supervisor', payload);
   }
 }
-function broadcastState(): void { pushRenderer('work:state', state); desktopPet.update(state.tasks); }
+function broadcastState(): void { pushRenderer('work:state', state); desktopPet.update(state.tasks); capsule?.refresh(); }
 
 /** 读取 ~/.mocode/config 的所有键(不写 process.env,仅作查询)。 */
 function readUserConfig(): Record<string, string> {
@@ -1124,7 +1125,7 @@ function discardEmptyDrafts(keepId?: string): boolean {
   // 这期间用户从定时任务页跳到别的任务就会触发一次清理 —— 结果把正在启动的定时任务连同
   // 它的 host 与恢复日志一起删掉，run_completed 再也到不了，定时任务页那次运行永远停在
   // 「运行中」。它们由 scheduledTaskRuns 显式登记，不属于可丢弃的空壳。
-  const ids = discardableDraftIds(state.tasks.filter((task) => !scheduledTaskRuns.has(task.id)), keepId);
+  const ids = discardableDraftIds(state.tasks.filter((task) => !scheduledTaskRuns.has(task.id) && !task.id.startsWith('capsule-')), keepId);
   if (!ids.length) return false;
   for (const id of ids) {
     const agent = agents.get(id);
@@ -1290,7 +1291,7 @@ function sessionFileFor(project: Project, sessionId: string): string | null {
  * 的正文 / 工具记录一起作废。截断规则在 truncate-session.ts(纯函数,可独立验证)。
  * **只动对话** —— 磁盘上被 agent 改过的文件一律保留,回滚不该悄悄改代码。
  */
-function rollbackSession(task: TaskRecord, userIndex: number): { ok:boolean; message?: string } {
+function rollbackSession(task: TaskRecord, userIndex: number, displayed?: string[]): { ok:boolean; message?: string } {
   const project = workspaceForTask(task);
   if (!project) return { ok: false, message: tMain('main.rollback.noWorkspace') };
   if (!task.sessionId) return { ok: false, message: tMain('main.rollback.noSession') };
@@ -1298,7 +1299,7 @@ function rollbackSession(task: TaskRecord, userIndex: number): { ok:boolean; mes
   if (!file) return { ok: false, message: tMain('main.rollback.noFile') };
   let record: RawSessionRecord;
   try { record = JSON.parse(readFileSync(file, 'utf8')) as RawSessionRecord; } catch { return { ok: false, message: tMain('main.rollback.corrupt') }; }
-  const result = truncateSessionAtUser(record, userIndex, { noHistory: tMain('main.rollback.noHistory'), compacted: tMain('main.rollback.compacted') });
+  const result = truncateSessionAtUser(record, userIndex, { noHistory: tMain('main.rollback.noHistory'), compacted: tMain('main.rollback.compacted') }, displayed);
   if (!result.ok) return result;
   // 原子写(tmp + rename):与 core 侧写 session 同策略,中途崩掉不会留下半个文件。
   const tmp = `${file}.rollback-tmp`;
@@ -1720,11 +1721,13 @@ function describeHostStartFailure(cause: unknown): string {
   return tMain('main.host.startFail', { raw });
 }
 
+import { installCapsule } from './capsule.js';
+let capsule: ReturnType<typeof installCapsule> | undefined;
 let activityBar: BrowserWindow | undefined;
 const desktopActivity = new DesktopActivityTracker((activity) => {
   activityBar?.destroy();
   activityBar = undefined;
-  if (!activity || !windowRef || windowRef.isDestroyed()) return;
+  if (!activity || capsule?.visible() || !windowRef || windowRef.isDestroyed()) return;
   const { x, y, width } = screen.getPrimaryDisplay().workArea;
   const bar = new BrowserWindow({
     x: x + Math.floor((width - 208) / 2), y: y + 6, width: 208, height: 30,
@@ -3010,7 +3013,34 @@ function mobileServerFor(): MobileServer {
   return mobileServer;
 }
 
+// 独立任务使用无项目的 scratch 工作区。不能调用 createTaskRecord，它会切换主窗并清理草稿。
+function capsuleTask(fresh: boolean): TaskRecord {
+  const previous = state.tasks.filter(task => task.id.startsWith('capsule-') && !task.projectId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  if (previous && !fresh) return previous;
+  const now = new Date().toISOString();
+  const task: TaskRecord = {
+    id: `capsule-${randomUUID()}`, projectId: '', title: 'MoCode Live', status: 'queued',
+    createdAt: now, updatedAt: now, changedFiles: [],
+  };
+  state.tasks.unshift(task);
+  saveState();
+  broadcastState();
+  return task;
+}
+
+import { VoiceJudge } from './voice/judge.js';
 function installIpc(): void {
+  const voice = new VoiceSelection(path.join(app.getPath('userData'), 'voice-selection.json'), modelsDir());
+  capsule = installCapsule({
+    judge: new VoiceJudge(modelsDir(), () => windowRef, () => capsule?.mute()),
+    voice,
+    main: () => windowRef, bind: capsuleTask, lookup: id => {
+      const task = taskById(id);
+      return task && !task.projectId && id.startsWith('capsule-') ? task : undefined;
+    }, send: handleAgentSend,
+    hideActivity: () => { activityBar?.destroy(); activityBar = undefined; },
+  });
   ipcMain.handle('work:get-state', () => state);
   ipcMain.handle('work:mobile-pair', async () => {
     try { return { ok: true, ...await mobileServerFor().pair() }; }
@@ -3185,7 +3215,9 @@ function installIpc(): void {
     if (typeof taskId !== 'string' || !taskId || typeof userIndex !== 'number') return { ok: false, message: tMain('main.rollback.invalidParam') };
     const task = taskById(taskId);
     if (!task) return { ok: false, message: tMain('main.task.projectNotExist') };
-    const rolled = rollbackSession(task, userIndex);
+    const recovery = await readRecoveryAsync(recoveryRoot(), taskId);
+    const displayed = recovery?.items.flatMap(item => item.kind === 'user' ? [item.text] : []);
+    const rolled = rollbackSession(task, userIndex, displayed?.length ? displayed : undefined);
     if (!rolled.ok) return rolled;
     // ⚠️ 这里**不能**先给 host 发 cancel 再 stop:cancel 若抢先送达,host 会「优雅收尾」,
     // 在 turn 结束时把内存里的**旧历史全量写回**会话文件 —— 刚截断的回滚当场被覆盖。
@@ -4017,7 +4049,17 @@ function installIpc(): void {
   // ── 语音输入（本地 ASR）──────────────────────────────────────
   // 模型不进安装包：用户在设置里显式开启后才下载到 userData。
   // 这里只做薄封装，下载/校验/推理细节全在 voice/asr.ts。
+  ipcMain.handle('work:voice-options', () => ({ selected: voice.selected, options: voice.options() }));
+  ipcMain.handle('work:voice-select', (event, name: string) => {
+    if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame || typeof name !== 'string') return { ok: false };
+    try {
+      voice.select(name);
+      capsule?.mute();
+      return { ok: true };
+    } catch { return { ok: false, message: '无法保存语音模型，请检查预设是否存在' }; }
+  });
   ipcMain.handle('work:voice-status', () => ({
+    selected: voice.selected,
     ...voiceModelStatus(),
     downloading: isDownloading(),
   }));
@@ -4049,11 +4091,21 @@ function installIpc(): void {
   // 识别。renderer 传 16kHz 单声道 Float32（WebAudio 直接给的就是它）。
   // 同步解码放在 setImmediate 外面会卡住主进程消息循环 → 用 Promise 包一层不够，
   // 必须让出事件循环再跑，否则下载进度/窗口重绘会在识别的几百毫秒里冻住。
-  ipcMain.handle('work:voice-transcribe', async (_event, payload: { samples?: Float32Array; sampleRate?: number }) => {
+  ipcMain.handle('work:voice-transcribe', async (event, payload: { samples?: Float32Array; sampleRate?: number; selected?: string }) => {
+    if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame || (payload?.selected ?? '') !== voice.selected) {
+      return { ok: false, message: '语音模型已切换，请重新录音' };
+    }
     const samples = payload?.samples;
     const sampleRate = Number(payload?.sampleRate ?? 16000);
     if (!(samples instanceof Float32Array) || samples.length === 0) {
       return { ok: false, message: tMain('voice.errNoAudio') };
+    }
+    if (payload.selected) {
+      try {
+        const remote = voice.resolve();
+        if (!remote) return { ok: false, message: '请重新选择语音模型' };
+        return { ok: true, text: await remote(samples, sampleRate) };
+      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : '远端转写失败' }; }
     }
     const status = voiceModelStatus();
     if (!status.ready) return { ok: false, message: tMain('voice.errNoModel') };

@@ -205,3 +205,31 @@ test('isRealUserMessage：非 user 角色一律 false', () => {
   assert.equal(isRealUserMessage({ role: 'assistant', content: '[screenshot omitted: a.png · step 1]' }), false);
   assert.equal(isRealUserMessage({ role: 'tool', content: 'ok' }), false);
 });
+
+test('未压缩：中断引导只进了恢复日志和查询，后续消息仍可编辑或回滚', () => {
+  const shown = ['A', 'B', 'C'];
+  const rec = record([...turn('A'), ...turn('C')], shown);
+  assert.equal(truncateSessionAtUser(rec, 2, MESSAGES, shown).ok, true);
+  assert.deepEqual(rec.history, turn('A'));
+  assert.deepEqual(rec.queryHistory, ['A', 'B']);
+  assert.equal(truncateSessionAtUser(rec, 1, MESSAGES, shown.slice(0, 2)).ok, true);
+  assert.deepEqual(rec.history, turn('A'));
+  assert.deepEqual(rec.queryHistory, ['A']);
+});
+
+test('重复文本导致截断位置不唯一时不改写', () => {
+  const rec = record(turn('A'), ['A', 'A']);
+  assert.equal(truncateSessionAtUser(rec, 1, MESSAGES, ['A', 'A']).ok, false);
+  assert.deepEqual(rec.history, turn('A'));
+});
+
+test('摘要覆盖的旧轮不可回滚，仍在历史里的末轮可回滚', () => {
+  const shown = ['A', 'B', 'C'];
+  const rec = record(
+    [{ role: 'system', content: 'system' }, { role: 'system', content: '# 会话摘要' }, ...turn('B'), ...turn('C')],
+    shown,
+  );
+  assert.equal(truncateSessionAtUser(rec, 0, MESSAGES, shown).message, 'compacted');
+  assert.equal(truncateSessionAtUser(rec, 2, MESSAGES, shown).ok, true);
+  assert.deepEqual(rec.history.slice(2), turn('B'));
+});
