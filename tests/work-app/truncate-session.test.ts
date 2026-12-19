@@ -233,3 +233,26 @@ test('摘要覆盖的旧轮不可回滚，仍在历史里的末轮可回滚', ()
   assert.equal(truncateSessionAtUser(rec, 2, MESSAGES, shown).ok, true);
   assert.deepEqual(rec.history.slice(2), turn('B'));
 });
+
+test('分支：更早轮次已压缩，仍能保留指定回答并排除下一轮', () => {
+  const shown = ['旧轮', '目标', '下一轮'];
+  const rec = record([...turn('目标'), ...turn('下一轮')], shown);
+  assert.equal(truncateSessionAfterUser(rec, 1, MESSAGES, shown).ok, true);
+  assert.deepEqual(rec.history, turn('目标'));
+  assert.deepEqual(rec.queryHistory, ['旧轮', '目标']);
+});
+
+test('压缩前后重复输入：编辑、回滚、重生成与分支定位同一轮，分支再操作保持查询偏移', () => {
+  const shown = ['继续', '继续', '继续'];
+  const base = () => record([{ role: 'system', content: 'system' }, { role: 'system', content: '# 会话摘要' }, ...turn('继续'), ...turn('继续')], shown);
+  const rec = base();
+  assert.equal(truncateSessionAtUser(rec, 1, MESSAGES, shown).ok, true);
+  assert.equal(rec.history.length, 2);
+  assert.deepEqual(rec.queryHistory, ['继续']);
+  const branch = base();
+  assert.equal(truncateSessionAfterUser(branch, 1, MESSAGES, shown).ok, true);
+  assert.equal(branch.history.length, 4);
+  assert.deepEqual(branch.queryHistory, ['继续', '继续']);
+  assert.equal(truncateSessionAtUser(branch, 0, MESSAGES, ['继续']).ok, true);
+  assert.deepEqual(branch.queryHistory, ['继续']);
+});

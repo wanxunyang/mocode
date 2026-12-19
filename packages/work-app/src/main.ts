@@ -1291,7 +1291,8 @@ function sessionFileFor(project: Project, sessionId: string): string | null {
  * 的正文 / 工具记录一起作废。截断规则在 truncate-session.ts(纯函数,可独立验证)。
  * **只动对话** —— 磁盘上被 agent 改过的文件一律保留,回滚不该悄悄改代码。
  */
-function rollbackSession(task: TaskRecord, userIndex: number, displayed?: string[]): { ok:boolean; message?: string } {
+async function rollbackSession(task: TaskRecord, userIndex: number): Promise<{ ok:boolean; message?: string }> {
+  const displayed = await recoveryPrompts(task.id);
   const project = workspaceForTask(task);
   if (!project) return { ok: false, message: tMain('main.rollback.noWorkspace') };
   if (!task.sessionId) return { ok: false, message: tMain('main.rollback.noSession') };
@@ -2451,6 +2452,12 @@ async function currentTaskWorkspace(task: TaskRecord): Promise<Record<string, un
   return { task, history: project ? sessionHistory(project, task.sessionId) : [], recovery };
 }
 
+async function recoveryPrompts(taskId: string): Promise<string[] | undefined> {
+  const recovery = await readRecoveryAsync(recoveryRoot(), taskId);
+  const prompts = recovery?.items.flatMap(item => item.kind === 'user' ? [item.text] : []);
+  return prompts?.length ? prompts : undefined;
+}
+
 /**
  * 任务级 agent 实例：懒创建,创建即预热 host（异步,不阻塞 IPC 返回）。
  * 每个任务独享一个 host 子进程 —— 并行任务互不抢 cwd / 会话。
@@ -2786,7 +2793,7 @@ function providerHostOf(raw: string): string {
  * 统一指令入口：桌面渲染层与手机网页端共用（run/cancel/approval/排队/撤回）。
  * 从 ipcMain.on('work:agent-send') 原样抽出，语义不变。
  */
-function handleAgentSend(value: Record<string, unknown>): void {
+async function handleAgentSend(value: Record<string, unknown>): Promise<void> {
   const id = typeof value.id === 'string' ? value.id : randomUUID();
   const task = taskById(id);
   if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
@@ -2831,7 +2838,7 @@ function handleAgentSend(value: Record<string, unknown>): void {
     const regenerate = value.regenerate === true;
     const userIndex = Number(value.userIndex);
     if (regenerate && Number.isInteger(userIndex) && userIndex >= 0) {
-      const rolled = rollbackSession(task, userIndex);
+      const rolled = await rollbackSession(task, userIndex);
       if (!rolled.ok) { reportTaskError(id, rolled.message ?? tMain('main.rollback.noHistory')); return; }
       const previousAgent = agents.get(id);
       if (previousAgent) { previousAgent.stop(); agents.delete(id); }
@@ -3215,9 +3222,7 @@ function installIpc(): void {
     if (typeof taskId !== 'string' || !taskId || typeof userIndex !== 'number') return { ok: false, message: tMain('main.rollback.invalidParam') };
     const task = taskById(taskId);
     if (!task) return { ok: false, message: tMain('main.task.projectNotExist') };
-    const recovery = await readRecoveryAsync(recoveryRoot(), taskId);
-    const displayed = recovery?.items.flatMap(item => item.kind === 'user' ? [item.text] : []);
-    const rolled = rollbackSession(task, userIndex, displayed?.length ? displayed : undefined);
+    const rolled = await rollbackSession(task, userIndex);
     if (!rolled.ok) return rolled;
     // ⚠️ 这里**不能**先给 host 发 cancel 再 stop:cancel 若抢先送达,host 会「优雅收尾」,
     // 在 turn 结束时把内存里的**旧历史全量写回**会话文件 —— 刚截断的回滚当场被覆盖。
@@ -3267,10 +3272,11 @@ function installIpc(): void {
     let truncated = false;
     try {
       const record = JSON.parse(readFileSync(copyFile, 'utf8')) as RawSessionRecord;
+      const displayed = await recoveryPrompts(taskId);
       const result = truncateSessionAfterUser(record, userIndex, {
         noHistory: tMain('main.rollback.noHistory'),
         compacted: tMain('main.rollback.compacted'),
-      });
+      }, displayed);
       if (result.ok) {
         const tmp = `${copyFile}.fork-tmp`;
         writeFileSync(tmp, JSON.stringify(record), 'utf8');

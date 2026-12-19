@@ -91,6 +91,11 @@ export function truncateSessionAtUser(record: RawSessionRecord, userIndex: numbe
   if (!record || !Array.isArray(record.history)) return { ok: false, message: messages.noHistory };
   const userAt: number[] = [];
   record.history.forEach((message, index) => { if (isRealUserMessage(message)) userAt.push(index); });
+  return truncateAtBoundary(record, userIndex, messages, displayed, false, userAt);
+}
+
+function truncateAtBoundary(record: RawSessionRecord, userIndex: number, messages: TruncateMessages,
+  displayed: readonly string[] | undefined, after: boolean, userAt: number[]): { ok: boolean; message?: string } {
   const mismatch = { ok: false, message: messages.noHistory };
   if (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= (displayed ?? userAt).length) return mismatch;
   const prompts = userAt.map(index => {
@@ -101,14 +106,26 @@ export function truncateSessionAtUser(record: RawSessionRecord, userIndex: numbe
   const queries = record.queryHistory;
   let cut = userIndex;
   let queryCut = userIndex;
-  if (displayed) {
+  const summarized = record.history.slice(1, userAt[0]).some(m => m.role === 'system');
+  // 压缩保留连续尾部。核对整个尾部后按相对轮次定位，避免旧轮同名输入干扰。
+  const offset = (queries?.length ?? 0) - prompts.length;
+  const tailMatches = summarized && queries && offset > 0 && prompts.length > 0 &&
+    prompts.every((text, i) => queries[offset + i] === text);
+  if (tailMatches && (!displayed || (displayed.length === queries.length && displayed.every((s, i) => queries[i] === s)) ||
+      (displayed.length === prompts.length && displayed.every((s, i) => prompts[i] === s)))) {
+    const full = displayed?.length === queries.length;
+    cut = full ? userIndex - offset : userIndex;
+    if (cut < 0) return { ok: false, message: messages.compacted };
+    if (after) cut++;
+    queryCut = offset + cut;
+  } else if (displayed) {
     // 恢复日志在提交时就记一条，引导则到 step 边界才进入 history。中断可能留下空档。
     // 从两端分别匹配，只有所有可行对齐给出同一截断位置时才允许改写。
-    const boundary = (values: readonly string[]): number | undefined => {
+    const boundary = (values: readonly string[], end = userIndex): number | undefined => {
       let left = 0;
-      for (let i = 0; i < userIndex; i++) if (left < values.length && displayed[i] === values[left]) left++;
+      for (let i = 0; i < end; i++) if (left < values.length && displayed[i] === values[left]) left++;
       let right = values.length;
-      for (let i = displayed.length - 1; i >= userIndex; i--) if (right && displayed[i] === values[right - 1]) right--;
+      for (let i = displayed.length - 1; i >= end; i--) if (right && displayed[i] === values[right - 1]) right--;
       return left === right ? left : undefined;
     };
     const mapped = boundary(prompts);
@@ -117,15 +134,22 @@ export function truncateSessionAtUser(record: RawSessionRecord, userIndex: numbe
         record.history.slice(1, userAt[0]).some(m => m.role === 'system')) {
       return { ok: false, message: messages.compacted };
     }
-    cut = mapped;
-    queryCut = queries?.length ? boundary(queries) ?? -1 : 0;
+    // 分支必须保留目标轮，不能把未落盘的引导当作上一轮的回答。
+    if (after && boundary(prompts, userIndex + 1) !== mapped + 1) return mismatch;
+    cut = after ? mapped + 1 : mapped;
+    queryCut = queries?.length ? boundary(queries, after ? userIndex + 1 : userIndex) ?? -1 : 0;
     if (queryCut < 0) return mismatch;
     // 没有任何已落盘的锚点时，不可用一份不相关的日志清空会话。
     if (!prompts.length && !queries?.length) return mismatch;
   }
+  else if (after) {
+    cut++;
+    queryCut++;
+  }
   const remaining = record.history.slice(0, userAt[cut] ?? record.history.length);
   record.history = remaining;
   if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, queryCut);
+  if (after) return { ok: true };
   const nextFirstUser = remaining.find((message) => isRealUserMessage(message));
   record.firstUser = nextFirstUser ? contentTextOf(nextFirstUser).replace(/\n/g, ' ').trim().slice(0, 40) : '';
   return { ok: true };
@@ -144,17 +168,13 @@ export function truncateSessionAfterUser(
   record: RawSessionRecord,
   userIndex: number,
   messages: TruncateMessages,
+  displayed?: readonly string[],
 ): { ok: boolean; message?: string } {
   if (!record || !Array.isArray(record.history)) return { ok: false, message: messages.noHistory };
   const userAt: number[] = [];
   record.history.forEach((message, index) => { if (isRealUserMessage(message)) userAt.push(index); });
-  if (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= userAt.length) {
+  if (!displayed && (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= userAt.length)) {
     return { ok: false, message: messages.compacted };
   }
-  const cutAt = userAt[userIndex + 1] ?? record.history.length;
-  record.history = record.history.slice(0, cutAt);
-  // queryHistory 与 user 消息一一对应：留到第 userIndex 条（含）。
-  if (Array.isArray(record.queryHistory)) record.queryHistory = record.queryHistory.slice(0, userIndex + 1);
-  // firstUser 也不动：第一条 user 消息仍在副本里。
-  return { ok: true };
+  return truncateAtBoundary(record, userIndex, messages, displayed, true, userAt);
 }

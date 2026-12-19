@@ -4844,6 +4844,9 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
   const stream = streamFor(viewing);
   const targetUser = stream.items.map((item, i) => ({ item, i })).filter(({ item }) => item.kind === 'user')[userIndex];
   stream.items.length = targetUser ? targetUser.i : 0;
+  stream.userRecords = userIndex;
+  stream.queuedMessages.length = 0;
+  renderComposerQueue();
   stream.interrupted = false;
   stream.pendingApproval = null;
   approvalPanel.classList.add('hidden');
