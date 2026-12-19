@@ -123,7 +123,20 @@ export const toolGroupCommands: CommandHandler[] = [
           ? ''
           : line.slice('/cu'.length);
     const arg = raw.trim().toLowerCase();
+    if (arg === 'guide' || arg === 'guide off') {
+      const { setComputerGuide, isComputerGuide } = await import('../../runtime/input-takeover.js');
+      const enabled = arg === 'guide';
+      if (enabled !== isComputerGuide()) {
+        const { resetComputerState } = await import('../../tools/builtins/computer.js');
+        setComputerGuide(enabled);
+        resetComputerState();
+      }
+      layout.contentWrite(`${t(enabled ? 'cu.guide' : 'cu.guideOff')}\n`);
+      return next();
+    }
     if (arg === '' || arg === 'status') {
+      const { isComputerGuide } = await import('../../runtime/input-takeover.js');
+      if (isComputerGuide()) layout.contentWrite(`${t('cu.guide')}\n`);
       const enabled = isComputerUseRouteAllowed();
       const state = t(enabled ? 'cu.stateOn' : 'cu.stateOff');
       layout.contentWrite(

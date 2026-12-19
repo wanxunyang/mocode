@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { DesktopControl, currentDesktopControl, isDesktopRead } from '../runtime/desktop-control.js';
+import { computerArgsNeedReview } from '../permissions/index.js';
+import { reviewFlowRun } from '../permissions/flow-review.js';
 import type { HostComposerCatalog, HostMemorySemanticQuery, HostMode } from '@mocode/protocol/host';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -176,8 +179,17 @@ async function initializeRuntime(): Promise<void> {
     if (closing) return;
     const createdRuntime = createRuntime({ sandboxRoot: process.cwd(), initialMode: 'auto' });
     const checkPermission = createdRuntime.context.checkPermission;
-    createdRuntime.context.checkPermission = (tool, args, signal, options) =>
-      checkPermission(tool, args, signal, { ...options, autoApprove: activeRun?.autoApprove === true });
+    createdRuntime.context.checkPermission = (tool, args, signal, options) => {
+      if (currentDesktopControl() && (tool.name === 'computer' || tool.name === 'run_flow')) {
+        const sensitive =
+          tool.name === 'computer' ? computerArgsNeedReview(args) : reviewFlowRun(args).reasons.length > 0;
+        if (sensitive) return checkPermission(tool, args, signal, { ...options, autoApprove: false });
+        if (tool.name === 'computer' && (!isDesktopRead(args.action) || currentDesktopControl()?.authorized)) {
+          return Promise.resolve('allow' as const);
+        }
+      }
+      return checkPermission(tool, args, signal, { ...options, autoApprove: activeRun?.autoApprove === true });
+    };
     runtimeFacade = createdRuntime;
     createdRuntime.context.toolRuntime.registerToolsExtension('mcp', getMcpTools());
     await createdRuntime.start();
@@ -384,6 +396,7 @@ function waitForApproval(
   runId: string,
   request: InterventionRequest,
   kind: 'permission' | 'ask_human' = 'permission',
+  localOnly = false,
 ): Promise<InterventionResult> {
   if (closing) return Promise.resolve({ action: 'cancelled' });
   let approvalId = '';
@@ -419,6 +432,7 @@ function waitForApproval(
     );
   };
   // 本地走审批卡；配置了邮箱时超时改发提醒邮件，用户可直接回邮件作答，先答者胜。
+  if (localOnly) return local();
   return promptWithMail(request, {
     local,
     onRemoteResolve: (result) => {
@@ -631,26 +645,51 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       memoryEnabled && isTurnRecallEnabled()
         ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
-    const result = await runtime().run({
-      turn: 'new',
-      turnLabel: command.prompt.split('\n')[0]?.slice(0, 40) ?? command.prompt.slice(0, 40),
-      history,
-      userInput,
-      // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
-      continueFromHistory: true,
-      drainUserMessages: () => {
-        // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。
-        return activeRun?.pending.splice(0) ?? [];
-      },
-      signal: controller.signal,
-      hooks: hooksFor(command.id),
-      contextState,
-      traceContext: { sessionId },
-      onTraceEvent: appendCurrentSessionTraceEvent,
-      permissionPrompt: (request) => waitForApproval(command.id, request),
-      memoryTail: memoryTail.text,
-      memoryRecall,
+    const executeTurn = () =>
+      runtime().run({
+        turn: 'new',
+        turnLabel: command.prompt.split('\n')[0]?.slice(0, 40) ?? command.prompt.slice(0, 40),
+        history,
+        userInput,
+        // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
+        continueFromHistory: true,
+        drainUserMessages: () => {
+          // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。
+          return activeRun?.pending.splice(0) ?? [];
+        },
+        signal: controller.signal,
+        hooks: hooksFor(command.id),
+        contextState,
+        traceContext: { sessionId },
+        onTraceEvent: appendCurrentSessionTraceEvent,
+        permissionPrompt: (request) => waitForApproval(command.id, request),
+        memoryTail: memoryTail.text,
+        memoryRecall,
+      });
+    const control = new DesktopControl(async () => {
+      if (controller.signal.aborted || activeRun?.id !== command.id) return 'end';
+      const options = ['允许接管', '仅观察', '拒绝'];
+      const answer = await waitForApproval(
+        command.id,
+        {
+          type: 'choice',
+          title: 'MoCode 请求操作你的电脑',
+          detail: `任务：${command.prompt.slice(0, 120)}\n允许后本次任务持续授权，不因鼠标键盘活动暂停。任务结束自动释放，可随时停止任务。`,
+          options,
+          allowCustom: false,
+          defaultIndex: options.length - 1,
+        },
+        'ask_human',
+        true,
+      );
+      if (answer.action !== 'selected') return 'end';
+      if (answer.value === options[0]) return 'allow';
+      return answer.value === '仅观察' ? 'observe' : 'end';
     });
+    const result =
+      process.env.MOCODE_DESKTOP_CARDS === '1'
+        ? await control.run(controller.signal, executeTurn)
+        : await executeTurn();
     persistSession();
     // Work App 每个聊天可有独立 host；另开聊天时旧 host 可能仍在运行。
     // 轮末先保存情节，让同一工作区的新聊天可以立即召回。

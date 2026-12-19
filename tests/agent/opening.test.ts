@@ -16,7 +16,8 @@ test('buildOpeningSection: 两种 mode 共用骨架，但说的是两件事', ()
   assert.match(steering, /work silently\.$/);
   // 但内容必须分开：initial 说的是「我要先做什么」，steering 说的是「这条补充动了哪一点」。
   assert.match(initial, /what you will check or change first/);
-  assert.match(steering, /which specific point of your work it affects/);
+  assert.match(steering, /what it changes in the current work/);
+  assert.match(steering, /which prior analysis, changes, or results remain valid/);
   assert.notEqual(initial, steering);
 });
 
@@ -48,6 +49,7 @@ test('buildOpeningSection: 首步按请求产物和实际未知点走最短路�
   const initial = buildOpeningSection('initial');
   // 删除 initialOpening 的范围控制时本测试必须失败；不是只测现有 shortest-path 总纲。
   assert.match(initial, /requested deliverables/);
+  assert.match(initial, /first action that directly advances delivery/);
   assert.match(initial, /unknown.*next action/);
   assert.match(initial, /as soon as the target and effect are clear/);
   assert.match(initial, /Do not survey the repository/);

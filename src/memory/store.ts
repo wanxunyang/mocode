@@ -27,7 +27,8 @@ import { buildMemorySearchIndex } from './search-index.js';
 import { canSearchSemantically, entrySemanticDocuments, hybridMemoryIds } from './semantic-search.js';
 import { buildAnchors, evaluateAnchors, type AnchorInput, type EntryAnchorState, type MemoryAnchor } from './anchor.js';
 import { memoryWriteBlockReason, type MemoryWriteBlocked } from './write-gate.js';
-import { loadLowValueFeedback } from './adoption-feedback.js';
+import { loadAdoptionTally, loadLowValueFeedback } from './adoption-feedback.js';
+import { flushGraphUse, governGraph } from './graph.js';
 import { appendAudit } from './audit.js';
 
 // 写入总闸放在独立叶子模块(store/graph/pending 三处共用),这里转出,
@@ -353,6 +354,7 @@ export function loadAll(): MemoryEntry[] {
  * 先 flush 可保证不会与待写增量重复累加)。返回落盘的条目数。
  */
 export function flushRecallStats(): number {
+  flushGraphUse();
   if (pendingRecall.size === 0 && pendingDelivery.size === 0) return 0;
   // 写入被拦时不落盘也**不清**脏集:清掉就丢了召回计数(R0.2 的统计口径),而刷新
   // 计数不是用户可见的内容写入,恢复后仍应补上。返回 0 让调用方知道没写。
@@ -533,19 +535,22 @@ const NOT_STALE: EntryStaleness = { stale: false, missing: [], inactive: [] };
 /**
  * R14 读时级联:按源条目**当前**状态判定本条是否 stale。
  *
- * 只判**直接**源,不递归传播:A 被取代 → 派生自 A 的 B 变 stale;B 自己仍是 active,
- * 所以派生自 B 的 C 不受影响。递归会让一次取代波及整条抽象链,而越抽象的上层结论
- * 越可能依然成立——那正是「不能因为源失效就删掉派生结论」的原意。
+ * R25: 沿活跃来源迭代回溯到首个断点，保留根因 ID。环不自证失效，不改派生条目状态。
  */
 export function computeStaleness(entry: MemoryEntry, byId: ReadonlyMap<string, MemoryEntry>): EntryStaleness {
   const src = entry.derivedFrom ?? [];
   if (src.length === 0) return NOT_STALE;
   const missing: string[] = [];
   const inactive: string[] = [];
-  for (const id of src) {
+  const seen = new Set([entry.id]);
+  const queue = [...src];
+  for (const id of queue) {
+    if (seen.has(id)) continue;
+    seen.add(id);
     const s = byId.get(id);
     if (!s) missing.push(id);
     else if (s.status !== 'active') inactive.push(id);
+    else if (s.derivedFrom) queue.push(...s.derivedFrom);
   }
   if (missing.length === 0 && inactive.length === 0) return NOT_STALE;
   return { stale: true, missing, inactive };
@@ -765,13 +770,23 @@ function prepareEntrySearch(query: string, opts: SearchOpts) {
   // 在结果条数受限时也成立。
   // 非 active 的查询都可能命中「同一 dedupKey 的旧版本链」:折叠发生在截断之后的话,
   // 被折掉的条目会白占 limit 名额,返回条数凭空变少。所以一律多取一截再折再截。
+  const checkSources = status === 'active' && terms.length > 0 && pool.some((e) => e.derivedFrom?.length);
   const searchN = status === 'active' ? limit : Math.min(pool.length, Math.max(limit * 4, limit + 10));
   if (terms.length === 0) {
     top.push(...pool.slice(0, searchN));
   } else {
     const index = buildMemorySearchIndex(pool);
     const byId = new Map(pool.map((e) => [e.id, e]));
-    for (const hit of index.search(query, searchN)) {
+    const hits = index.search(query, checkSources ? searchN + 5 : searchN);
+    if (checkSources) {
+      const sources = new Map(all.map((e) => [e.id, e]));
+      for (const hit of hits) {
+        const entry = byId.get(hit.id);
+        if (entry?.derivedFrom?.length && computeStaleness(entry, sources).stale) hit.score *= 0.75;
+      }
+      hits.sort((a, b) => b.score - a.score);
+    }
+    for (const hit of hits.slice(0, searchN)) {
       const e = byId.get(hit.id);
       if (e) top.push(e);
     }
@@ -1264,7 +1279,7 @@ export function gcMemories(): GcResult {
   // 返回全零让调用方(启动/轮末/反思)无感跳过。
   if (memoryWriteBlockReason()) return { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
   const all = loadAll();
-  if (all.length === 0) return { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
+
   const now = Date.now();
   const result: GcResult = { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
 
@@ -1331,15 +1346,24 @@ export function gcMemories(): GcResult {
   const excess = activeAll.length - MAX_ACTIVE;
   // 没触发封顶时这段排序没有消费者,读 1.7 MB 账本纯亏 —— 只在真淘汰时才问。
   const lowValue = excess > 0 ? loadLowValueFeedback().ids : null;
-  const active = activeAll.sort((a, b) => {
-    const la = lowValue?.has(a.id) ? 0 : 1;
-    const lb = lowValue?.has(b.id) ? 0 : 1;
-    return la - lb || a.recallCount - b.recallCount || refTs(a) - refTs(b);
-  });
+  // R22: 只在容量压力下读缓存账本。实际采纳比一次检索更强，但采用对数避免老条目永久霸榜。
+  const tally = excess > 0 ? loadAdoptionTally() : null;
+  const value = (e: MemoryEntry) =>
+    Math.log2(1 + e.recallCount) +
+    2 * Math.log2(1 + (tally?.get(e.id)?.adopted ?? 0)) -
+    Math.max(0, now - refTs(e)) / (DECAY_DAYS * DAY_MS);
+  const active =
+    excess > 0
+      ? activeAll
+          .filter((e) => !e.pinned)
+          .sort((a, b) => {
+            const la = lowValue?.has(a.id) ? 0 : 1;
+            const lb = lowValue?.has(b.id) ? 0 : 1;
+            return la - lb || value(a) - value(b) || refTs(a) - refTs(b);
+          })
+      : [];
   if (excess > 0) {
-    for (let i = 0; i < excess; i++) {
-      const e = active[i];
-      if (e.pinned) continue; // 双保险:排序后仍跳过 pinned
+    for (const e of active.slice(0, excess)) {
       if (lowValue?.has(e.id)) result.lowValueCapped++;
       e.status = 'archived';
       e.updatedAt = nowIso();
@@ -1350,10 +1374,13 @@ export function gcMemories(): GcResult {
   // 写回:剔除 __DELETE__ 标记
   const survivors = all.filter((e) => e.status !== ('__DELETE__' as MemoryStatus));
   // 仅当确有变化才写(避免每次 gc 都重写)
-  if (result.gced === 0 && result.decayed === 0 && result.capped === 0) return result;
-  writeBackByScope(survivors);
-  clearPendingScope('global'); // 两个 scope 的文件都刚被重写,增量已烘入
-  clearPendingScope('project');
+  if (result.gced || result.decayed || result.capped) {
+    writeBackByScope(survivors);
+    clearPendingScope('global');
+    clearPendingScope('project');
+  }
+  // 图谱独立老化；本轮硬删的来源仍可用于判定，但不把缺失来源当作已归档。
+  governGraph(all, now);
   return result;
 }
 

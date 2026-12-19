@@ -1289,6 +1289,7 @@ test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后�
     assert.match(calibration, /actual dependencies revealed by the latest tool results/);
     assert.match(calibration, /enough to implement/);
     assert.match(calibration, /next read must resolve a named unknown/);
+    assert.match(calibration, /cover every remaining item before claiming completion; report any gaps/);
     assert.match(calibration, /cross-component dependencies/);
     assert.doesNotMatch(first, /## Scope calibration/, 'step 0 尚无新证据，不做重估');
     // 静默纪律排在 ephemeral 段最末:会话变长后它仍紧贴生成点,不被 notes/召回/尾注淹没。

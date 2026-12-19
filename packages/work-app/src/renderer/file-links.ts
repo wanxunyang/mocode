@@ -48,6 +48,8 @@ const FILE_EXTENSIONS = new Set([
   // 其它常见产物
   'sql', 'csv', 'tsv', 'log', 'patch', 'diff', 'gradle', 'pdf',
   'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico',
+  'mp4', 'webm', 'mov', 'm4v', 'mp3', 'wav', 'ogg', 'm4a', 'flac',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
 ]);
 
 /**

@@ -17,11 +17,12 @@ import { IdleGuard, envInt } from './idle-guard.js';
 export interface InputInjector {
   /** 绑定当前动作批次的 abort signal(每次 computer.execute 调用前设置)。 */
   bindSignal(signal: AbortSignal | undefined): void;
+  checkForeground(): Promise<void>;
   moveTo(x: number, y: number): Promise<void>;
   click(button: 'left' | 'right' | 'middle', count: 1 | 2 | 3): Promise<void>;
   mouseDown(button: 'left' | 'right' | 'middle'): Promise<void>;
   mouseUp(button: 'left' | 'right' | 'middle'): Promise<void>;
-  /** 按住左键拖动到目标(配合 mouseDown 使用;内部只是 move,拖拽语义由 down+move+up 组合)。 */
+  /** 按住左键移动到目标，发送真实鼠标移动事件；由 dragGesture 组合完整手势。 */
   dragTo(x: number, y: number): Promise<void>;
   typeText(text: string): Promise<void>;
   /**
@@ -162,6 +163,16 @@ const PS_INJECTOR_SCRIPT = [
   '  [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }',
   '  [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public UIntPtr dwExtraInfo; }',
   '  [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public UIntPtr dwExtraInfo; }',
+  '  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);',
+  '  public static void DragMove(int x, int y) {',
+  '    int left=GetSystemMetrics(76), top=GetSystemMetrics(77);',
+  '    int width=GetSystemMetrics(78), height=GetSystemMetrics(79);',
+  '    INPUT[] a = new INPUT[1];',
+  '    a[0].U.mi.dx=(int)Math.Ceiling((x-left)*65536.0/width);',
+  '    a[0].U.mi.dy=(int)Math.Ceiling((y-top)*65536.0/height);',
+  '    a[0].U.mi.dwFlags=0xC001;',
+  '    if(SendInput(1,a,Marshal.SizeOf(typeof(INPUT)))!=1) throw new InvalidOperationException("Mouse move injection failed");',
+  '  }',
   '  public static void Key(ushort vk, ushort scan, uint flags) {',
   '    INPUT[] a = new INPUT[1];',
   '    a[0].type = 1;',
@@ -204,6 +215,7 @@ const PS_INJECTOR_SCRIPT = [
   '    switch ($req.op) {',
   '      "ping" { $resp.ok = $true }',
   '      "move" { [Inject]::SetCursorPos([int]$req.x, [int]$req.y) | Out-Null; $resp.ok = $true }',
+  '      "dragmove" { [Inject]::DragMove([int]$req.x, [int]$req.y); $resp.ok = $true }',
   '      "click" {',
   '        $flags = switch ($req.button) { "right" { @(8, 16) } "middle" { @(32, 64) } default { @(2, 4) } }',
   '        for ($n = 0; $n -lt [int]$req.count; $n++) {',
@@ -229,9 +241,11 @@ const PS_INJECTOR_SCRIPT = [
   '        $old = if ($hadText) { [System.Windows.Forms.Clipboard]::GetText() } else { $null }',
   '        $nonText = (-not $hadText) -and ([System.Windows.Forms.Clipboard]::ContainsImage() -or [System.Windows.Forms.Clipboard]::ContainsFileDropList() -or [System.Windows.Forms.Clipboard]::ContainsAudio())',
   '        Set-ClipText ([string]$req.text)',
-  '        Send-VkCombo([int[]]@(17, 86))',
-  '        Start-Sleep -Milliseconds 150',
-  '        if ($hadText) { Set-ClipText $old } elseif (-not $nonText) { [System.Windows.Forms.Clipboard]::Clear() }',
+  '        try { Send-VkCombo([int[]]@(17, 86)); Start-Sleep -Milliseconds 150 } finally {',
+  '          if ([System.Windows.Forms.Clipboard]::GetText() -ceq [string]$req.text) {',
+  '            if ($hadText) { Set-ClipText $old } elseif (-not $nonText) { [System.Windows.Forms.Clipboard]::Clear() }',
+  '          }',
+  '        }',
   '        $resp.overwritten = [bool]$nonText',
   '        $resp.ok = $true',
   '      }',
@@ -385,6 +399,9 @@ class PowerShellInjector implements InputInjector {
     this.signal = signal;
   }
 
+  async checkForeground(): Promise<void> {
+    await this.call('ping', {}, this.signal);
+  }
   async moveTo(x: number, y: number): Promise<void> {
     await this.call('move', { x, y }, this.signal);
   }
@@ -395,10 +412,10 @@ class PowerShellInjector implements InputInjector {
     await this.call('mousedown', { button }, this.signal);
   }
   async mouseUp(button: 'left' | 'right' | 'middle'): Promise<void> {
-    await this.call('mouseup', { button }, this.signal);
+    await this.call('mouseup', { button });
   }
   async dragTo(x: number, y: number): Promise<void> {
-    await this.call('move', { x, y }, this.signal);
+    await this.call('dragmove', { x, y }, this.signal);
   }
   async typeText(text: string): Promise<void> {
     await this.call('type', { text }, this.signal);

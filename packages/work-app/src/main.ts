@@ -5,7 +5,8 @@ import { execFile } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpath, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import dotenv from 'dotenv';
@@ -36,6 +37,7 @@ import { SupervisorAgent, type SupervisorPanelState } from './supervisor-control
 import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
 import { compactedHistorySummary, seedBranchRecovery, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
+import { DesktopActivityTracker } from './desktop-activity.js';
 // 浏览器面板的分区名由主进程与渲染层共用，见 browser-panel.ts。
 import { panelPartitionFor } from './browser-panel.js';
 import { BrowserHost, denySessionPermissions, validatePanelUrl } from './browser-host.js';
@@ -1718,6 +1720,29 @@ function describeHostStartFailure(cause: unknown): string {
   return tMain('main.host.startFail', { raw });
 }
 
+let activityBar: BrowserWindow | undefined;
+const desktopActivity = new DesktopActivityTracker((activity) => {
+  activityBar?.destroy();
+  activityBar = undefined;
+  if (!activity || !windowRef || windowRef.isDestroyed()) return;
+  const { x, y, width } = screen.getPrimaryDisplay().workArea;
+  const bar = new BrowserWindow({
+    x: x + Math.floor((width - 208) / 2), y: y + 6, width: 208, height: 30,
+    frame: false, show: false, transparent: true, hasShadow: false, resizable: false,
+    focusable: false, skipTaskbar: true, alwaysOnTop: true,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
+  });
+  activityBar = bar;
+  bar.setIgnoreMouseEvents(true);
+  bar.setContentProtection(true);
+  bar.once('closed', () => { if (activityBar === bar) activityBar = undefined; });
+  const label = activity === 'computer' ? tMain('main.desktop.computer') : tMain('main.desktop.flow');
+  const html = `<meta charset="UTF-8"><style>body{margin:0;text-align:center;background:#172332ed;color:white;border-radius:15px;font:13px/30px system-ui}b{color:#68e7bb;margin-right:10px}</style><b>MoCode</b>${label}`;
+  void bar.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).then(() => {
+    if (activityBar === bar && !bar.isDestroyed()) bar.showInactive();
+  }).catch(() => { if (!bar.isDestroyed()) bar.destroy(); });
+});
+
 class LocalAgent {
   private readonly client = new AgentHostClient({ startupTimeoutMs: HOST_STARTUP_TIMEOUT_MS });
   /** 本实例服务的任务 id（ensureAgent 创建时绑定）。host 退出/报错时用它把任务收敛到终态。 */
@@ -1749,6 +1774,7 @@ class LocalAgent {
       this.receive({ type: 'event', event: 'host_log', payload: { message } }),
     );
     this.client.onExit(({ code, expected }) => {
+      desktopActivity.receive(this, 'host_exit');
       // 进程都没了就不存在「还在跑的一轮」：不清这一位，被推迟的配置重启会永远等不到下一次
       // run 前那次换代（applyPendingRestart 依赖它）。
       this.runActive = false;
@@ -1834,6 +1860,7 @@ class LocalAgent {
       env: {
         ...process.env,
         NODE_NO_WARNINGS: '1',
+        MOCODE_DESKTOP_CARDS: '1',
         // 让 host 的 browser 工具接管面板那个页面，而不是另开一个浏览器进程。
         ...(browserCdpUrl ? { MOCODE_BROWSER_CDP_URL: browserCdpUrl } : {}),
       },
@@ -2062,6 +2089,7 @@ class LocalAgent {
   }
 
   private receive(envelope: HostEnvelope): void {
+    if (envelope.type === 'event') desktopActivity.receive(this, envelope.event, envelope.payload ?? {});
     if (envelope.event === 'memory_semantic_query') {
       if (envelope.requestId) void this.respondToMemorySemantic(envelope.requestId, envelope.payload);
       return;
@@ -2296,7 +2324,7 @@ function createWindow(): void {
   contents.on('responsive', () => { rendererHung = false; });
   void windowRef.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   // 窗口关掉立刻清掉引用,免得 agent 后续 stdout 还往里塞 → "Object has been destroyed"。
-  windowRef.on('closed', () => { if (windowRef) windowRef = null; });
+  windowRef.on('closed', () => { windowRef = null; activityBar?.destroy(); });
 
   // 跨显示器自适应（见 fitWindowToDisplay 注释）。
   // move / resize 在拖动与缩放过程中会连发几十次，必须防抖：只在手势结束、尺寸稳定后
@@ -2480,6 +2508,7 @@ function ensureSupervisorAgent(task: TaskRecord, quietStartup = false): Supervis
     env: () => ({
       ...process.env,
       NODE_NO_WARNINGS: '1',
+      MOCODE_DESKTOP_CARDS: '1',
       ...(browserCdpUrl ? { MOCODE_BROWSER_CDP_URL: browserCdpUrl } : {}),
     }),
     patchTask: (patch) => {
@@ -3313,6 +3342,27 @@ function installIpc(): void {
     project.name = name.trim().slice(0, 80) || project.name;
     saveState(); broadcastState();
     return state;
+  });
+  // 只为当前项目内的真实文件提供预览地址，不把视频读进 IPC。
+  ipcMain.handle('work:artifact-info', async (_event, projectId: string, input: string) => {
+    const project = state.projects.find(item => item.id === projectId && item.id === state.selectedProjectId);
+    if (!project || typeof input !== 'string' || /^[\\/]{2}/.test(input)) return null;
+    const inside = (root: string, file: string) => {
+      const rel = path.relative(root, file);
+      return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+    };
+    try {
+      const file = path.resolve(project.root, input);
+      if (!inside(project.root, file)) return null;
+      const [root, target] = await Promise.all([realpath(project.root), realpath(file)]);
+      if (!inside(root, target)) return null;
+      const info = await stat(target);
+      if (/[\\/]$/.test(input) ? !info.isDirectory() : !info.isFile()) return null;
+      const media = /\.(mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|png|jpe?g|webp|gif|ico)$/i;
+      const url = media.test(target) && path.extname(target).toLowerCase() === path.extname(file).toLowerCase()
+        ? pathToFileURL(target).href : undefined;
+      return { size: info.size, url };
+    } catch { return null; }
   });
   // 在系统文件管理器里打开项目文件夹。
   ipcMain.handle('work:open-folder', (_event, projectId: string) => {

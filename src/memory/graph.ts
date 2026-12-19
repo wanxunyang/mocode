@@ -25,7 +25,8 @@ import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { MAX_GRAPH_EDGES, MAX_GRAPH_ENTITIES } from '../tools/constants.js';
-import type { MemoryScope } from './store.js';
+import type { MemoryEntry, MemoryScope } from './store.js';
+import { DECAY_DAYS, GC_DAYS } from '../tools/constants.js';
 import { isSingleValueProfile, isKnownRelation, normalizeRelation } from './relation-vocab.js';
 // R8.3/R8.5:写入总闸与条目库共用同一份状态(独立叶子模块,避免 graph → store 的运行时环)。
 import { memoryWriteBlockReason } from './write-gate.js';
@@ -78,6 +79,9 @@ export interface GraphEdge {
   evidence?: { confirmed: number; contradicted: number };
   /** 失效原因(单值换值 / 用户纠正 / 手动撤销),仅审计用。 */
   invalidReason?: string;
+  lastUsedAt?: string;
+  // 自动冷藏与事实撤销分开；只有前者允许自动恢复。
+  cold?: 'source' | 'idle';
 }
 
 export interface GraphFile {
@@ -450,6 +454,7 @@ function upsertEntityIn(
   scope: MemoryScope,
   name: string,
   opts: UpsertEntityOptions,
+  reserved?: string,
 ): UpsertEntityResult & { dirty?: boolean } {
   const trimmed = name.trim();
   if (!trimmed) return { id: '', created: false, rejected: 'empty-name' };
@@ -483,8 +488,11 @@ function upsertEntityIn(
         linked.add(e.dst);
       }
     }
-    g.entities = g.entities.filter((e) => linked.has(e.id) || e.id === PROJECT_ROOT_ID || e.id === PRIMARY_PERSON_ID);
-    if (g.entities.length >= MAX_GRAPH_ENTITIES) {
+    const retained = new Set(g.edges.filter((e) => e.cold).flatMap((e) => [e.src, e.dst]));
+    const hot = (e: GraphEntity) =>
+      linked.has(e.id) || e.id === reserved || e.id === PROJECT_ROOT_ID || e.id === PRIMARY_PERSON_ID;
+    g.entities = g.entities.filter((e) => hot(e) || retained.has(e.id));
+    if (g.entities.filter(hot).length >= MAX_GRAPH_ENTITIES) {
       return { id: '', created: false, rejected: 'entity-cap' };
     }
   }
@@ -620,8 +628,21 @@ export function addTriple(input: TripleInput): AddTripleResult {
   const dstFile = scope === 'project' ? verifiedProjectFile(dst) : undefined;
   const s = upsertEntityIn(g, scope, srcFile ?? src, srcFile ? { type: 'File', allowCrossScopeDuplicate: true } : {});
   if (s.rejected) return { ok: false, reason: `src entity: ${s.rejected}` };
-  const d = upsertEntityIn(g, scope, dstFile ?? dst, dstFile ? { type: 'File', allowCrossScopeDuplicate: true } : {});
+  const d = upsertEntityIn(
+    g,
+    scope,
+    dstFile ?? dst,
+    dstFile ? { type: 'File', allowCrossScopeDuplicate: true } : {},
+    s.id,
+  );
   if (d.rejected) return { ok: false, reason: `dst entity: ${d.rejected}` };
+  // 两端均命中冷实体时不会走新建分支，恢复也必须遵守活跃容量。
+  if (g.entities.length > MAX_GRAPH_ENTITIES) {
+    const live = new Set(g.edges.filter((e) => !e.invalidAt).flatMap((e) => [e.src, e.dst]));
+    live.add(s.id).add(d.id).add(PRIMARY_PERSON_ID).add(PROJECT_ROOT_ID);
+    if (g.entities.filter((e) => live.has(e.id)).length > MAX_GRAPH_ENTITIES)
+      return { ok: false, reason: 'entity-cap' };
+  }
   // 碎片化信号：两端都是本次新建 → 这条边接不进任何既有主干。
   const orphan = s.created && d.created;
 
@@ -644,13 +665,17 @@ export function addTriple(input: TripleInput): AddTripleResult {
   // 完全等价(src+relation+dst 全等且 fact 相同/空)→ 幂等跳过。
   const exact = sameKey.find((e) => e.dst === d.id && (!fact || e.fact === fact));
   if (exact) {
+    if (input.prov === 'user_confirmed' || (input.prov === 'user_said' && exact.prov !== 'user_confirmed')) {
+      exact.prov = input.prov;
+    }
+    exact.lastUsedAt = nowIso();
     const enriched = !exact.reusable && reusable;
     if (enriched) {
       exact.reusable = reusable;
       exact.sourceSession = input.sourceSession;
     }
-    const anchors = files.length ? attachProjectFiles(g, files) : undefined;
-    if (enriched || s.dirty || d.dirty || (anchors?.ok && anchors.edgeIds.length)) writeGraphForScope(scope, g);
+    if (files.length) attachProjectFiles(g, files);
+    writeGraphForScope(scope, g);
     return {
       ok: true,
       edgeId: exact.id,
@@ -667,10 +692,10 @@ export function addTriple(input: TripleInput): AddTripleResult {
     superseded++;
   }
 
-  // 容量保护:先清失效边
+  // 冷藏关系不占活跃配额，也不能被历史清理误删。
   if (g.edges.length >= MAX_GRAPH_EDGES) {
-    g.edges = g.edges.filter((e) => !e.invalidAt);
-    if (g.edges.length >= MAX_GRAPH_EDGES) {
+    g.edges = g.edges.filter((e) => !e.invalidAt || e.cold);
+    if (g.edges.filter((e) => !e.invalidAt).length >= MAX_GRAPH_EDGES) {
       return { ok: false, reason: 'edge-cap' };
     }
   }
@@ -690,6 +715,22 @@ export function addTriple(input: TripleInput): AddTripleResult {
   if (reusable) edge.reusable = reusable;
   if (typeof input.confidence === 'number' && Number.isFinite(input.confidence)) {
     edge.confidence = Math.min(1, Math.max(0, input.confidence));
+  }
+  for (const old of g.edges) {
+    if (!old.cold || old.src !== edge.src || old.dst !== edge.dst || old.relation !== relation) continue;
+    if (!fact || fact === old.fact) {
+      old.invalidAt = null;
+      delete old.invalidReason;
+      delete old.cold;
+      old.lastUsedAt = ts;
+      old.sourceEntry = input.sourceEntry ?? old.sourceEntry;
+      if (input.prov) old.prov = input.prov;
+      if (reusable) old.reusable = reusable;
+      writeGraphForScope(scope, g);
+      return { ok: true, edgeId: old.id, superseded };
+    }
+    delete old.cold;
+    old.invalidReason = 'superseded';
   }
   g.edges.push(edge);
   const anchors = files.length ? attachProjectFiles(g, files) : undefined;
@@ -714,9 +755,10 @@ export function invalidateEdge(edgeId: string, reason: string = 'manual'): EdgeM
   if (!id) return { ok: false, reason: 'missing edge id' };
   for (const scope of ['global', 'project'] as const) {
     const g = loadScopeGraph(scope);
-    const e = g.edges.find((x) => x.id === id && !x.invalidAt);
+    const e = g.edges.find((x) => x.id === id && (!x.invalidAt || x.cold));
     if (e) {
-      e.invalidAt = nowIso();
+      delete e.cold;
+      e.invalidAt ??= nowIso();
       e.invalidReason = reason;
       writeGraphForScope(scope, g);
       return { ok: true };
@@ -892,6 +934,7 @@ export function searchGraph(query: string, limit: number = 8): GraphSearchResult
     .slice(0, Math.max(1, Math.min(limit, 20)));
   const hitIds = new Set(scored.map((x) => x.e.id));
   const edges = g.edges.filter((e) => !e.invalidAt && (hitIds.has(e.src) || hitIds.has(e.dst)));
+  if (terms.length) noteGraphUse(edges);
   return { entities: scored.map((x) => x.e), edges };
 }
 
@@ -1023,6 +1066,7 @@ function finishGraphFactSearch(
       });
     }
   }
+  noteGraphUse(chosen.filter((hit) => !hit.viaNeighbor).map((hit) => hit.edge));
   return chosen;
 }
 
@@ -2102,9 +2146,20 @@ export function attachVerifiedProjectFiles(
       if (from.id === to.id || !matches(from) || !matches(to)) {
         return { ok: false, reason: '文件引用端点已变更，请重新复核。' };
       }
-      if (graph.edges.some((edge) => edge.src === from.id && edge.dst === to.id && edge.relation === 'depends_on'))
+      const prior = graph.edges.find(
+        (edge) => edge.src === from.id && edge.dst === to.id && edge.relation === 'depends_on',
+      );
+      if (prior && !prior.cold) continue;
+      if (graph.edges.length >= MAX_GRAPH_EDGES && graph.edges.filter((e) => !e.invalidAt).length >= MAX_GRAPH_EDGES)
+        return { ok: false, reason: 'edge-cap' };
+      if (prior) {
+        delete prior.cold;
+        delete prior.invalidReason;
+        prior.invalidAt = null;
+        prior.lastUsedAt = validAt;
+        result.edgeIds.push(prior.id);
         continue;
-      if (graph.edges.length >= MAX_GRAPH_EDGES) return { ok: false, reason: 'edge-cap' };
+      }
       const id = nextEdgeId();
       result.edgeIds.push(id);
       graph.edges.push({
@@ -2145,11 +2200,19 @@ function attachProjectFiles(
     if (!edge.invalidAt && edge.dst === PROJECT_ROOT_ID && edge.relation === 'part_of') ids.delete(edge.src);
   }
   if (!ids.size) return { ok: true, edgeIds: [] };
-  if (graph.edges.length + ids.size > MAX_GRAPH_EDGES) return { ok: false, reason: 'edge-cap' };
+  if (graph.edges.filter((edge) => !edge.invalidAt).length + ids.size > MAX_GRAPH_EDGES)
+    return { ok: false, reason: 'edge-cap' };
   if (!entities.has(PROJECT_ROOT_ID)) {
     if (graph.entities.some((entity) => entity.id === PROJECT_ROOT_ID))
       return { ok: false, reason: 'project-root-merged' };
-    if (graph.entities.length >= MAX_GRAPH_ENTITIES) return { ok: false, reason: 'entity-cap' };
+    if (graph.entities.length >= MAX_GRAPH_ENTITIES) {
+      const linked = new Set(graph.edges.filter((e) => !e.invalidAt).flatMap((e) => [e.src, e.dst]));
+      const cold = new Set(graph.edges.filter((e) => e.cold).flatMap((e) => [e.src, e.dst]));
+      if (
+        graph.entities.filter((e) => ids.has(e.id) || !cold.has(e.id) || linked.has(e.id)).length >= MAX_GRAPH_ENTITIES
+      )
+        return { ok: false, reason: 'entity-cap' };
+    }
     graph.entities.push(projectRootEntity());
   }
   const edgeIds: string[] = [];
@@ -2470,4 +2533,173 @@ export function migrateEntityTypes(scope: MemoryScope): EntityTypeMigration {
   }
   if (patch.size > 0) writeGraphForScope(scope, g);
   return { typed: patch.size };
+}
+
+// R21: 读路径只记脏集，轮末合并；按实际文件隔离 /cd 前后的命中。
+const pendingGraphUse = new Map<string, Map<string, string>>();
+const graphDay = 86_400_000;
+function noteGraphUse(edges: GraphEdge[]): void {
+  if (!edges.length || memoryWriteBlockReason()) return;
+  const now = nowIso();
+  for (const edge of edges) {
+    if (edge.invalidAt || (edge.lastUsedAt && edge.lastUsedAt.slice(0, 10) === now.slice(0, 10))) continue;
+    const path = graphPathForScope(edge.scope);
+    let pending = pendingGraphUse.get(path);
+    if (!pending) pendingGraphUse.set(path, (pending = new Map()));
+    pending.set(edge.id, now);
+  }
+}
+
+export function flushGraphUse(): void {
+  if (!pendingGraphUse.size || memoryWriteBlockReason()) return;
+  for (const scope of ['global', 'project'] as const) {
+    const path = graphPathForScope(scope);
+    const pending = pendingGraphUse.get(path);
+    if (!pending) continue;
+    const graph = loadScopeGraph(scope);
+    let dirty = false;
+    for (const edge of graph.edges) {
+      const at = pending.get(edge.id);
+      if (!edge.invalidAt && at && (!edge.lastUsedAt || at > edge.lastUsedAt)) {
+        edge.lastUsedAt = at;
+        dirty = true;
+      }
+    }
+    if (dirty) writeGraphForScope(scope, graph);
+    pendingGraphUse.delete(path);
+  }
+}
+
+// R24: 只处理来源明确、没有用户确认或上游记忆保护的机器事实。
+// 同一三元组的事实、出处或证据不同，保留整组供复核，不凭时间/分数裁决真伪。
+function compactMachineFacts(graph: GraphFile, now: number, stamp: string): boolean {
+  const groups = new Map<string, GraphEdge[]>();
+  const degree = new Map<string, number>();
+  let count = 0;
+  const endpoints = (e: GraphEdge) => (e.src === e.dst ? [e.src] : [e.src, e.dst]);
+  for (const edge of graph.edges) {
+    if (edge.invalidAt) continue;
+    count++;
+    for (const id of endpoints(edge)) degree.set(id, (degree.get(id) ?? 0) + 1);
+    const key = JSON.stringify([edge.src, edge.relation, edge.dst]);
+    const group = groups.get(key);
+    if (group) group.push(edge);
+    else groups.set(key, [edge]);
+  }
+  let dirty = false;
+  function cool(edge: GraphEdge, reason: string): void {
+    edge.cold = 'idle';
+    edge.invalidAt = stamp;
+    edge.invalidReason = `cold:${reason}`;
+    count--;
+    for (const id of endpoints(edge)) {
+      const next = (degree.get(id) ?? 1) - 1;
+      if (next) degree.set(id, next);
+      else degree.delete(id);
+    }
+    dirty = true;
+  }
+  const candidates: { edge: GraphEdge; last: number }[] = [];
+  const full = () => count >= MAX_GRAPH_EDGES || degree.size >= MAX_GRAPH_ENTITIES;
+  for (const group of groups.values()) {
+    const first = group[0];
+    if (endpoints(first).some((id) => id === PRIMARY_PERSON_ID || id === PROJECT_ROOT_ID)) continue;
+    if (
+      group.some(
+        (e) =>
+          e.sourceEntry != null ||
+          (e.prov !== 'reflection' && e.prov !== 'tool_observed') ||
+          e.reusable ||
+          e.evidence?.confirmed ||
+          e.fact !== first.fact ||
+          e.prov !== first.prov ||
+          e.sourceSession !== first.sourceSession ||
+          e.confidence !== first.confidence ||
+          e.evidence?.contradicted !== first.evidence?.contradicted,
+      )
+    )
+      continue;
+    if (group.length === 1 && !full()) continue;
+    const last = (e: GraphEdge) => Date.parse(e.lastUsedAt ?? e.validAt);
+    if (group.some((e) => !Number.isFinite(last(e)) || last(e) > now)) continue;
+    // 新近使用的原始边保留，别名边保留原 id、来源及指向存活边的审计原因。
+    const keep = group.reduce((a, b) => (last(a) >= last(b) ? a : b));
+    for (const edge of group) if (edge !== keep) cool(edge, `duplicate:${keep.id}`);
+    if (
+      full() &&
+      now - last(keep) > DECAY_DAYS * graphDay &&
+      (keep.confidence ?? (keep.prov === 'reflection' ? 0.4 : 1)) < 0.5
+    ) {
+      candidates.push({ edge: keep, last: last(keep) });
+    }
+  }
+  // 仅腾出一个空位。实体已满时，优先选能真实释放端点的叶边，不拆主干。
+  if (full()) {
+    candidates.sort((a, b) => (a.edge.confidence ?? 0.4) - (b.edge.confidence ?? 0.4) || a.last - b.last);
+    for (const { edge } of candidates) {
+      if (!full()) break;
+      if (degree.size >= MAX_GRAPH_ENTITIES && !endpoints(edge).some((id) => degree.get(id) === 1)) continue;
+      cool(edge, 'pressure');
+    }
+  }
+  return dirty;
+}
+
+export function governGraph(entries: readonly MemoryEntry[], now: number): void {
+  if (memoryWriteBlockReason()) return;
+  flushGraphUse();
+  const stamp = new Date(now).toISOString();
+  for (const scope of ['global', 'project'] as const) {
+    const sources = new Map(entries.filter((m) => m.scope === scope).map((m) => [m.id, m]));
+    const graph = loadScopeGraph(scope);
+    let dirty = false;
+    const active = graph.edges.filter((e) => !e.invalidAt);
+    const linked = new Set(active.flatMap((e) => [e.src, e.dst]));
+    let count = active.length;
+    for (const edge of graph.edges) {
+      if (
+        edge.src === PRIMARY_PERSON_ID ||
+        edge.dst === PRIMARY_PERSON_ID ||
+        edge.src === PROJECT_ROOT_ID ||
+        edge.dst === PROJECT_ROOT_ID ||
+        edge.prov === 'user_said' ||
+        edge.prov === 'user_confirmed' ||
+        (edge.evidence?.confirmed ?? 0) > 0
+      )
+        continue;
+      const source = edge.sourceEntry ? sources.get(edge.sourceEntry) : undefined;
+      if (edge.invalidAt) {
+        // 手动撤销、被替换的旧事实绝不翻案。
+        if (edge.cold !== 'source' || edge.invalidReason !== 'cold:source' || source?.status !== 'active') continue;
+        if (
+          graph.edges.some(
+            (other) =>
+              !other.invalidAt && other.src === edge.src && other.relation === edge.relation && other.dst === edge.dst,
+          )
+        )
+          continue;
+        const extra = new Set([edge.src, edge.dst].filter((id) => !linked.has(id)));
+        if (count >= MAX_GRAPH_EDGES || linked.size + extra.size > MAX_GRAPH_ENTITIES) continue;
+        count++;
+        linked.add(edge.src).add(edge.dst);
+        edge.invalidAt = null;
+        delete edge.invalidReason;
+        delete edge.cold;
+        edge.lastUsedAt = stamp;
+        dirty = true;
+        continue;
+      }
+      if (source?.pinned || source?.status === 'active') continue;
+      // 没有明确来源状态时只老化机器推断，未知来源的手写事实默认保留。
+      if (!source && (edge.sourceEntry || (edge.prov !== 'reflection' && edge.prov !== 'tool_observed'))) continue;
+      const last = Date.parse(edge.lastUsedAt ?? edge.validAt);
+      const days = source ? DECAY_DAYS : GC_DAYS;
+      if (!Number.isFinite(last) || now - last <= days * graphDay) continue;
+      edge.cold = source ? 'source' : 'idle';
+      edge.invalidAt = stamp;
+      edge.invalidReason = `cold:${edge.cold}`;
+      dirty = true;
+    }
+    if (compactMachineFacts(graph, now, stamp) || dirty) writeGraphForScope(scope, graph);
+  }
 }

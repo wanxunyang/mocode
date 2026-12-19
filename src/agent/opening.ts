@@ -35,7 +35,9 @@ function initialOpening(): string {
       'telling the user what you will check or change first and what it will help you establish.',
     'Use plain language and put the sentence first in the SAME assistant response as the tool calls. ' +
       'If no tools are needed, answer directly.',
-    'Before choosing tools, identify the requested deliverables and the unknown that could change your next action; ' +
+    'Before choosing tools, identify the requested deliverables and what would establish completion. ' +
+      'Reuse valid results. Choose the first action that directly advances delivery or rules out the most unnecessary work; ' +
+      'skip orientation searches and do not list candidate methods. If blocked by an unknown that could change your next action, ' +
       'use the shortest lookup that resolves it. For a focused change, read the owning code and only concrete dependencies, ' +
       'and edit as soon as the target and effect are clear. Do not survey the repository by default. ' +
       'Multiple requested artifacts for one logical change remain one focused change; their number does not justify broader exploration. ' +
@@ -56,15 +58,17 @@ function steeringOpening(): string {
   return [
     '## Steering opening',
     'The user sent an update while you were working. Every response that follows such a batch MUST begin ' +
-      "with one short visible sentence in the user's language that tells them two things: that the update " +
-      'reached you, and which specific point of your work it affects — the approach, the scope, a constraint, ' +
-      'or the shape of the output.',
-    'If the update changes nothing you were about to do, say that plainly instead.',
-    'State it in your own words; no fixed wording is expected. ' +
-      'Do not answer with a bare acknowledgement that leaves the user unable to tell what you took from it. ' +
-      'Keep it to that one sentence and do not restate the whole plan.',
-    'Then continue from the work already completed; do not restart the task because an update arrived. ' +
-      'If the update needs no tools, answer it directly instead.',
+      "with one short visible sentence in the user's language that, in your own words, confirms you received the update, " +
+      'shows how you understand its intent, and explains what it changes in the current work.',
+    'Before writing that sentence, reassess the update against the original request, the work already completed, and the current ' +
+      'execution state. Make clear which prior analysis, changes, or results remain valid, which need reconsideration, and how ' +
+      'you will adjust next; do not claim certainty when the impact is still unknown.',
+    'If the update changes nothing you were about to do, say that plainly and state that the current approach remains unchanged.',
+    'State it in your own words; no fixed wording is expected. Do not answer with a bare acknowledgement, mechanically repeat the ' +
+      'user, or restate the whole plan. Keep this visible opening to that one sentence.',
+    'Then continue from the work already completed, preserving valid results and correcting or abandoning only what no longer fits; ' +
+      'do not restart the task without a reason because an update arrived. If the update asks you to pause, stop, or answer directly, ' +
+      'follow that new instruction instead. If the update needs no tools, answer it directly instead.',
     QUIET_TAG,
   ].join(' ');
 }

@@ -12,6 +12,7 @@
  *   - secret 参数的取值不会出现在返回文本里(错误文本里若回显会被打码)。
  */
 import type { UiaSelector } from '../runtime/uia-selector.js';
+import { computerEpoch, guideMessage, isComputerGuide, guideChangedMessage } from '../runtime/input-takeover.js';
 import type { ToolOutcome } from '../tools/types.js';
 import {
   DEFAULT_ON_ERROR,
@@ -209,6 +210,9 @@ export async function runFlow(
   deps: RunnerDeps,
   options: RunFlowOptions = {},
 ): Promise<FlowRunResult> {
+  if (isComputerGuide()) return { status: 'rejected', steps: [], completed: 0, skipped: 0, error: guideMessage };
+  const epoch = computerEpoch();
+  const interrupted = () => epoch !== computerEpoch();
   const resolved = resolveParams(flow, given);
   if (!resolved.ok) return { status: 'rejected', steps: [], completed: 0, skipped: 0, error: resolved.error };
   const values = resolved.values;
@@ -258,7 +262,9 @@ export async function runFlow(
 
     while (attempts < maxAttempts) {
       attempts += 1;
+      if (interrupted()) return finish('aborted', undefined, guideChangedMessage);
       const r = await attemptStep(step, deps, options.windowTitleRegex);
+      if (interrupted()) return finish('aborted', undefined, guideChangedMessage);
       if (r.ok) {
         success = r;
         break;

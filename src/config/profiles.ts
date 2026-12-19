@@ -55,15 +55,16 @@ export const DEFERRED_TOOL_METADATA: Record<string, { summary: string; aliases: 
     aliases: ['视频', '动画', '生视频', 'video'],
   },
   browser: {
-    summary: 'control a real Chromium page: navigate, click, fill, read text, console and network',
+    summary: 'control Chromium: prefer DOM selectors and page text before visual capture; inspect console and network',
     aliases: ['浏览器', '网页', '前端', '自动化', 'page', 'dom', 'console', 'network'],
   },
   screenshot: {
-    summary: 'capture the desktop as visual input for UI state, dialogs or rendering problems',
+    summary: 'capture desktop-wide visuals; prefer computer window screenshots for a specific app',
     aliases: ['截图', '屏幕', '桌面', 'capture', 'screen', 'ui'],
   },
   computer: {
-    summary: 'drive native desktop apps with mouse/keyboard and the UIA element tree',
+    summary:
+      'control native apps with mouse and keyboard; UIA inspect for text and controls; window screenshot for color, layout or custom canvas',
     aliases: ['桌面', '键鼠', '鼠标', '键盘', '自动化', '应用', 'click', 'type', 'uia', 'desktop'],
   },
   run_flow: {

@@ -19,6 +19,8 @@ import { IdleGuard, envInt } from './idle-guard.js';
 import { parseRawTree, type UiaRawTree, type UiaRect } from './uia-selector.js';
 import { parseRawWindows, type RawWindow } from './window-list.js';
 
+import { currentComputerBatch } from './computer-batch.js';
+
 export type UiaActKind = 'invoke' | 'toggle' | 'select' | 'expand' | 'setvalue' | 'focus' | 'rect';
 
 export interface UiaTreeRequest {
@@ -40,6 +42,11 @@ export interface UiaActRequest {
   /** 防竞态:路径指向的元素 role/name 与预期不符(界面已重排)即报 ELEMENT_GONE,不误操作。 */
   expectRole?: string;
   expectName?: string;
+  expectPid?: number;
+  expectAutomationId?: string;
+  expectClassName?: string;
+  /** rect: 移动前检查中心点归属,移动后同时复核实际鼠标位置。 */
+  hitTest?: 'center' | 'cursor';
 }
 
 export interface UiaFocusRequest {
@@ -105,6 +112,15 @@ const PS_UIA_SCRIPT = [
   'using System.Runtime.InteropServices;',
   'public class MoUia {',
   '  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+  '  public struct POINT { public int X, Y; }',
+  '  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);',
+  '  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);',
+  '  [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT point);',
+  '  public static bool HitsWindow(IntPtr hwnd, int x, int y, bool cursor) {',
+  '    POINT p = new POINT { X = x, Y = y };',
+  '    if (cursor && (!GetCursorPos(out p) || p.X != x || p.Y != y)) return false;',
+  '    return hwnd != IntPtr.Zero && GetAncestor(WindowFromPoint(p), 2) == hwnd;',
+  '  }',
   '  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);',
   '  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();',
   // ── 窗口 API(list_windows / focus_window / 窗口截图,design-notes/computer-use/computer-use-rpa.md §4)──
@@ -267,7 +283,8 @@ const PS_UIA_SCRIPT = [
   '        $resp.ok = $true',
   '      }',
   '      "act" {',
-  '        $el = $AE::FromHandle([IntPtr]::new([long]$req.hwnd))',
+  '        $hwnd = [IntPtr]::new([long]$req.hwnd)',
+  '        $el = $AE::FromHandle($hwnd)',
   '        if ($req.path) {',
   '          foreach ($seg in ([string]$req.path).Split(".")) {',
   '            $ch = $walker.GetFirstChild($el)',
@@ -278,7 +295,10 @@ const PS_UIA_SCRIPT = [
   '        }',
   '        $role = Role-Of $el.Current.ControlType',
   '        if ($req.expectRole -and $role -ne [string]$req.expectRole) { throw "ELEMENT_GONE: expected $($req.expectRole), found $role" }',
-  '        if ($null -ne $req.expectName -and (Clip-Name ([string]$el.Current.Name)) -ne [string]$req.expectName) { throw "ELEMENT_GONE: element name changed" }',
+  '        if ($null -ne $req.expectName -and (Clip-Name ([string]$el.Current.Name)) -cne [string]$req.expectName) { throw "ELEMENT_GONE: element name changed" }',
+  '        if ($null -ne $req.expectAutomationId -and [string]$el.Current.AutomationId -cne $req.expectAutomationId) { throw "ELEMENT_GONE: automation id changed" }',
+  '        if ($null -ne $req.expectClassName -and [string]$el.Current.ClassName -cne $req.expectClassName) { throw "ELEMENT_GONE: class changed" }',
+  '        if ($null -ne $req.expectPid -and ($req.expectPid -le 0 -or [MoUia]::Pid($hwnd) -ne $req.expectPid)) { throw "ELEMENT_GONE: window process changed" }',
   '        switch ([string]$req.kind) {',
   '          "invoke" { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }',
   '          "toggle" { $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }',
@@ -292,12 +312,19 @@ const PS_UIA_SCRIPT = [
   '            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)',
   '            if ($vp.Current.IsReadOnly) { throw "element is read-only" }',
   '            $vp.SetValue([string]$req.text)',
+  '            if ($req.verifyValue -and ![string]::Equals($vp.Current.Value, [string]$req.text, [StringComparison]::Ordinal)) { throw "Value submitted but readback differs; inspect before continuing. Do not repeat." }',
   '          }',
   '          "focus" { $el.SetFocus() }',
   '          "rect" { }',
   '          default { throw "unknown act kind: $($req.kind)" }',
   '        }',
   '        $resp.rect = To-Rect $el.Current.BoundingRectangle',
+  '        if ($req.hitTest) {',
+  '          $r = $resp.rect',
+  '          $x = $r.x + [Math]::Ceiling($r.w / 2); $y = $r.y + [Math]::Ceiling($r.h / 2)',
+  '          if ($r.w -eq 1 -or $r.h -eq 1) { throw "ELEMENT_GONE: click center outside rectangle" }',
+  '          if ($r.w -le 0 -or $r.h -le 0 -or -not [MoUia]::HitsWindow($hwnd, $x, $y, ($req.hitTest -eq "cursor"))) { throw "ELEMENT_GONE: click target obscured or cursor moved" }',
+  '        }',
   '        $resp.ok = $true',
   '      }',
   // ── 窗口 op(design-notes/computer-use/computer-use-rpa.md §4)──
@@ -537,6 +564,11 @@ class PowerShellUiaService implements UiaService {
         text: req.text ?? '',
         expectRole: req.expectRole ?? '',
         expectName: req.expectName ?? null,
+        expectPid: req.expectPid,
+        expectAutomationId: req.expectAutomationId,
+        expectClassName: req.expectClassName,
+        hitTest: req.hitTest,
+        verifyValue: req.kind === 'setvalue' && !!currentComputerBatch(),
       },
       ACT_OP_TIMEOUT_MS,
       signal,

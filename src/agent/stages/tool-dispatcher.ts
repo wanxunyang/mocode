@@ -1,3 +1,4 @@
+import { ComputerBatch } from '../../runtime/computer-batch.js';
 import { config, isMemoryEnabled } from '../../config/index.js';
 import { isProactiveEnabled, proactiveHint } from '../../memory/proactive.js';
 import { checkPermission as defaultCheckPermission, type PermissionCheckOptions } from '../../permissions/index.js';
@@ -71,7 +72,29 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
     const modelAttachments: ToolDispatchResult['modelAttachments'][number][] = [];
     const changedFiles = new Set<string>();
 
+    const desktop = new Map<number, Record<string, unknown>>();
+    if (calls.length > 1)
+      calls.forEach((call, i) => {
+        if (call.name !== 'computer' && call.name !== 'defer_execute' && call.name !== 'run_flow') return;
+        const parsed = parseArgs(call.arguments);
+        const name = call.name === 'defer_execute' && typeof parsed?.tool === 'string' ? parsed.tool.trim() : call.name;
+        const args = call.name === 'defer_execute' ? parsed?.arguments : parsed;
+        if (name === 'computer' || name === 'run_flow')
+          desktop.set(
+            i,
+            name === 'computer' && args && typeof args === 'object' ? (args as Record<string, unknown>) : {},
+          );
+      });
+    const fields = [...desktop.values()];
+    const batch = fields.length > 1 ? new ComputerBatch() : undefined;
+    const independent =
+      fields.every((a) => a.action === 'set_value' && a.via === 'pattern' && typeof a.ref === 'string') &&
+      new Set(fields.map((a) => a.ref)).size === fields.length;
+    const observations = fields.every((a) =>
+      ['inspect', 'screenshot', 'list_windows', 'zoom', 'wait_until'].includes(String(a.action)),
+    );
     const record = (index: number, outcome: ToolOutcome): void => {
+      if (batch && desktop.has(index) && outcome.status !== 'success') batch.stopped = true;
       orderedResults[index] = { call: calls[index], outcome };
       if (outcome.status === 'success' && outcome.modelAttachments?.length) {
         modelAttachments.push(...outcome.modelAttachments);
@@ -175,6 +198,24 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
     let index = 0;
     while (index < calls.length) {
       const current = calls[index];
+      if (
+        batch &&
+        desktop.has(index) &&
+        !request.signal?.aborted &&
+        ((!observations && !independent) || !batch.canContinue())
+      ) {
+        request.onEvent({ type: 'header', call: current });
+        const outcome = {
+          ...interruptedOutcome(),
+          output:
+            'Desktop batch not executed: interrupted or unsafe sequence. Inspect again; only batch independent set_value via pattern on distinct refs.',
+        };
+        record(index, outcome);
+        executionEvents(index, parseArgs(current.arguments), outcome);
+        resultEvent(index, outcome, null);
+        index++;
+        continue;
+      }
       if (request.isDenied(current.name)) {
         request.onEvent({ type: 'header', call: current });
         const outcome: ToolOutcome = disabledToolOutcome(current.name, toolRuntime);
@@ -423,9 +464,11 @@ class LegacyCompatibleToolDispatcher implements ToolDispatcher {
       const mutationParsed = toolRuntime.isFileMutationTool(mutationCall.call.name) ? mutationCall.parsed : null;
       let diff = readDiffContext(mutationCall.call, mutationParsed, jailResolve);
       request.onEvent({ type: 'start', tool: call.name });
-      const outcome = await execute(call, request.argumentErrorHint(call.name), (lockedArgs) => {
-        if (mutationParsed) diff = readDiffContext(mutationCall.call, lockedArgs, jailResolve);
-      });
+      const perform = () =>
+        execute(call, request.argumentErrorHint(call.name), (lockedArgs) => {
+          if (mutationParsed) diff = readDiffContext(mutationCall.call, lockedArgs, jailResolve);
+        });
+      const outcome = batch && independent && desktop.has(index) ? await batch.run(perform) : await perform();
       record(index, outcome);
       executionEvents(index, parsed, outcome);
       request.onEvent({ type: 'done' });

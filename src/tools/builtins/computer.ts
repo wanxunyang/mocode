@@ -27,6 +27,9 @@ import {
   type PngImage,
 } from '../../runtime/screen-pipeline.js';
 import { createInputInjector, type InputInjector } from '../../runtime/input-injector.js';
+import { computerEpoch, guideMessage, isComputerGuide, guideChangedMessage } from '../../runtime/input-takeover.js';
+import { currentDesktopControl } from '../../runtime/desktop-control.js';
+import { dragGesture } from '../../runtime/drag.js';
 import { getUiaService, UiaElementGoneError, UiaWindowGoneError } from '../../runtime/uia-service.js';
 import {
   formatWindowList,
@@ -350,6 +353,11 @@ function windowLabel(w: WindowItem): string {
   return `${w.ref} ${w.processName ? `${w.processName}.exe` : 'unknown'} ${JSON.stringify(title.length > 60 ? `${title.slice(0, 60)}…` : title)}`;
 }
 
+function guideChangedResult(): ToolOutcome {
+  resetComputerState();
+  return { status: 'aborted', code: 'ABORTED', retryable: false, output: guideChangedMessage };
+}
+
 export function resetComputerState(): void {
   geometryCache = null;
   lastFrame = null;
@@ -468,6 +476,7 @@ class ElementNotFoundError extends Error {}
 
 interface ResolvedElement {
   hwnd: number;
+  pid: number;
   item: DisplayElement;
 }
 
@@ -482,15 +491,31 @@ function lookupElement(ref: string): ResolvedElement {
       `ref ${ref} is not in the current snapshot (generation ${elementSnapshot.generation}); call inspect again`,
     );
   }
-  return { hwnd: elementSnapshot.tree.window.hwnd, item };
+  const { hwnd, pid } = elementSnapshot.tree.window;
+  return { hwnd, pid, item };
 }
 
-/** via:'pattern' 时按优先级挑一个可用的点击语义 pattern。 */
+/** 按 UIA 语义优先级选择点击 pattern。 */
 export function pickClickPattern(patterns: readonly string[]): 'invoke' | 'toggle' | 'select' | 'expand' | null {
   for (const p of ['invoke', 'toggle', 'select', 'expand'] as const) {
     if (patterns.includes(p)) return p;
   }
   return null;
+}
+
+/**
+ * 默认单击走 UIA，避免抢占用户鼠标；多击和非左键必须保留真实鼠标语义。
+ * 显式 via 优先，且无可用 pattern 时由调用方回退 mouse。
+ */
+export function shouldUseClickPattern(
+  via: 'mouse' | 'pattern' | undefined,
+  button: 'left' | 'right' | 'middle' | undefined,
+  clickCount: number | undefined,
+  patterns: readonly string[],
+): boolean {
+  if (via === 'mouse') return false;
+  if (via === 'pattern') return true;
+  return (button ?? 'left') === 'left' && (clickCount ?? 1) === 1 && pickClickPattern(patterns) !== null;
 }
 
 /** 调 UIA act;元素已变化/消失统一转成 ElementNotFoundError。 */
@@ -499,11 +524,23 @@ async function actOnElement(
   kind: 'invoke' | 'toggle' | 'select' | 'expand' | 'setvalue' | 'focus' | 'rect',
   signal: AbortSignal | undefined,
   text?: string,
+  hitTest?: 'center' | 'cursor',
 ): Promise<{ rect: { x: number; y: number; w: number; h: number } }> {
   const { node } = el.item;
   try {
     return await getUiaService().act(
-      { hwnd: el.hwnd, path: node.path, kind, text, expectRole: node.role, expectName: node.name },
+      {
+        hwnd: el.hwnd,
+        path: node.path,
+        kind,
+        text,
+        hitTest,
+        expectPid: el.pid,
+        expectRole: node.role,
+        expectName: node.name,
+        expectAutomationId: node.automationId,
+        expectClassName: node.className,
+      },
       signal,
     );
   } catch (error) {
@@ -516,13 +553,67 @@ async function actOnElement(
   }
 }
 
+import { currentComputerBatch } from '../../runtime/computer-batch.js';
+
+export function captureInspectFrame<T>(
+  hwnd: number | undefined,
+  target: (hwnd: number) => Promise<T>,
+  primary: () => Promise<T>,
+): Promise<T> {
+  return hwnd === undefined ? primary() : target(hwnd);
+}
+
+interface PatternSubmission {
+  summary: string;
+  hwnd: number;
+  pid: number;
+}
+
+/** 后台写入后只核对窗口身份，不把前台画面当成操作结果。 */
+export async function observePatternSubmission(
+  submission: PatternSubmission,
+  includeScreenshot: boolean,
+  windows: () => Promise<readonly { hwnd: number; pid: number }[]>,
+  capture: (hwnd: number) => Promise<string>,
+): Promise<ToolOutcome> {
+  const { summary, hwnd, pid } = submission;
+  try {
+    if (!(await windows()).some((w) => w.hwnd === hwnd && w.pid === pid)) throw new Error('target changed');
+    const image = includeScreenshot ? await capture(hwnd) : undefined;
+    return {
+      status: 'success',
+      code: 'OK',
+      retryable: false,
+      output:
+        `${summary}. Target window still present; outcome unverified. ` +
+        (image
+          ? 'Check the attached window image (not primary-screen coordinates).'
+          : 'Inspect the target window to verify before continuing.'),
+      ...(image
+        ? {
+            modelAttachments: [
+              { type: 'image' as const, name: 'computer-result.png', mime: 'image/png', dataUrl: image },
+            ],
+          }
+        : {}),
+    };
+  } catch {
+    return {
+      status: 'error',
+      code: 'POSTCONDITION_FAILED',
+      retryable: false,
+      output: `${summary}. Already submitted; target observation unavailable. Outcome unknown. Do not repeat; verify manually.`,
+    };
+  }
+}
+
 async function executeAction(
   injector: InputInjector,
   action: ComputerAction,
   args: Record<string, unknown>,
   screen: ScreenState,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<string | PatternSubmission> {
   const { physW, physH, originX, originY } = screen;
   // norm1000 → 虚拟桌面物理像素:先按物理分辨率缩放,再叠加主屏原点(多屏)。
   const toPhys = (pair: [number, number]): [number, number] => {
@@ -558,10 +649,7 @@ async function executeAction(
     case 'left_click_drag': {
       const [x0, y0] = toPhys(args.coordinate as [number, number]);
       const [x1, y1] = toPhys(args.coordinate_to as [number, number]);
-      await injector.moveTo(x0, y0);
-      await injector.mouseDown('left');
-      await injector.dragTo(x1, y1);
-      await injector.mouseUp('left');
+      await dragGesture(injector, [x0, y0], [x1, y1], signal);
       return `dragged from (${x0}, ${y0}) to (${x1}, ${y1})`;
     }
     case 'type': {
@@ -604,25 +692,28 @@ async function executeAction(
       const el = lookupElement(args.ref as string);
       const { node } = el.item;
       const label = `element ${el.item.ref} ${node.role} ${JSON.stringify(node.name)}`;
-      if (args.via === 'pattern') {
-        const kind = pickClickPattern(node.patterns);
-        if (!kind) {
-          throw new Error(
-            `${label} exposes no invoke/toggle/select/expand pattern; retry click_element with via "mouse"`,
-          );
-        }
+      const button = (args.button as 'left' | 'right' | 'middle' | undefined) ?? 'left';
+      const count = (args.click_count as 1 | 2 | 3 | undefined) ?? 1;
+      const via = args.via as 'mouse' | 'pattern' | undefined;
+      const kind = pickClickPattern(node.patterns);
+      const usePattern = shouldUseClickPattern(via, button, count, node.patterns);
+      if (usePattern && kind) {
         await actOnElement(el, kind, signal);
-        return `clicked ${label} via ${kind} pattern`;
+        return { summary: `clicked ${label} via ${kind} pattern`, hwnd: el.hwnd, pid: el.pid };
+      }
+      if (via === 'pattern' && !kind) {
+        throw new Error(`${label} exposes no invoke/toggle/select/expand pattern; no click performed`);
       }
       // mouse:按 hwnd+path 重定位拿**实时**矩形,不信任 inspect 时的旧矩形(窗口可能已移动)。
-      const { rect } = await actOnElement(el, 'rect', signal);
+      const { rect } = await actOnElement(el, 'rect', signal, undefined, 'center');
       if (rect.w <= 0 || rect.h <= 0) {
         throw new Error(`${label} has an empty bounding rectangle (hidden or collapsed); call inspect again`);
       }
       const [x, y] = rectCenter(rect);
       await injector.moveTo(x, y);
-      const button = (args.button as 'left' | 'right' | 'middle' | undefined) ?? 'left';
-      const count = (args.click_count as 1 | 2 | 3 | undefined) ?? 1;
+      // 悬停可能弹出遮挡窗口,移动后重新校验目标与实际光标。
+      await actOnElement(el, 'rect', signal, undefined, 'cursor');
+      signal?.throwIfAborted();
       await injector.click(button, count);
       return `clicked ${label} at (${x}, ${y})`;
     }
@@ -634,20 +725,23 @@ async function executeAction(
       // 密码框:模型不代填密码(design-notes/computer-use/computer-use-rpa.md §2.6),用户需要时手动输入。
       if (node.isPassword)
         throw new Error(`${label} is a password field; refusing to fill it — ask the user to type it`);
+      currentComputerBatch()?.bind(elementSnapshot, el.item.ref);
       const hasValuePattern = node.patterns.includes('value');
       const via = (args.via as 'pattern' | 'keys' | undefined) ?? (hasValuePattern ? 'pattern' : 'keys');
       if (via === 'pattern') {
         if (!hasValuePattern) {
-          throw new Error(`${label} does not support ValuePattern; retry set_value with via "keys"`);
+          throw new Error(`${label} does not support ValuePattern; no input sent`);
         }
         await actOnElement(el, 'setvalue', signal, text);
       } else {
+        await injector.checkForeground();
         await actOnElement(el, 'focus', signal);
         await injector.pressKey('ctrl+a');
         if (text.length > 0) await injector.typeText(text);
         else await injector.pressKey('Delete');
       }
-      return `set value of ${label} (${text.length} chars) via ${via}`;
+      const summary = `set value of ${label} (${text.length} chars) via ${via}`;
+      return via === 'pattern' ? { summary, hwnd: el.hwnd, pid: el.pid } : summary;
     }
     default:
       throw new Error(`no executor for action "${action}"`);
@@ -740,14 +834,16 @@ export function resetComputerMetrics(): void {
 const computerToolBase: Tool = {
   name: 'computer',
   description:
-    'Control the desktop GUI: move/click the mouse, type text, press keys, scroll, and zoom into screen regions. ' +
-    'Every action re-captures the screen. If the screen is unchanged since the last screenshot you saw, no image is ' +
+    'Control desktop apps with mouse, keyboard and UIA. Even UIA writes can activate the target window. ' +
+    'For dragging use left_click_drag: left_mouse_down is released when its call returns and cannot hold across calls. ' +
+    'UIA pattern actions check the target window instead of capturing the desktop. For foreground input, if the screen is unchanged since the last screenshot you saw, no image is ' +
     'attached and the result says so — treat the previous screenshot as still current instead of assuming the action failed. ' +
     'Inspect each attached screenshot before the next action and self-correct. ' +
     'Coordinates use a normalized 0-1000 grid (x right, y down) over the primary screen; you never need the physical resolution. ' +
     'Use zoom on a tight region before clicking small or dense UI elements. ' +
     'Prefer inspect + click_element/set_value for standard desktop apps (Windows UI Automation): element refs are exact and ' +
-    'cheaper than screenshots. Fall back to coordinates when the tree is sparse or the target is not listed. ' +
+    'cheaper than screenshots. For colors, layout or inaccessible canvas content, capture the target window directly. ' +
+    'Only batch independent non-sensitive set_value calls via "pattern" on distinct refs from one inspect in a single turn. Each field is read back before continuing. Never batch submit or dependent actions. ' +
     'Destructive or sensitive targets (form submit, payment, credentials, delete/send) require explicit user intent — ask first.',
   risk: 'dangerous',
   parameters: {
@@ -794,7 +890,8 @@ const computerToolBase: Tool = {
       },
       include_screenshot: {
         type: 'boolean',
-        description: 'inspect only: also attach a screenshot (default false; the element list is usually enough).',
+        description:
+          'inspect or UIA pattern actions: also attach a screenshot (default false; pattern actions capture only the target window).',
       },
       window: {
         type: 'string',
@@ -829,7 +926,8 @@ const computerToolBase: Tool = {
         type: 'string',
         enum: ['mouse', 'pattern', 'keys'],
         description:
-          'click_element: "mouse" (default, real click at the live element center) or "pattern" (UIA Invoke/Toggle/Select/Expand, no mouse). ' +
+          'click_element: default is UIA Invoke/Toggle/Select/Expand when a pattern is available for a single left click; otherwise mouse fallback. ' +
+          'Use "mouse" for explicit mouse semantics, including right/middle or double/triple clicks; use "pattern" to require UIA and fail if unavailable. ' +
           'set_value: "pattern" (ValuePattern, default when supported) or "keys" (focus, select all, type).',
       },
       condition: {
@@ -856,6 +954,11 @@ const computerToolBase: Tool = {
     additionalProperties: false,
   },
   async execute(args, ctx): Promise<ToolOutcome> {
+    if (isComputerGuide()) {
+      if (!['screenshot', 'inspect', 'list_windows', 'zoom'].includes(args.action as string)) {
+        return { status: 'aborted', code: 'ABORTED', retryable: false, output: guideMessage };
+      }
+    }
     const invalid = validateComputerArgs(args);
     if (invalid) {
       return {
@@ -866,6 +969,7 @@ const computerToolBase: Tool = {
       };
     }
     const action = args.action as ComputerAction;
+    const epoch = computerEpoch();
 
     const started = Date.now();
     const m: ComputerMetric = {
@@ -981,6 +1085,8 @@ const computerToolBase: Tool = {
           };
         }
         const t = Date.now();
+        await injector.checkForeground();
+        if (epoch !== computerEpoch()) return guideChangedResult();
         const res = await getUiaService().focusWindow(
           {
             hwnd: w.hwnd,
@@ -1082,6 +1188,18 @@ const computerToolBase: Tool = {
         };
       }
 
+      const captureTarget = async (hwnd: number) => {
+        const start = Date.now();
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        const path = jailResolve(`.mocode/screenshots/computer-${ts}-uia-window.png`);
+        await mkdir(dirname(path), { recursive: true });
+        await getUiaService().captureWindow({ hwnd, path }, ctx?.signal);
+        m.captureMs += Date.now() - start;
+        const att = await toAttachment(path, m);
+        m.bytes = att.bytes;
+        return att;
+      };
+
       // inspect:读前台窗口 UIA 元素树,文本回灌;不注入输入,默认不附截图(元素清单本身就是感知结果)。
       if (action === 'inspect') {
         // window/title_regex:按 hwnd 读指定窗口(可被遮挡);省略 = 前台窗口。
@@ -1113,19 +1231,23 @@ const computerToolBase: Tool = {
         });
         if (args.include_screenshot === true) {
           const t2 = Date.now();
-          const shot = await capturePrimary(ctx?.signal);
-          m.captureMs += Date.now() - t2;
-          syncGeometry(shot);
-          const att = await toAttachment(shot.path, m);
-          commitFrame(att.img);
+          const att = await captureInspectFrame(inspectHwnd, captureTarget, async () => {
+            const shot = await capturePrimary(ctx?.signal);
+            m.captureMs += Date.now() - t2;
+            syncGeometry(shot);
+            return toAttachment(shot.path, m);
+          });
+          if (!windowScoped) commitFrame(att.img);
           m.bytes = att.bytes;
           // set-of-marks:把 ref 直接画在截图上(黄框 + 左上角编号),模型读图上编号,
           // 不必自己把文本里的坐标表映射到画面。只标画得出来的元素,越界的不标。
           const marks: MarkBox[] = [];
-          for (const it of items) {
-            const rect = markRectForElement(it.node.rect, screen, att.img.width, att.img.height);
-            if (rect) marks.push({ label: it.ref, rect });
-          }
+          // 窗口截图是窗口局部坐标，当前标注函数使用主屏坐标；避免画出错误标记。
+          if (!windowScoped)
+            for (const it of items) {
+              const rect = markRectForElement(it.node.rect, screen, att.img.width, att.img.height);
+              if (rect) marks.push({ label: it.ref, rect });
+            }
           const marked = marks.length > 0 ? annotateMarks(att.img, marks) : att.img;
           const markedBuf = encodePng(marked);
           m.bytes = markedBuf.length;
@@ -1241,11 +1363,20 @@ const computerToolBase: Tool = {
       }
 
       // 输入动作:注入 → 重截屏回灌(wait 也回灌,等待后界面往往已变化)。
+      if (epoch !== computerEpoch()) return guideChangedResult();
       if (action === 'left_mouse_down') pendingMouseDown = true;
       let t = Date.now();
       const summary = await executeAction(injector, action, args, screen, ctx?.signal);
       m.injectMs += Date.now() - t;
       if (action === 'left_mouse_up') pendingMouseDown = false;
+      if (typeof summary !== 'string') {
+        return await observePatternSubmission(
+          summary,
+          args.include_screenshot === true,
+          () => getUiaService().windows(ctx?.signal),
+          async (hwnd) => (await captureTarget(hwnd)).dataUrl,
+        );
+      }
 
       t = Date.now();
       let after = await capturePrimary(ctx?.signal);
@@ -1301,6 +1432,7 @@ const computerToolBase: Tool = {
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (epoch !== computerEpoch()) return guideChangedResult();
       if (ctx?.signal?.aborted || /aborted/i.test(message)) {
         return { status: 'aborted', code: 'ABORTED', retryable: false, output: message };
       }
@@ -1378,7 +1510,21 @@ export const computerTool: Tool = {
         entry = null;
       }
     }
-    const result = await computerToolBase.execute(args, ctx);
+    const epoch = computerEpoch();
+    const control = currentDesktopControl();
+    const result =
+      control && !isComputerGuide()
+        ? await control.perform(String(args.action), ctx?.signal, async (signal) => {
+            const outcome = await computerToolBase.execute(args, { ...ctx, signal });
+            return typeof outcome === 'string'
+              ? { status: 'success', code: 'OK', retryable: false, output: outcome }
+              : outcome;
+          })
+        : await computerToolBase.execute(args, ctx);
+    if (isComputerGuide() && typeof result !== 'string' && result.output !== guideMessage) {
+      return { ...result, output: `${result.output}\n${guideMessage}` };
+    }
+    if (epoch !== computerEpoch()) return guideChangedResult();
     if (entry && typeof result !== 'string' && result.status === 'success') {
       entry.changed = outputIndicatesChange(entry.action, result.output);
       appendTrace(entry);

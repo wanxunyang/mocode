@@ -282,6 +282,7 @@ declare global {
       renameProject: (id: string, name: string) => Promise<WorkState | null>;
       openFolder: (projectId: string) => Promise<boolean>;
       /** 在系统文件管理器里定位一个文件（相对 base / 当前任务工作区 / 任一空间，或绝对路径）。 */
+      artifactInfo: (project: string, file: string) => Promise<{ size: number; url?: string } | null>;
       revealFile: (file: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
       /** 用系统文件管理器打开一个目录（正文里以 `/` 收尾的路径）。 */
       openPath: (target: string, base?: string) => Promise<{ ok: boolean; path?: string; message?: string }>;
@@ -3396,6 +3397,7 @@ function renderMessageBody(body: HTMLElement, text: string): void {
   // 正文里裸写的路径（「文档已写完：docs/xxx.md」）做成可点击入口。
   // 放在 md 渲染之后：代码块 / 行内代码 / 已有链接都在 DOM 里，file-links 才能跳过它们。
   linkifyFilePaths(body);
+  if (!body.closest('.is-streaming')) void enhanceDeliveries(body);
   // ```mermaid 围栏画成图。流式中的块由 mermaid.ts 自行跳过，收尾再画 —— 这里不用判。
   renderMermaidBlocks(body);
 }
@@ -3729,7 +3731,7 @@ function closeImageViewer(): void {
   imageViewerReturnFocus = null;
 }
 
-function openImageViewer(attachment: ImageAttachment, trigger: HTMLElement): void {
+function openImageViewer(attachment: Pick<ImageAttachment, 'name' | 'dataUrl'>, trigger: HTMLElement): void {
   if (!imageViewerEl) {
     const viewer = document.createElement('section');
     viewer.className = 'image-viewer hidden';
@@ -6385,7 +6387,83 @@ async function openFolderPath(folder: string, base?: string): Promise<void> {
  * 正文链接、工具行路径、预览面板内的链接共用这一条，避免三处各判一次导致行为不一致。
  * `kind` 来自 file-links 的数据属性；没有时按扩展名兜底（工具行不带这个属性）。
  */
+const systemDocument = /\.(mp4|webm|mov|m4v|mp3|wav|ogg|m4a|flac|pdf|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|ico)$/i;
+
+async function enhanceDeliveries(body: HTMLElement): Promise<void> {
+  const project = selectedProject();
+  if (!project) return;
+  const links = Array.from(body.querySelectorAll<HTMLAnchorElement>('a.file-link[data-file-path]'));
+  if (!links.length) return;
+  const files = new Map<string, ReturnType<typeof window.mocode.artifactInfo>>();
+  for (const link of links) {
+    const file = link.dataset.filePath!;
+    if (!files.has(file)) files.set(file, window.mocode.artifactInfo(project.id, file));
+  }
+  // 按 DOM 顺序组图，不让异步查询顺序改变布局。IPC 不可用时保留原链接。
+  const results = await Promise.allSettled(files.values());
+  const byPath = new Map(Array.from(files.keys(), (path, i) => [path, results[i]!]));
+  if (project.id !== selectedProject()?.id) return;
+  for (const link of links) {
+    const file = link.dataset.filePath!;
+    const result = byPath.get(file)!;
+    if (!body.contains(link) || result.status === 'rejected') continue;
+    const info = result.value;
+    if (!info) { link.replaceWith(file); continue; }
+    const block = link.closest('p,li');
+    if (!block || block.textContent?.trim() !== file) continue;
+    const external = systemDocument.test(file);
+    if (!external && !isArtifactPath(file) && !/\.html?$/i.test(file)) continue;
+    const card = document.createElement('span');
+    card.className = 'delivery-card';
+    const name = file.split(/[\\/]/).pop()!;
+    const row = document.createElement('span');
+    row.className = 'delivery-row';
+    const meta = document.createElement('small');
+    meta.textContent = `${name.split('.').pop()!.toUpperCase()} · ${formatBytes(info.size)}`;
+    link.title = file;
+    link.textContent = name;
+    const reveal = document.createElement('button');
+    reveal.type = 'button';
+    reveal.textContent = t('menu.revealFile');
+    reveal.onclick = () => void revealFileInFolder(file, project.root);
+    const image = /\.(png|jpe?g|gif|webp|ico)$/i.test(file);
+    const previous = block.previousElementSibling;
+    const gallery = image && block.tagName === 'P' && previous?.classList.contains('delivery-gallery') ? previous : null;
+    if (image && block.tagName === 'P') block.classList.add('delivery-gallery');
+    if (info.url && image) {
+      const preview = document.createElement('button');
+      preview.type = 'button';
+      const img = new Image();
+      img.alt = name;
+      img.loading = 'lazy';
+      img.src = info.url;
+      preview.onclick = () => openImageViewer({ name, dataUrl: img.src }, preview);
+      preview.append(img);
+      card.append(preview);
+    } else if (info.url) {
+      const player = document.createElement(/\.(mp4|webm|mov|m4v)$/i.test(file) ? 'video' : 'audio');
+      player.controls = true;
+      player.preload = 'metadata';
+      player.onloadedmetadata = () => {
+        if (!Number.isFinite(player.duration)) return;
+        const seconds = Math.round(player.duration);
+        if (player instanceof HTMLVideoElement) meta.append(` · ${player.videoHeight}p`);
+        meta.append(` · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+      };
+      player.onerror = () => player.remove();
+      player.src = info.url;
+      card.append(player);
+    }
+    row.append(link, meta, reveal);
+    card.append(row);
+    block.replaceChildren(card);
+    if (gallery) { gallery.append(card); block.remove(); }
+  }
+  if (body.isConnected && !userScrolled) scheduleFollowBottom();
+}
+
 function openFilePath(file: string, kind?: string): void {
+  if (systemDocument.test(file)) { void openWithDefaultApp(file, selectedProject()?.root ?? ''); return; }
   if (!file) return;
   const resolved = kind === 'file' || kind === 'artifact' || kind === 'directory' ? kind : kindOfPath(file);
   if (resolved === 'directory') { void openFolderPath(file); return; }

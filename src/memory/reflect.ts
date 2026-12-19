@@ -208,7 +208,7 @@ function triggerGapHints(all: readonly { id: string; type: string; trigger?: str
   return out;
 }
 
-function buildMemorySample(): string {
+function buildMemorySample(snapshot: Map<string, string>): string {
   const all = loadAll().filter((e) => e.status === 'active');
   if (all.length === 0) return '(无)';
   // R14:派生条目要带上失效标记。反思看到"这条的根据已经变了"才会去复核或改写,
@@ -230,6 +230,8 @@ function buildMemorySample(): string {
   const list = [...picked.values()].slice(0, 20);
   return list
     .map((e) => {
+      if (e.scope === 'project' && e.body.length <= 600 && !e.origin && !e.anchors?.length && !e.derivedFrom?.length)
+        snapshot.set(e.id, JSON.stringify([e.type, e.summary, e.body, e.trigger, e.action]));
       const body = e.body.length > 600 ? e.body.slice(0, 586) + '…[截断]' : e.body;
       // R3:把 trigger 现状一并给模型看。缺 trigger 的条件式条目在反思样本里显式标出,
       // 模型才知道有机会借 updates 补上(否则 propmpt 里那条"可事后补 trigger"永远无从触发)。
@@ -376,6 +378,7 @@ Rules:
 ③ ids in updates/forgets/supersedes must come from the "existing memories" list below; do not fabricate ids not listed there;
 ④ names in saves must be concise and not collide with existing ones; type ∈ {${TYPES}};
 ⑤ If an existing memory contradicts new facts or is outdated, update the old entry (modify summary/body) rather than creating a duplicate; if a NEW entry fully replaces an old one whose title/scope differs, put the old id in that save's "supersedes" field (the old entry is marked superseded, not deleted);
+For a save that paraphrases an existing project memory, include "equivalentTo":"existing-id" in that save ONLY if the existing text fully covers the candidate, including subject, polarity, scope, conditions and every detail. Keep the candidate text in saves for validation. Never merge a correction, a new detail, or a merely related fact. Do not update or forget the target.
 ⑥ forgets are for memories clearly stale / superseded by a new entry (archive, not hard-delete);
 ⑦ triples are PROJECT knowledge-graph facts about THIS CODEBASE distilled from this session: concise entity names (lowercase snake_case or proper nouns) plus a one-line fact. Prioritize the high-reuse structural relations in this order — dependency/ownership (depends_on, uses, used_by, calls, part_of), location (implemented_in, reads, writes, configured_by, runs_on, listens_on), verification (tests, documented_in), rationale/risk (decided_by, conflicts_with); full list: ${relationCheatSheet('project')}. Favor facts that would help a future session navigate or avoid re-deriving (which module implements X, what depends on Y, what conflicts with Z). A relation outside this list is allowed only when none fits (it gets flagged for review). Only emit triples that are stable, non-obvious and reusable in this repo (2-6 at most).
 ⑦a ENTITY NAMING — a graph entity must be a concrete, identifiable thing (a module, tool, file, config key, service, person, place, external system). It must still be recognisable when read alone, months later. NEVER emit as src/dst: bare generic nouns (instructions, state, questions, notes, readme, code, config, tests, data, output, result, tool, file, prompt, context, session, message, item, stuff, thing, work, behavior), abstract concepts/qualities (clarity, simplicity, balance, growth, robustness, quality), pronouns or deictics (it, this, that, they, we, you, here, now), whole sentences/clauses, dates/times/durations, numeric values, or a generic word already implied by the relation (do NOT emit "mocode --uses--> tools"; emit the actual tool). If the session only produced vague discussion with no concrete entity, emit NO triple at all — an empty array is the correct answer.
@@ -459,6 +462,37 @@ export function correctionCueSection(cues: readonly string[]): string {
   );
 }
 
+// R23: 只折叠中文陈述句标点和汉字间排版空格。保留大小写、数字、否定词、
+// 语序与代码字面量；不靠相似度推断同义。来源、锚点、取代等特殊情况走原流程。
+// 模型负责语义；本地拒绝新增数字、标识符、限定条件和明显极性变化。
+function coveredParaphrase(existing: string, incoming: string): boolean {
+  const negative = /不|禁止|无须|无需|避免|不得|切勿|\b(?:not|never|avoid|without)\b/i;
+  if (negative.test(existing) !== negative.test(incoming)) return false;
+  const tokens = (s: string) =>
+    s.match(
+      /`[^`]+`|[a-zA-Z0-9_./-]*[a-zA-Z0-9_][a-zA-Z0-9_./-]*|仅当|除非|必须|建议|默认|只能|至少|最多|仅限|如果|只在/g,
+    ) ?? [];
+  const known = new Set(tokens(existing));
+  return tokens(incoming).every((t) => known.has(t));
+}
+
+function equivalentKey(
+  type: string,
+  summary: string,
+  body: string,
+  trigger?: string,
+  action?: string,
+): string | undefined {
+  if (type === 'episode' || !/\p{Script=Han}/u.test(body) || /[`"'“”「」\n]/u.test(summary + body)) return;
+  const prose = (text: string) =>
+    text
+      .trim()
+      .replace(/。$/u, '')
+      .replace(/(\p{Script=Han})[ \u3000]+(?=\p{Script=Han})/gu, '$1')
+      .replace(/(\p{Script=Han})[,，] *(?=\p{Script=Han})/gu, '$1，');
+  return JSON.stringify([type, prose(summary), prose(body), trigger?.trim() || '', action?.trim() || '']);
+}
+
 interface ReflectPlan {
   saves?: {
     type?: string;
@@ -470,6 +504,7 @@ interface ReflectPlan {
     /** R1.5:条件成立时的动作。 */
     action?: string;
     supersedes?: string;
+    equivalentTo?: string;
     /** R14:本条由哪些既有条目归纳而来(源条目 id)。只用 existing memories 里出现过的 id。 */
     derivedFrom?: string[];
     /** R2:本条讨论的代码位置。只给 path/symbol,内容哈希由写入时现算。 */
@@ -583,7 +618,8 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
       .entities.filter((entity) => !entity.mergedInto)
       .map(({ id }) => id),
   );
-  const sample = buildMemorySample();
+  const snapshot = new Map<string, string>();
+  const sample = buildMemorySample(snapshot);
   // R14:本轮开始前已存在的条目 id 集合。derivedFrom 只接受其中真实存在的 id——
   // 模型偶尔会编 id,而编出来的 id 在 computeStaleness 里恒判 missing,
   // 等于让这条新记忆天生就带 stale 标记。
@@ -681,7 +717,29 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
   let updates = 0;
   let forgets = 0;
   let refused = 0;
-  if (Array.isArray(plan.saves)) {
+  if (Array.isArray(plan.saves) && plan.saves.length) {
+    const equivalent = new Map<string, string>();
+    const semantic = new Map<string, ReturnType<typeof loadAll>[number]>();
+    const changing = new Set<string | undefined>();
+    if (Array.isArray(plan.updates)) for (const u of plan.updates) changing.add(u?.id?.toString().trim());
+    if (Array.isArray(plan.forgets)) for (const f of plan.forgets) changing.add(f?.id?.toString().trim());
+    for (const s of plan.saves) changing.add(s?.supersedes?.toString().trim());
+    // 模型返回后重读，避免把等待期间已经归档或变更的记忆当作合并目标。
+    for (const e of loadAll()) {
+      if (
+        e.scope !== 'project' ||
+        e.status !== 'active' ||
+        changing.has(e.id) ||
+        e.origin ||
+        e.anchors?.length ||
+        e.derivedFrom?.length
+      )
+        continue;
+      const key = equivalentKey(e.type, e.summary, e.body, e.trigger, e.action);
+      if (key) equivalent.set(key, e.id);
+      if (snapshot.get(e.id) === JSON.stringify([e.type, e.summary, e.body, e.trigger, e.action]))
+        semantic.set(e.id, e);
+    }
     for (const s of plan.saves) {
       if (!s?.name || !s?.summary) continue;
       const saveBody = String(s.body ?? s.summary);
@@ -705,6 +763,37 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
       // 只在逐字重合时标——概括性结论没有可靠来源信号,猜错会同时污染两个方向。
       const src = findSourceLine(saveBody, transcript);
       const untrusted = !!src && isUntrustedRole(src.role);
+      const key =
+        !untrusted && !s.supersedes && !s.derivedFrom?.length && !s.anchors?.length
+          ? equivalentKey(
+              normalizeType(s.type) ?? 'fact',
+              String(s.summary),
+              saveBody,
+              String(s.trigger ?? ''),
+              String(s.action ?? ''),
+            )
+          : undefined;
+      const exact = key && equivalent.get(key);
+      const target = key && typeof s.equivalentTo === 'string' ? semantic.get(s.equivalentTo) : undefined;
+      const retained =
+        exact ||
+        (target &&
+        target.type === (normalizeType(s.type) ?? 'fact') &&
+        (!s.trigger || s.trigger === target.trigger) &&
+        (!s.action || s.action === target.action) &&
+        coveredParaphrase(`${target.summary} ${target.body}`, `${s.summary} ${saveBody}`)
+          ? target.id
+          : undefined);
+      if (retained) {
+        appendAudit({
+          at: new Date().toISOString(),
+          action: 'write',
+          ids: [retained],
+          reason: exact ? 'reflection-equivalent' : 'reflection-paraphrase',
+          detail: `反思等价候选「${String(s.name).slice(0, 60)}」复用原条目；来源会话：${reflectSessionId || 'unknown'}`,
+        });
+        continue;
+      }
       const r = saveEntry({
         name: String(s.name),
         summary: String(s.summary),
@@ -745,6 +834,7 @@ export async function runReflection(transcript: string, signal?: AbortSignal): P
       });
       if (r.ok) {
         saves++;
+        if (key && !changing.has(r.id)) equivalent.set(key, r.id);
         // 工具来源的条目要留一行审计:它进了库,但"凭什么可信"是有条件的。
         // 与 refuse 分开记——一个写进去了、一个没进去,混在同一个 action 里看不出区别。
         if (untrusted) {

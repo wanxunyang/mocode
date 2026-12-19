@@ -462,7 +462,9 @@ const zhCN = {
   'cu.stateOff': '禁止',
   'cu.changedOn': '已允许延迟层 computer 工具：模型可先 search_tools 再经 defer_execute 执行，每个动作仍需权限确认。',
   'cu.changedOff': '已禁止 computer 工具：defer_execute 无法执行，运行时也会拦截后续 computer 调用。',
-  'cu.usage': '用法：/cu on|off|status',
+  'cu.usage': '用法：/cu on|off|status|guide [off]',
+  'cu.guide': '引导模式：仅观察桌面，由你操作。每步完成后回复，我会重新观察。输入 /cu guide off 退出。',
+  'cu.guideOff': '引导模式已关闭。',
   'cu.visionWindow':
     '视觉窗口 · {frames} 条帧消息 · history 内 {images} 张图 · 约 {tokens} 图像 token · keep {keep}/batch {batch} · 已淘汰 {dropped}',
   'cu.actionLedger': '动作台账 · 已记录 {count} 条 GUI 动作',
@@ -1014,7 +1016,10 @@ const en: Record<TranslationKey, string> = {
     'Deferred computer tools are allowed: the model can fetch their schema via search_tools and run them via defer_execute; every action still requires permission approval.',
   'cu.changedOff':
     'Computer tools are denied: defer_execute cannot run them and the runtime rejects subsequent computer calls.',
-  'cu.usage': 'Usage: /cu on|off|status',
+  'cu.usage': 'Usage: /cu on|off|status|guide [off]',
+  'cu.guide':
+    'Guide: observation only. Perform each step yourself and reply so I can observe again. Exit with /cu guide off.',
+  'cu.guideOff': 'Guide disabled.',
   'cu.visionWindow':
     'vision window · {frames} frame msg(s) · {images} image(s) in history · ~{tokens} image tk · keep {keep}/batch {batch} · {dropped} dropped',
   'cu.actionLedger': 'action ledger · {count} gui actions logged',

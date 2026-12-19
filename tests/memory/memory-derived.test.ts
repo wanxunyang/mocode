@@ -233,7 +233,7 @@ test(
 );
 
 test(
-  '级联不递归: A 失效 → B(派生自 A)stale,但不波及 C(派生自 B)',
+  'R25: A 失效 → B 和 C 都能追溯到 A',
   isolated(() => {
     const a = mkSrc('链条源A');
     const b = mkDerived('链条中间B', [a]);
@@ -241,7 +241,7 @@ test(
     forgetEntry(a, 'archive');
     const map = loadStalenessMap();
     assert.equal(map.get(b)?.stale, true, 'B 的直接源失效 → B stale');
-    assert.equal(map.get(c)?.stale, false, 'C 的直接源 B 仍是 active → C 不 stale');
+    assert.deepEqual(map.get(c), { stale: true, missing: [], inactive: [a] });
   }),
 );
 

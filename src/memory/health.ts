@@ -26,7 +26,7 @@ import {
 } from './store.js';
 import { readRecallStats } from './recall-stats.js';
 import { proactiveCounters } from './proactive.js';
-import { adoptionStats, type AdoptionStats } from './adoption.js';
+import { adoptionEvents, adoptionStats, type AdoptionEvent, type AdoptionStats } from './adoption.js';
 import { loadPendingCandidates } from './pending.js';
 import { loadLowValueFeedback } from './adoption-feedback.js';
 import { consolidationSkipStats } from './consolidate-skips.js';
@@ -452,6 +452,49 @@ export function readMemoryHealth(): MemoryHealth | null {
 
 const pct = (v: number): string => `${Math.round(v * 100)}%`;
 
+// R26: 只在查看健康报告时读取项目明细。按送达日期分组，跨窗口的裁决归还原送达；
+// 不把已归档汇总摊回日期，也不把未评估当作无关。快照协议和后台采集路径保持不变。
+function adoptionTrends(generatedAt: string): string[] {
+  const end = Date.parse(generatedAt);
+  if (!Number.isFinite(end)) return [];
+  const windows = [7, 30, 90].map((days) => ({ days, delivered: 0, adopted: 0, irrelevant: 0, unclear: 0 }));
+  const deliveries = new Map<string, { at: number; event: AdoptionEvent }>();
+  const judgments = new Map<string, { at: number; event: AdoptionEvent }>();
+  const day = 86_400_000;
+  for (const event of adoptionEvents(undefined, Infinity)) {
+    if (event.kind === 'suppressed') continue;
+    const at = Date.parse(event.at);
+    if (!Number.isFinite(at) || at > end || at <= end - 90 * day) continue;
+    if (event.kind === 'delivered') deliveries.set(event.id, { at, event });
+    else if (event.deliveryId && at >= (judgments.get(event.deliveryId)?.at ?? -Infinity)) {
+      judgments.set(event.deliveryId, { at, event });
+    }
+  }
+  if (!deliveries.size) return ['项目采纳趋势:近 90 天无可用送达明细'];
+  for (const [id, { at, event }] of deliveries) {
+    const judgment = judgments.get(id);
+    for (const w of windows) {
+      if (at <= end - w.days * day) continue;
+      w.delivered++;
+      if (!judgment || judgment.at < at || judgment.event.memoryId !== event.memoryId) continue;
+      if (judgment.event.verdict === 'adopted') w.adopted++;
+      if (judgment.event.verdict === 'not_applicable') w.irrelevant++;
+      if (judgment.event.verdict === 'unclear') w.unclear++;
+    }
+  }
+  return [
+    '项目采纳趋势（仅存量明细，按送达时间；采纳率和无关率以已评估为分母）:',
+    ...windows.map((w) => {
+      const prefix = `近 ${w.days} 天`;
+      if (!w.delivered) return `${prefix}:无送达明细`;
+      const evaluated = w.adopted + w.irrelevant + w.unclear;
+      const sample = `${prefix}:已评估 ${evaluated}/${w.delivered}`;
+      if (!evaluated) return `${sample} · 暂无裁决`;
+      return `${sample} · 采纳 ${pct(w.adopted / evaluated)} · 无关 ${pct(w.irrelevant / evaluated)} · 不明 ${w.unclear}`;
+    }),
+  ];
+}
+
 /** 供 `/memory health` 渲染的多行文本(无 UI 依赖,命令层自己上色)。 */
 export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): string[] {
   const lines: string[] = [];
@@ -519,6 +562,7 @@ export function formatMemoryHealth(h: MemoryHealth = buildMemoryHealth()): strin
       (h.adoption.stranded ? ` · 已结束会话滞留 ${h.adoption.stranded}(只能等 90 天归档)` : '') +
       ` · 已抑制 ${h.adoption.suppressed}`,
   );
+  lines.push(...adoptionTrends(h.generatedAt));
   // R19 回流:0 也照常输出(同 compaction 的理由——「没见过这类条目」本身是要观测的状态)。
   // 兼容旧快照:缺 adoptionFeedback 时按零值渲染,不让渲染函数因快照旧了而崩。
   const feedback = h.adoptionFeedback ?? { lowValue: 0, delivered: 0, notApplicable: 0, adopted: 0 };

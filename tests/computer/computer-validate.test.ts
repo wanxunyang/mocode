@@ -4,7 +4,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateComputerArgs } from '../../src/tools/builtins/computer.js';
+import { shouldUseClickPattern, validateComputerArgs } from '../../src/tools/builtins/computer.js';
 
 test('validateComputerArgs: 未知动作报错并列出合法动作', () => {
   const err = validateComputerArgs({ action: 'explode' });
@@ -110,6 +110,16 @@ test('validateComputerArgs: P1 元素动作(inspect/click_element/set_value)', (
   assert.ok(validateComputerArgs({ action: 'set_value', ref: 'e1' }));
   assert.equal(validateComputerArgs({ action: 'set_value', ref: 'e1', text: '' }), null);
   assert.ok(validateComputerArgs({ action: 'set_value', ref: 'e1', text: 'x', via: 'mouse' }));
+});
+
+test('click_element: 默认单击优先 UIA，显式鼠标与多击保留鼠标语义', () => {
+  assert.equal(shouldUseClickPattern(undefined, undefined, undefined, ['invoke']), true);
+  assert.equal(shouldUseClickPattern(undefined, 'left', 1, ['toggle']), true);
+  assert.equal(shouldUseClickPattern(undefined, 'right', 1, ['invoke']), false);
+  assert.equal(shouldUseClickPattern(undefined, 'left', 2, ['invoke']), false);
+  assert.equal(shouldUseClickPattern('mouse', 'left', 1, ['invoke']), false);
+  assert.equal(shouldUseClickPattern('pattern', 'right', 1, ['invoke']), true);
+  assert.equal(shouldUseClickPattern(undefined, 'left', 1, []), false);
 });
 
 test('validateComputerArgs: P2 wait_until 条件与超时', () => {

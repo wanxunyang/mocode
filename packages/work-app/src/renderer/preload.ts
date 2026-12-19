@@ -84,6 +84,7 @@ contextBridge.exposeInMainWorld('mocode', {
   renameTask: (id: string, title: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-task', id, title),
   renameProject: (id: string, name: string): Promise<ProjectState | null> => ipcRenderer.invoke('work:rename-project', id, name),
   openFolder: (projectId: string): Promise<boolean> => ipcRenderer.invoke('work:open-folder', projectId),
+  artifactInfo: (project: string, file: string) => ipcRenderer.invoke('work:artifact-info', project, file),
   /** 在系统文件管理器里定位一个文件（相对 base / 当前任务工作区 / 任一空间，或绝对路径）。 */
   revealFile: (file: string, base?: string): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('work:reveal-file', file, base),
   /** 用系统文件管理器打开一个目录（正文里以 `/` 收尾的路径）。 */

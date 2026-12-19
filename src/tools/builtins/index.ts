@@ -2,6 +2,7 @@ import type { Tool, ToolCapabilities } from '../types.js';
 import { installBuiltinTools } from '../registry.js';
 import { readFileTool } from './read-file.js';
 import { screenshotTool } from './screenshot.js';
+import { selectionHint } from './efficiency.js';
 import { writeFileTool } from './write-file.js';
 import { editFileTool } from './edit-file.js';
 import { runCommandTool } from './run-command.js';
@@ -168,6 +169,7 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
  */
 export const builtinTools: Tool[] = (Object.keys(BUILTIN_TOOLS) as BuiltinToolName[]).map((name) => ({
   ...BUILTIN_TOOLS[name],
+  description: BUILTIN_TOOLS[name].description + selectionHint(name, CAPABILITIES[name]),
   capabilities: CAPABILITIES[name],
 }));
 
