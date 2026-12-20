@@ -271,7 +271,7 @@ contextBridge.exposeInMainWorld('mocode', {
   clearWallpaper: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:wallpaper-clear'),
   setLanguage: (language: string): Promise<{ ok: boolean; language?: string; message?: string }> => ipcRenderer.invoke('work:set-language', language),
   // 回滚对话:把会话截断到指定用户消息之前(id + 该消息在当前会话里的序号)。
-  rollback: (value: { id: string; userIndex: number }): Promise<{ ok: boolean; message?: string; state?: ProjectState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> => ipcRenderer.invoke('work:rollback', value.id, value.userIndex),
+  rollback: (value: { id: string; userIndex: number; confirm?: boolean }): Promise<{ ok: boolean; cancelled?: boolean; message?: string; state?: ProjectState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }> => ipcRenderer.invoke('work:rollback', value.id, value.userIndex, value.confirm),
   /**
    * 分叉会话：复制当前会话并在第 userIndex 轮之后截断，建一个绑到副本的新任务。
    * 返回的是**新任务**的 state / task / history，调用方据此直接跳过去。

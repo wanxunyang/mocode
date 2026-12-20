@@ -846,6 +846,76 @@ export class RollbackStore {
     return { deletedMsgs, revertedFiles, conflictedFiles };
   }
 
+  /** Desktop confirmation binds file rollback to the exact snapshot set previewed. */
+  desktopRollback(prompts: string[], index: number, commit?: string, files: string[] = []) {
+    const labels = prompts.map((text) => (text.split('\n')[0] ?? '').slice(0, 40));
+    const offset = labels.length - this.turns.length;
+    const aligned =
+      offset >= 0 &&
+      this.turns.length > 0 &&
+      !labels.slice(0, offset).includes(this.turns[0]!.firstLine) &&
+      this.turns.every(
+        (turn, i) => turn.firstLine === labels[offset + i] && turn.turnId > (this.turns[i - 1]?.turnId ?? 0),
+      );
+    const keep = aligned ? Math.max(0, index - offset) : 0;
+    const plan = this.planRollback(keep, []);
+    const token = createHash('sha256')
+      .update(JSON.stringify([this.turns, this.snapshots, index, prompts]))
+      .digest('hex');
+    const eligible = new Set<string>();
+    const skipped: string[] = [];
+    const root = this.rootDir();
+    const latest = new Map<string, string>();
+    const unsafe = new Set<string>();
+    for (const s of this.snapshots) {
+      if (s.turnId <= plan.cutoffTurnId) continue;
+      if (
+        !s.afterFingerprint ||
+        s.contentUnavailable ||
+        !['file', 'missing'].includes(s.kind ?? '') ||
+        (s.kind === 'file' && typeof s.before !== 'string') ||
+        !this.turns.some((t) => t.turnId === s.turnId) ||
+        (latest.has(s.path) && latest.get(s.path) !== this.stateFingerprint(this.stateFromSnapshot(s)))
+      )
+        unsafe.add(s.path);
+      latest.set(s.path, s.afterFingerprint ?? '');
+    }
+    for (const [rel, expected] of latest) {
+      const full = this.safeFullPath(root, rel);
+      let safe =
+        aligned &&
+        !!full &&
+        !unsafe.has(rel) &&
+        !path.isAbsolute(rel) &&
+        !/(^|[\\/])(\.git|\.mocode|\.\.)([\\/]|$)/i.test(rel);
+      if (safe && full) {
+        for (let p = full; path.relative(root, p) !== ''; p = path.dirname(p)) {
+          try {
+            const stat = lstatSync(p);
+            if (stat.isSymbolicLink() || (p === full ? !stat.isFile() : !stat.isDirectory())) safe = false;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') safe = false;
+          }
+        }
+        const state = this.readState(full);
+        if ((state.kind === 'missing' && existsSync(full)) || this.stateFingerprint(state) !== expected) safe = false;
+      }
+      if (safe) eligible.add(rel);
+      else skipped.push(rel);
+    }
+    const paths = [...eligible];
+    const reverted: string[] = [];
+    if (commit !== undefined) {
+      if (commit !== token) throw new Error('Snapshot selection changed');
+      // Do not remove parent directories when undoing an individual file.
+      for (const s of this.snapshots) if (s.turnId > plan.cutoffTurnId) s.createdParents = [];
+      const result = this.applyRollback(plan, [], new Set(files.filter((file) => eligible.has(file))));
+      reverted.push(...result.revertedFiles);
+      skipped.push(...result.conflictedFiles);
+    }
+    return { token, paths, skipped, reverted, partial: !aligned || index < offset };
+  }
+
   pruneAfterCompaction(history: ChatMessage[]): void {
     // 只数真实用户轮(排除工具附件合成 user 消息);压缩会整体丢弃旧轮,
     // 保留下来的总是最近的轮次,故 turns 同样从尾部对齐截取。

@@ -176,5 +176,84 @@ export function truncateSessionAfterUser(
   if (!displayed && (!Number.isInteger(userIndex) || userIndex < 0 || userIndex >= userAt.length)) {
     return { ok: false, message: messages.compacted };
   }
+  // 查询列表只是辅助索引。后续输入未同步时，不让它阻止已完成轮次的分支。
+  if (displayed && userIndex >= 0 && userIndex < displayed.length && userAt[userIndex] !== undefined &&
+      !record.history.slice(1, userAt[0]).some(m => m.role === 'system') &&
+      userAt.slice(0, userIndex + 1).every((at, i) => contentTextOf(record.history[at]!) === displayed[i])) {
+    record.history = record.history.slice(0, userAt[userIndex + 1]);
+    record.queryHistory = displayed.slice(0, userIndex + 1);
+    return { ok: true };
+  }
   return truncateAtBoundary(record, userIndex, messages, displayed, true, userAt);
+}
+
+/** 只操作分支副本。优先用原始轮次保留工具和附件，无法定位时用桌面日志恢复正文。 */
+export function forkFromTranscript(record: RawSessionRecord, userIndex: number, messages: TruncateMessages,
+  items: readonly import('./recovery-log.js').RecoveryStreamItem[] = []): { ok: boolean; message?: string } {
+  const prompts: string[] = [];
+  const transcript: RawSessionRecord['history'] = [];
+  let answer = '';
+  for (const item of items) {
+    if (item.kind === 'user') {
+      prompts.push(item.text);
+      if (prompts.length <= userIndex + 1) transcript.push({ role: 'user', content: item.text });
+    } else if (item.kind === 'text' && prompts.length && prompts.length <= userIndex + 1) {
+      transcript.push({ role: 'assistant', content: item.text });
+      if (prompts.length === userIndex + 1) answer += item.text;
+    }
+  }
+  const copy = { ...record };
+  const result = truncateSessionAfterUser(copy, userIndex, messages, prompts.length ? prompts : undefined);
+  if (result.ok) {
+    let actual = '';
+    for (let i = copy.history.length - 1; i >= 0; i--) {
+      const message = copy.history[i]!;
+      if (isRealUserMessage(message)) break;
+      if (message.role === 'assistant') actual = contentTextOf(message) + actual;
+    }
+    if (!answer.trim() || actual.trim() === answer.trim()) {
+      Object.assign(record, copy);
+      return result;
+    }
+  }
+  if (!answer.trim()) return result;
+  // 旧摘要可能含分叉点之后的信息，不能带入新会话。
+  const system = record.history?.[0];
+  record.history = system?.role === 'system' ? [system, ...transcript] : transcript;
+  record.queryHistory = prompts.slice(0, userIndex + 1);
+  record.firstUser = prompts[0]!.replace(/\n/g, ' ').trim().slice(0, 40);
+  return { ok: true };
+}
+
+export function rollbackFromTranscript(record: RawSessionRecord, index: number, messages: TruncateMessages,
+  items: readonly import('./recovery-log.js').RecoveryStreamItem[]) {
+  const prompts = items.flatMap(item => item.kind === 'user' ? [item.text] : []);
+  if (!prompts.length) return truncateSessionAtUser(record, index, messages);
+  if (!Number.isInteger(index) || index < 0 || index >= prompts.length) return { ok: false, message: messages.noHistory };
+  if (index === 0) {
+    record.history = record.history[0]?.role === 'system' ? record.history.slice(0, 1) : [];
+    record.queryHistory = [];
+    record.firstUser = '';
+    return { ok: true };
+  }
+  const result = truncateSessionAtUser(record, index, messages, prompts);
+  if (result.ok) return result;
+  // 引导消息可能没有单独回答，保留目标之前的完整日志前缀。
+  const history: RawSessionRecord['history'] = record.history[0]?.role === 'system' ? record.history.slice(0, 1) : [];
+  let users = 0;
+  let hasAnswer = false;
+  for (const item of items) {
+    if (item.kind === 'user') {
+      if (users++ === index) break;
+      history.push({ role: 'user', content: item.text });
+    } else if (users && item.kind === 'text' && item.text.trim()) {
+      history.push({ role: 'assistant', content: item.text });
+      hasAnswer = true;
+    }
+  }
+  if (!hasAnswer) return result;
+  record.history = history;
+  record.queryHistory = prompts.slice(0, index);
+  record.firstUser = prompts[0]!.replace(/\n/g, ' ').trim().slice(0, 40);
+  return { ok: true };
 }

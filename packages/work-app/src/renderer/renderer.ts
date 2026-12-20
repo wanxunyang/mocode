@@ -267,7 +267,7 @@ declare global {
       setTaskProject: (id: string, projectId: string) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task }>;
       selectTask: (id: string) => Promise<{ state: WorkState; task: Task; history: HistoryItem[]; recovery: RecoverySnapshot | null } | null>;
       /** 回滚对话:会话截断到「第 userIndex 条用户消息」之前。 */
-      rollback: (value: { id: string; userIndex: number }) => Promise<{ ok: boolean; message?: string; state?: WorkState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
+      rollback: (value: { id: string; userIndex: number; confirm?: boolean }) => Promise<{ ok: boolean; cancelled?: boolean; message?: string; state?: WorkState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       /** 分叉会话:复制会话并保留到第 userIndex 轮结束,建一个新任务（返回它的 state/task/history）。 */
       forkTask: (value: { id: string; userIndex: number }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       scheduleList: () => Promise<unknown[]>;
@@ -4724,14 +4724,22 @@ function openMessageMenu(message: HTMLElement, anchor: HTMLElement): void {
 }
 
 /** 回滚:截断这段对话(含这条用户消息),原文回填输入框,改完可再发一次。 */
+async function waitForChatRollback(id: string | undefined, message: HTMLElement) {
+  while (isCompacting(id) && viewingTaskId() === id && message.isConnected) {
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  return viewingTaskId() === id && message.isConnected;
+}
+
 async function rollbackToMessage(message: HTMLElement): Promise<void> {
   const viewing = viewingTaskId();
-  if (isCompacting(viewing)) { showToast('info', t('composer.commandBusy')); return; }
+  if (!(await waitForChatRollback(viewing, message))) return;
   const userIndex = Number(message.dataset.userIndex ?? '');
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.cannotRollback')); return; }
   // 回滚会连这条用户消息一起抹掉 —— 先把原文捞出来,成功后回填输入框。
   const rolledBackText = (messageText.get(message) ?? '').trim();
-  const result = await window.mocode.rollback({ id: viewing, userIndex });
+  const result = await window.mocode.rollback({ id: viewing, userIndex, confirm: true });
+  if (result.cancelled) return;
   if (!result.ok) { showToast('error', result.message ?? t('toast.rollbackFail')); return; }
   // 本周期的事件缓冲已经不可信 —— 落盘的会话才是新真相,作废后按它重放。
   streams.delete(viewing);
@@ -4837,14 +4845,15 @@ function startMessageEdit(message: HTMLElement): void {
  */
 async function submitEdited(message: HTMLElement, text: string): Promise<boolean> {
   const viewing = viewingTaskId();
-  if (isCompacting(viewing)) { showToast('info', t('composer.commandBusy')); return false; }
+  if (!(await waitForChatRollback(viewing, message))) return false;
   const userIndex = Number(message.dataset.userIndex ?? '');
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.noUserMsg')); return false; }
   const task = state?.tasks.find((item) => item.id === viewing);
   if (!task) { showToast('warn', t('toast.noUserMsg')); return false; }
   const attachments = messageAttachments.get(message) ?? [];
   // 先让主进程裁剪会话与恢复日志;失败时原现场一字不动。
-  const prepared = await window.mocode.rollback({ id: viewing, userIndex });
+  const prepared = await window.mocode.rollback({ id: viewing, userIndex, confirm: true });
+  if (prepared.cancelled) return false;
   if (!prepared.ok) { showToast('error', prepared.message ?? t('toast.rollbackFail')); return false; }
   // 期间用户切走了任务:截断已生效,但不要再往当前视图里画。
   if (viewingTaskId() !== viewing) return true;

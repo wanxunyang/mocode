@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  forkFromTranscript,
   isRealUserMessage,
   truncateSessionAfterUser,
   truncateSessionAtUser,
@@ -264,4 +265,28 @@ test('压缩前后重复输入：编辑、回滚、重生成与分支定位同�
   assert.deepEqual(branch.queryHistory, ['继续', '继续']);
   assert.equal(truncateSessionAtUser(branch, 0, MESSAGES, ['继续']).ok, true);
   assert.deepEqual(branch.queryHistory, ['继续']);
+});
+
+test('分支：运行中后续输入不同步也能保留原始回答', () => {
+  const rec = record(turn('目标'), ['目标', '3000']);
+  assert.equal(
+    forkFromTranscript(rec, 0, MESSAGES, [
+      { kind: 'user', text: '目标' },
+      { kind: 'text', text: 'answer to 目标' },
+      { kind: 'user', text: '300' },
+    ]).ok,
+    true,
+  );
+  assert.deepEqual(rec.history, turn('目标'));
+  assert.deepEqual(rec.queryHistory, ['目标']);
+});
+
+test('分支：压缩覆盖的重复提问从日志恢复，不带入之后的摘要和回答', () => {
+  const system = { role: 'system', content: 'system' };
+  const rec = record([system, { role: 'system', content: '# 会话摘要' }, ...turn('继续')], ['继续', '继续']);
+  const user = { kind: 'user', text: '继续' } as const;
+  assert.equal(forkFromTranscript(rec, 0, MESSAGES, [user, user]).ok, false);
+  assert.equal(forkFromTranscript(rec, 0, MESSAGES, [user, { kind: 'text', text: '原回答' }, user]).ok, true);
+  assert.deepEqual(rec.history, [system, { role: 'user', content: '继续' }, { role: 'assistant', content: '原回答' }]);
+  assert.deepEqual(rec.queryHistory, ['继续']);
 });

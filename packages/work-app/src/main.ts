@@ -28,8 +28,8 @@ import { parsePlan } from './plan.js';
 import { contextMenuPlan } from './context-menu.js';
 import {
   isRealUserMessage,
-  truncateSessionAfterUser,
-  truncateSessionAtUser,
+  forkFromTranscript,
+  rollbackFromTranscript,
   type RawSessionRecord,
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
@@ -1289,24 +1289,53 @@ function sessionFileFor(project: Project, sessionId: string): string | null {
 /**
  * 回滚一段对话:会话历史截断到「第 userIndex 条用户消息之前」,这条用户消息本身与之后这一轮
  * 的正文 / 工具记录一起作废。截断规则在 truncate-session.ts(纯函数,可独立验证)。
- * **只动对话** —— 磁盘上被 agent 改过的文件一律保留,回滚不该悄悄改代码。
+ * 文件撤回只在用户明确选择时执行，等旧 host 停止后再应用。
  */
-async function rollbackSession(task: TaskRecord, userIndex: number): Promise<{ ok:boolean; message?: string }> {
-  const displayed = await recoveryPrompts(task.id);
+async function rollbackSession(task: TaskRecord, userIndex: number, confirm = false): Promise<{ ok:boolean; message?: string; cancelled?: boolean; finish?: () => Promise<void> }> {
+  const recovery = await readRecoveryAsync(recoveryRoot(), task.id);
   const project = workspaceForTask(task);
   if (!project) return { ok: false, message: tMain('main.rollback.noWorkspace') };
   if (!task.sessionId) return { ok: false, message: tMain('main.rollback.noSession') };
   const file = sessionFileFor(project, task.sessionId);
   if (!file) return { ok: false, message: tMain('main.rollback.noFile') };
   let record: RawSessionRecord;
-  try { record = JSON.parse(readFileSync(file, 'utf8')) as RawSessionRecord; } catch { return { ok: false, message: tMain('main.rollback.corrupt') }; }
-  const result = truncateSessionAtUser(record, userIndex, { noHistory: tMain('main.rollback.noHistory'), compacted: tMain('main.rollback.compacted') }, displayed);
+  let original: string;
+  try { original = readFileSync(file, 'utf8'); record = JSON.parse(original); } catch { return { ok: false, message: tMain('main.rollback.corrupt') }; }
+  if (!Array.isArray(record?.history)) return { ok: false, message: tMain('main.rollback.corrupt') };
+  const items = recovery?.items ?? [];
+  const prompts = items.flatMap(item => item.kind === 'user' ? [item.text] : []);
+  if (!prompts.length) prompts.push(...sessionHistory(project, task.sessionId).flatMap(item => item.role === 'user' ? [item.text] : []));
+  const result = rollbackFromTranscript(record, userIndex, { noHistory: tMain('main.rollback.noHistory'), compacted: tMain('main.rollback.compacted') }, items);
   if (!result.ok) return result;
+  const id = task.sessionId;
+  let finish: (() => Promise<void>) | undefined;
+  if (confirm) {
+    const preview = await fileRollback(project.root, id, prompts, userIndex).catch(() => undefined);
+    const paths = preview?.paths ?? [];
+    const buttons = [tMain('main.rollback.chat')];
+    if (paths.length) buttons.push(tMain('main.rollback.files'));
+    const cancelId = buttons.push(tMain('main.rollback.cancel')) - 1;
+    const { response } = await dialog.showMessageBox(windowRef!, {
+      type: 'question', message: tMain('main.rollback.ask'), buttons, defaultId: 0, cancelId,
+      detail: [tMain('main.rollback.range', { n: paths.length }),
+        !preview || preview.partial ? tMain('main.rollback.partial') : '', ...paths.slice(0, 12), paths.length > 12 ? '…' : '',
+        preview?.skipped.length ? `${tMain('main.rollback.report', { n: 0 })}\n${preview.skipped.slice(0, 8).join('\n')}` : ''].filter(Boolean).join('\n'),
+    });
+    if (response === cancelId) return { ok: false, cancelled: true };
+    if (task.sessionId !== id || readFileSync(file, 'utf8') !== original) return { ok: false, message: tMain('main.rollback.changed') };
+    if (preview) finish = async () => {
+      const applied = await fileRollback(project.root, id, prompts, userIndex, preview.token, response === 1 ? paths : []).catch(() => undefined);
+      if (!applied || (response === 1 && applied.skipped.length)) await dialog.showMessageBox(windowRef!, {
+        type: 'warning', message: applied ? tMain('main.rollback.report', { n: applied.reverted.length }) : tMain('main.rollback.failed'),
+        detail: applied?.skipped.join('\n') ?? '',
+      });
+    };
+  }
   // 原子写(tmp + rename):与 core 侧写 session 同策略,中途崩掉不会留下半个文件。
   const tmp = `${file}.rollback-tmp`;
   writeFileSync(tmp, JSON.stringify(record), 'utf8');
   renameSync(tmp, file);
-  return { ok: true };
+  return { ok: true, finish };
 }
 
 /**
@@ -2452,10 +2481,19 @@ async function currentTaskWorkspace(task: TaskRecord): Promise<Record<string, un
   return { task, history: project ? sessionHistory(project, task.sessionId) : [], recovery };
 }
 
-async function recoveryPrompts(taskId: string): Promise<string[] | undefined> {
-  const recovery = await readRecoveryAsync(recoveryRoot(), taskId);
-  const prompts = recovery?.items.flatMap(item => item.kind === 'user' ? [item.text] : []);
-  return prompts?.length ? prompts : undefined;
+interface FileRollback { token: string; paths: string[]; skipped: string[]; reverted: string[]; partial: boolean }
+function fileRollback(root: string, id: string, prompts: string[], index: number, token?: string, paths?: string[]) {
+  return new Promise<FileRollback>((resolve, reject) => {
+    const spec = resolveMocodeHostLaunchSpec();
+    const child = execFile(spec.command, [...spec.args, '--desktop-rollback'], {
+      cwd: root, env: { ...process.env, ...spec.env }, windowsHide: true, timeout: 30000, maxBuffer: 8388608,
+    }, (error, stdout) => {
+      if (error) return reject(error);
+      try { resolve(JSON.parse(stdout)); } catch (cause) { reject(cause); }
+    });
+    child.stdin?.on('error', reject);
+    child.stdin?.end(JSON.stringify({ id, prompts, index, token, paths }));
+  });
 }
 
 /**
@@ -3277,11 +3315,11 @@ function installIpc(): void {
   // 回滚对话:截断会话到指定用户消息之前。
   // 落盘之后必须重启该任务的 host —— 它内存里还留着被回滚掉的历史,继续用同一个进程会
   // 在下一轮结束时把旧历史全量写回磁盘,回滚当场失效(这就是为什么这里不要走 online 通道)。
-  ipcMain.handle('work:rollback', async (_event, taskId: string, userIndex: number) => {
+  ipcMain.handle('work:rollback', async (_event, taskId: string, userIndex: number, confirm = false) => {
     if (typeof taskId !== 'string' || !taskId || typeof userIndex !== 'number') return { ok: false, message: tMain('main.rollback.invalidParam') };
     const task = taskById(taskId);
     if (!task) return { ok: false, message: tMain('main.task.projectNotExist') };
-    const rolled = await rollbackSession(task, userIndex);
+    const rolled = await rollbackSession(task, userIndex, confirm);
     if (!rolled.ok) return rolled;
     // ⚠️ 这里**不能**先给 host 发 cancel 再 stop:cancel 若抢先送达,host 会「优雅收尾」,
     // 在 turn 结束时把内存里的**旧历史全量写回**会话文件 —— 刚截断的回滚当场被覆盖。
@@ -3293,6 +3331,7 @@ function installIpc(): void {
     if (task.status === 'running' || task.status === 'waiting') task.status = 'cancelled';
     task.lastError = undefined;
     taskRecovery(taskId).truncate(userIndex);
+    await rolled.finish?.();
     saveState(); broadcastState();
     return { ok: true, state, ...await currentTaskWorkspace(task) };
   });
@@ -3308,7 +3347,7 @@ function installIpc(): void {
    * 上一次 checkpoint 的内容，最近一轮会丢。fork 不改 host 的当前会话，原任务继续可用。
    *
    * **运行中也可以分叉**（host 的 sessions/fork 已放行 activeRun）：此时 host 不会补落盘，
-   * 副本取自磁盘上最后一次检查点 —— 分叉点总在更早的某一轮，那个检查点里必然已经包含它。
+   * 副本取自最后一次检查点，缺失或已压缩的回答从桌面恢复日志重建。
    * 原任务不受影响，继续跑它的那一轮。
    */
   ipcMain.handle('work:fork-task', async (_event, taskId: string, userIndex: number) => {
@@ -3331,11 +3370,11 @@ function installIpc(): void {
     let truncated = false;
     try {
       const record = JSON.parse(readFileSync(copyFile, 'utf8')) as RawSessionRecord;
-      const displayed = await recoveryPrompts(taskId);
-      const result = truncateSessionAfterUser(record, userIndex, {
-        noHistory: tMain('main.rollback.noHistory'),
-        compacted: tMain('main.rollback.compacted'),
-      }, displayed);
+      const recovery = await readRecoveryAsync(recoveryRoot(), taskId);
+      const unavailable = tMain('main.fork.unavailable');
+      const result = forkFromTranscript(record, userIndex, {
+        noHistory: unavailable, compacted: unavailable,
+      }, recovery?.items);
       if (result.ok) {
         const tmp = `${copyFile}.fork-tmp`;
         writeFileSync(tmp, JSON.stringify(record), 'utf8');
