@@ -441,10 +441,13 @@ export async function anthropicChatOnce(
         reportLive();
       } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
         const call = toolAcc.get(index) ?? { id: '', name: '', arguments: '' };
+        if (delta.partial_json) handlers.onGenerationDelta?.();
         call.arguments += delta.partial_json;
         toolAcc.set(index, call);
         addLiveCount(delta.partial_json, live);
         reportLive();
+      } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string' && delta.thinking) {
+        handlers.onGenerationDelta?.();
       }
       continue;
     }

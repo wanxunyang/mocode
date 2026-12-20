@@ -5737,7 +5737,9 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       applyStatus(
         stream,
         viewing,
-        busyStatus('thinking', 'status.retrying', { s: seconds, n: Number(payload.attempt) || 1 }),
+        payload.code === 'MODEL_STREAM_IDLE'
+          ? busyStatus('thinking', 'status.reconnecting', { n: Number(payload.attempt) || 1 })
+          : busyStatus('thinking', 'status.retrying', { s: seconds, n: Number(payload.attempt) || 1 }),
       );
       break;
     }

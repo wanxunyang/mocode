@@ -726,6 +726,8 @@ export interface ChatRetryInfo {
 
 /** 流式回调:文本增量 / 首个 tool_call 工具名 / 内部请求重试。 */
 export interface StreamHandlers {
+  /** 不可见的有效增量（思考、工具参数等）；空心跳和用量更新不计。 */
+  onGenerationDelta?: () => void;
   onText?: (delta: string) => void;
   /** 首次得知某个 tool_call 的工具名时回调——模型开始生成工具调用参数(可能很长,如 write_file 大段内容),调用方可据此启「生成中」spinner,避免内容区干等。 */
   onToolCall?: (name: string) => void;
@@ -785,6 +787,75 @@ export function chat(
   return chatWithRuntime(defaultProviderRuntime, messages, handlers, signal, toolsOverride, overrides);
 }
 
+class ModelIdleError extends Error {
+  readonly code = 'MODEL_STREAM_IDLE';
+  constructor(started: boolean) {
+    super(started ? '模型响应中断：连续 30 秒无有效输出。' : '模型请求超时：90 秒内未收到有效输出。');
+  }
+}
+
+// 只包单次模型请求。即使 SDK 忽略 abort 或把中断当作正常 EOF，也不能交付半截工具调用。
+async function watchModelAttempt(
+  run: (callbacks: StreamHandlers, signal: AbortSignal) => Promise<ChatResult>,
+  handlers: StreamHandlers,
+  parent?: AbortSignal,
+): Promise<ChatResult> {
+  const controller = new AbortController();
+  let started = false;
+  let closed = false;
+  let rejectWait!: (error: Error) => void;
+  const stopped = new Promise<never>((_, reject) => {
+    rejectWait = reject;
+  });
+  const stop = (error: Error): void => {
+    if (closed) return;
+    closed = true;
+    rejectWait(error);
+    controller.abort();
+  };
+  const cancel = (): void => stop(new DOMException('This operation was aborted', 'AbortError'));
+  const expire = (): void => stop(new ModelIdleError(started));
+  let timer = setTimeout(expire, 90_000);
+  const advance = (): void => {
+    if (closed) return;
+    started = true;
+    clearTimeout(timer);
+    timer = setTimeout(expire, 30_000);
+  };
+  parent?.addEventListener('abort', cancel, { once: true });
+  try {
+    const pending = run(
+      {
+        onGenerationDelta: advance,
+        onText(text) {
+          if (closed || !text) return;
+          advance();
+          handlers.onText?.(text);
+        },
+        onToolCall(name) {
+          if (closed || !name) return;
+          advance();
+          handlers.onToolCall?.(name);
+        },
+        onProgress:
+          handlers.onProgress &&
+          ((usage) => {
+            if (!closed) handlers.onProgress?.(usage);
+          }),
+        onRetry: (info) => {
+          if (!closed) handlers.onRetry?.(info);
+        },
+      },
+      controller.signal,
+    );
+    return await Promise.race([stopped, pending]);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', cancel);
+  }
+}
+
 async function chatWithRuntime(
   runtime: ModelProviderRuntime,
   messages: ChatMessage[],
@@ -798,10 +869,29 @@ async function chatWithRuntime(
   // 重试会从请求头重放,已流出并显示在内容区的半截文本会再写一遍(history 因异常未落,倒是不脏)。
   // 用包装 handler 而非改各 provider 内部,OpenAI / Anthropic 两条路径统一生效。
   let producedOutput = false;
+  let displayed = '';
+  let replayOffset = 0;
+  let idleRetries = 0;
   const guardedHandlers: StreamHandlers = {
     ...handlers,
     onText: (text) => {
       producedOutput = true;
+      // 重连从头生成，跨 chunk 跳过已显示的前缀；分叉时另起一段，不能拼成一句。
+      if (replayOffset < displayed.length) {
+        let i = 0;
+        while (i < text.length && text[i] === displayed[replayOffset]) {
+          i++;
+          replayOffset++;
+        }
+        if (i === text.length) return;
+        if (replayOffset < displayed.length) {
+          displayed = displayed.slice(0, replayOffset);
+          handlers.onText?.('\n\n');
+        }
+        text = text.slice(i);
+      }
+      displayed += text;
+      replayOffset = displayed.length;
       handlers.onText?.(text);
     },
     onToolCall: (name) => {
@@ -821,6 +911,7 @@ async function chatWithRuntime(
       throw new DOMException('This operation was aborted', 'AbortError');
     }
     producedOutput = false;
+    replayOffset = 0;
     try {
       const providerName =
         runtime === defaultProviderRuntime && runtime.clientState.openAICreateImpl ? 'openai' : runtime.config.provider;
@@ -831,9 +922,22 @@ async function chatWithRuntime(
           `未知的 LLM provider "${runtime.config.provider}";已注册:${listModelProviders().join(', ') || '(空)'}`,
         );
       }
-      return await provider.chatOnce(messages, guardedHandlers, signal, toolsOverride, runtime, overrides);
+      return await watchModelAttempt(
+        (callbacks, attemptSignal) =>
+          provider.chatOnce(messages, callbacks, attemptSignal, toolsOverride, runtime, overrides),
+        guardedHandlers,
+        signal,
+      );
     } catch (err) {
       lastErr = err;
+      if (err instanceof ModelIdleError) {
+        if (signal?.aborted || attempt >= maxAttempts || idleRetries >= 2) throw err;
+        idleRetries++;
+        if (handlers.onRetry)
+          handlers.onRetry({ attempt: idleRetries, nextAttempt: attempt + 1, waitMs: 0, code: err.code });
+        else logRetry(attempt, err, 0);
+        continue;
+      }
       // 流中途故障的额外可重试窗口:仅当本次尝试零产出(否则重试会重放半截文本)、用户没有中断、
       // 且未超它的独立预算。HTTP 层规则(isRetryableError)保持原样,两条判定取并集。
       // 用户中断必须显式排除:undici 在 abort 时也可能抛「连接被掐断」形态的错,只看错误本身会误判。
@@ -1095,6 +1199,13 @@ async function chatOnce(
     }
     if (!delta) continue; // 末尾 usage-only chunk 等无 delta
 
+    if (
+      delta.reasoning_content ||
+      delta.content ||
+      delta.tool_calls?.some((tc) => tc.function?.name || tc.function?.arguments)
+    ) {
+      handlers.onGenerationDelta?.();
+    }
     if (delta.reasoning_content) {
       reasoningContent += delta.reasoning_content;
       // reasoning_content 同样计费，但不作为可见正文或触发 onText。

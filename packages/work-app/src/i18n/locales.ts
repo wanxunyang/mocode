@@ -424,6 +424,7 @@ export const zhCN = {
   'status.startTimeout': 'Agent 启动超时（{s}s 内没有任何响应），这一轮没有跑起来。请在终端跑一次 mocode 确认模型能对话，再点「重新生成」重试。',
   'status.hostExit': 'Agent Host 意外退出（退出码 {code}），请重试。',
   // 退避重试期间必须可见：否则用户面对的是几十秒不动的界面，与卡死无异。
+  'status.reconnecting': '模型响应中断，正在重连 {n}/2',
   'status.retrying': '连接异常，{s}s 后重试（第 {n} 次）',
   // 请求体字节预算触发的「图片转文字卡」，要几十秒，必须有交代。
   'status.imageRelief': '正在压缩图片（{n} 张，请求体约 {size}）',
@@ -1971,6 +1972,7 @@ export const enUS: Record<LocaleKey, string> = {
   'status.approvalWait': 'waiting for your confirmation',
   'status.startTimeout': 'Agent startup timed out ({s}s with no response); this run didn’t start. Run mocode once in the terminal to confirm the model responds, then click “Regenerate” to retry.',
   'status.hostExit': 'Agent Host exited unexpectedly (code {code}); please retry.',
+  'status.reconnecting': 'Model response stalled, reconnecting {n}/2',
   'status.retrying': 'Connection lost, retrying in {s}s (attempt {n})',
   'status.imageRelief': 'Compressing images ({n}, request body about {size})',
   'status.noReply': 'The model returned no content',

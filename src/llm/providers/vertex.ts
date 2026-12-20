@@ -415,6 +415,7 @@ export async function vertexChatOnce(
     for (const rawPart of parts) {
       if (!isRecord(rawPart)) continue;
       // thought:true 的部分是模型思考（仅 includeThoughts 时才下发），不是正文，不能 onText/入 history。
+      if (rawPart.thought === true && typeof rawPart.text === 'string' && rawPart.text) handlers.onGenerationDelta?.();
       if (typeof rawPart.text === 'string' && rawPart.text && rawPart.thought !== true) {
         content += rawPart.text;
         countLive(rawPart.text);
