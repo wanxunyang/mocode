@@ -86,6 +86,8 @@ for (const file of [
   'pet-studio.js',
   'pet-characters.js',
   'pet-preload.cjs',
+  'capsule.html',
+  'capsule-preload.cjs',
 ]) {
   cpSync(path.join(root, 'src', 'renderer', file), path.join(root, 'dist', 'renderer', file));
 }

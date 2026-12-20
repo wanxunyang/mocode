@@ -73,6 +73,18 @@ contextBridge.exposeInMainWorld('mocode', {
   // 渲染层拿它决定快捷键文案里的修饰键写法(Windows/Linux → Ctrl,macOS → Command)。
   // 渲染进程没有 process,只能由 preload 透出。
   platform: process.platform,
+  enterCapsule: (payload: Record<string, unknown>) => ipcRenderer.invoke('capsule:enter', payload),
+  updateCapsule: (payload: Record<string, unknown>) => ipcRenderer.send('capsule:update', payload),
+  onCapsuleClosed: (callback: () => void) => { ipcRenderer.on('capsule:closed', () => callback()); },
+  onCapsuleBound: (callback: (value: { taskId: string }) => void) => {
+    ipcRenderer.on('capsule:bound', (_event, value) => callback(value));
+  },
+  onCapsuleExpand: (callback: (value: { taskId: string }) => void) => {
+    ipcRenderer.on('capsule:expand', (_event, value) => callback(value));
+  },
+  onCapsuleSubmitted: (callback: (value: { taskId: string; text: string; running: boolean }) => void) => {
+    ipcRenderer.on('capsule:submitted', (_event, value) => callback(value));
+  },
   getState: (): Promise<ProjectState> => ipcRenderer.invoke('work:get-state'),
   pickProject: (): Promise<ProjectState | null> => ipcRenderer.invoke('work:pick-project'),
   selectProject: (id: string): Promise<ProjectState> => ipcRenderer.invoke('work:select-project', id),
@@ -215,11 +227,17 @@ contextBridge.exposeInMainWorld('mocode', {
   // ── 语音输入（本地 ASR）──
   // 模型 226MB，不进安装包：用户开启后由主进程下载到 userData。返回的都是「最新状态」快照，
   // 渲染层不需要自己维护权威状态，只按返回值重画。
-  voiceStatus: (): Promise<VoiceStatus> => ipcRenderer.invoke('work:voice-status'),
+  voiceStatus: (): Promise<VoiceStatus & { selected: string }> => ipcRenderer.invoke('work:voice-status'),
+  voiceOptions: (): Promise<{ selected: string; options: Array<{ name: string; model: string; host: string }> }> => ipcRenderer.invoke('work:voice-options'),
+  judgeStatus: (): Promise<{ ready: boolean; downloading: boolean; percent: number; label: string; bytes: number; selected: string; options: Array<{ name: string; model: string; host: string }> }> => ipcRenderer.invoke('work:judge-status'),
+  judgeSelect: (name: string): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:judge-select', name),
+  judgeDownload: (): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:judge-download'),
+  judgeCancel: (): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:judge-cancel'),
+  voiceSelect: (name: string): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('work:voice-select', name),
   voiceDownload: (): Promise<{ ok: boolean; cancelled?: boolean; message?: string; status: VoiceStatus }> => ipcRenderer.invoke('work:voice-model-download'),
   voiceCancelDownload: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('work:voice-model-cancel'),
   voiceRemoveModel: (): Promise<{ ok: boolean; status: VoiceStatus }> => ipcRenderer.invoke('work:voice-model-remove'),
-  voiceTranscribe: (payload: { samples: Float32Array; sampleRate: number }): Promise<{ ok: boolean; text?: string; message?: string }> => ipcRenderer.invoke('work:voice-transcribe', payload),
+  voiceTranscribe: (payload: { samples: Float32Array; sampleRate: number; selected: string }): Promise<{ ok: boolean; text?: string; message?: string }> => ipcRenderer.invoke('work:voice-transcribe', payload),
   onVoiceProgress: (callback: (progress: VoiceProgress) => void): (() => void) => {
     const listener = (_event: IpcRendererEvent, payload: VoiceProgress) => callback(payload);
     ipcRenderer.on('work:voice-progress', listener);

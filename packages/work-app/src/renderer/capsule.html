@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-capsule'">
+<title>MoCode Live</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 4px; color: #fafbff; font: 13px/1.4 system-ui, 'Microsoft YaHei', sans-serif; user-select: none; overflow: hidden; }
+main {
+  height: 68px; display: flex; align-items: center; gap: 9px; padding: 0 15px;
+  background: linear-gradient(118deg,#1c2b31 0%,#131820 52%,#191d27 100%);
+  border: 1px solid #ffffff29; border-radius: 34px; box-shadow: 0 2px 4px #0004, inset 0 1px #ffffff0d;
+}
+#meter { width: 28px; display: flex; align-items: center; justify-content: center; gap: 2px; color: #a9b6c8; }
+i { display: block; height: 3px; width: 3px; background: currentColor; border-radius: 2px; transition: height 75ms linear; }
+.live #meter { color: #6af0be; filter: drop-shadow(0 0 4px #59e8b464); }
+.copy { flex: 1; min-width: 0; }
+.row { display: flex; gap: 7px; align-items: baseline; }
+strong { font-size: 14px; letter-spacing: -.4px; }
+#status, #caption { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#status { color: #e0e8f3; font-size: 12px; }
+#caption { margin-top: 4px; color: #acb9cb; font-size: 12px; }
+.warn #status, .warn #caption { color: #ffcf83; }
+nav { display: flex; gap: 4px; }
+button { cursor: pointer; padding: 0 8px; height: 32px; font: 600 12px system-ui, 'Microsoft YaHei', sans-serif; white-space: nowrap; color: #f3f6ff; background: #ffffff10; border: none; border-radius: 18px; }
+#mic { color: #092a21; background: #7de7c4; }
+#mic[aria-pressed=true] { color: #93f6d4; background: #225044; }
+#stop { color: #ffacae; background: #502f3a; }
+button:hover { filter: brightness(1.18); }
+button:active { transform: scale(.96); }
+button:focus-visible { outline: 2px solid white; }
+button:disabled { cursor: default; opacity: .6; }
+</style>
+</head>
+<body>
+<main>
+  <div id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="copy" role="status" aria-live="polite">
+    <div class="row"><strong>MoCode</strong><span id="status">连接中</span></div>
+    <div id="caption">停顿后自动发送，环境人声也可能被识别</div>
+  </div>
+  <nav aria-label="胶囊控制">
+    <button id="mic" disabled aria-pressed="false">开麦</button>
+    <button id="fresh" hidden title="新建独立胶囊会话">新建</button>
+    <button id="stop" hidden>停止</button>
+    <button id="expand">展开</button>
+  </nav>
+</main>
+<script nonce="capsule">
+'use strict';
+const api = window.capsule;
+const $ = id => document.getElementById(id);
+const bars = Array.from(document.querySelectorAll('#meter i'));
+const warning = '停顿自动发送，可能识别环境人声';
+let state = null, capture = null, localError = '', busy = false, opened = false;
+
+function render() {
+  const approval = state?.approval;
+  const error = localError || state?.error;
+  const listening = !!capture?.started;
+  document.body.classList.toggle('live', listening);
+  document.body.classList.toggle('warn', !!(approval || error));
+  $('mic').disabled = !state || busy;
+  $('mic').hidden = !!approval;
+  $('mic').textContent = capture ? '关麦' : '开麦';
+  $('mic').title = capture ? '关闭麦克风，不取消任务' : '停顿后自动发送至胶囊专属聊天，环境人声也可能被识别';
+  $('mic').setAttribute('aria-pressed', String(listening));
+  $('fresh').hidden = !state || !!state.running || !!capture;
+  $('stop').hidden = !state?.running;
+  $('stop').disabled = busy;
+  $('stop').title = '停止当前任务并关麦';
+  $('expand').textContent = approval ? '查看审批' : '展开';
+  const status = approval ? '已关麦 · 需要确认' : capture && !listening ? '正在启动麦克风' :
+    state?.status || (listening ? '正在聆听' : '麦克风已关');
+  const caption = error || (approval ? '请在主窗口处理审批' : !opened && !capture ? warning :
+    state?.caption || (listening ? '正在聆听 · 停顿后自动发送' : '麦克风已关'));
+  $('status').textContent = $('status').title = status;
+  $('caption').textContent = $('caption').title = caption;
+}
+
+function release() {
+  const rec = capture;
+  capture = null;
+  if (!rec) return;
+  rec.stream?.getTracks().forEach(track => track.stop());
+  if (rec.processor) rec.processor.onaudioprocess = null;
+  rec.processor?.disconnect();
+  rec.source?.disconnect();
+  if (rec.ctx) void rec.ctx.close().catch(() => {});
+  bars.forEach(bar => bar.style.height = '3px');
+}
+
+async function control(action) {
+  if (busy) return;
+  busy = true;
+  release();
+  render();
+  try {
+    const result = await action();
+    if (!result.ok) localError = result.error || '操作失败，请展开主窗口查看';
+  } catch { localError = '连接中断，请展开主窗口查看'; }
+  finally { busy = false; render(); }
+}
+
+function fail(rec, message) {
+  if (capture !== rec) return;
+  localError = message;
+  void control(api.mute);
+}
+
+async function send(rec, request) {
+  try {
+    const result = await request;
+    if (!result.ok) fail(rec, result.error || '语音未提交，请重新开麦');
+  } catch { fail(rec, '语音传输失败，请重新开麦'); }
+}
+
+// 仅保留短前导音；停顿按样本长度计算，避免事件循环偶尔延迟导致误封段。
+function segmenter(rec) {
+  const rate = rec.ctx.sampleRate;
+  const max = rate * 20;
+  let segmentId = 0, startedAt = 0, endedAt = 0, quiet = 0, noise = .002;
+  let previous, chunks = [], total = 0;
+  return event => {
+    if (capture !== rec) return;
+    const frame = event.inputBuffer.getChannelData(0);
+    let energy = 0;
+    for (const sample of frame) energy += sample * sample;
+    const rms = Math.sqrt(energy / frame.length);
+    bars.forEach((bar, i) => {
+      bar.style.height = (3 + Math.min(1, rms * 16) * [9, 16, 24, 16, 9][i]) + 'px';
+    });
+    const now = Date.now();
+    const voiced = rms > Math.max(.009, noise * 3);
+    if (!startedAt) {
+      if (!voiced) {
+        noise = noise * .95 + rms * .05;
+        previous = frame.slice();
+        return;
+      }
+      startedAt = now - Math.round(frame.length * 1000 / rate);
+      void send(rec, api.speech(rec.generation, startedAt));
+      if (previous) { chunks.push(previous); total += previous.length; previous = null; }
+    }
+    chunks.push(frame.slice());
+    total += frame.length;
+    if (voiced) { quiet = 0; endedAt = now; }
+    else quiet += frame.length;
+    if (quiet < rate * .6 && total + frame.length <= max) return;
+    const samples = new Float32Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { samples.set(chunk, offset); offset += chunk.length; }
+    void send(rec, api.segment(rec.generation, ++segmentId, samples, rate, startedAt, endedAt));
+    chunks = [];
+    startedAt = endedAt = quiet = total = 0;
+  };
+}
+
+async function start() {
+  const rec = {};
+  capture = rec;
+  localError = '';
+  render();
+  try {
+    const grant = await api.openMic();
+    if (capture !== rec) return;
+    if (!grant.ok || !Number.isInteger(grant.generation)) {
+      fail(rec, grant.error || '麦克风不可用');
+      return;
+    }
+    rec.generation = grant.generation;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true,
+    } });
+    if (capture !== rec) { stream.getTracks().forEach(track => track.stop()); return; }
+    rec.stream = stream;
+    for (const track of stream.getTracks()) track.onended = () => fail(rec, '麦克风已断开');
+    rec.ctx = new AudioContext({ sampleRate: 16000 });
+    rec.source = rec.ctx.createMediaStreamSource(stream);
+    rec.processor = rec.ctx.createScriptProcessor(1024, 1, 1);
+    rec.processor.onaudioprocess = segmenter(rec);
+    rec.source.connect(rec.processor);
+    rec.processor.connect(rec.ctx.destination);
+    await rec.ctx.resume();
+    if (capture !== rec) return;
+    rec.started = opened = true;
+    render();
+  } catch { fail(rec, '无法录音，请检查设备和麦克风权限'); }
+}
+
+$('mic').onclick = () => capture ? control(api.mute) : start();
+$('fresh').onclick = () => control(api.fresh);
+$('stop').onclick = () => control(api.stop);
+$('expand').onclick = () => control(api.expand);
+const unsubscribe = api.onState(snapshot => {
+  state = snapshot;
+  if (!state.mic || state.approval) release();
+  render();
+});
+window.addEventListener('pagehide', () => { unsubscribe(); release(); }, { once: true });
+api.ready().catch(() => { localError = '连接失败，请展开主窗口'; render(); });
+</script>
+</body>
+</html>

@@ -34,7 +34,7 @@ import {
 } from './truncate-session.js';
 import { clampToWorkArea } from './window-fit.js';
 import { SupervisorAgent, type SupervisorPanelState } from './supervisor-controller.js';
-import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
+import { closeAllRecoveryLogs, compactRecoveryLogs, deleteRecoveryLog, mobileRecoveryPage, readRecoveryAsync, recoveryLog, type RecoveryAttachment, type RecoveryEnvelope, type RecoveryLog, type RecoverySnapshot } from './recovery-log.js';
 import { compactedHistorySummary, seedBranchRecovery, type HistoryItem } from './transcript-view.js';
 import { tMain } from './i18n/main.js';
 import { DesktopActivityTracker } from './desktop-activity.js';
@@ -2991,9 +2991,68 @@ function mobileServerFor(): MobileServer {
         tasks: state.tasks as unknown as MobileTaskSummary[],
         selectedTaskId: state.selectedTaskId ?? null,
       }),
-      openTask: async (taskId) => {
+      openTask: async (taskId, page?: 'latest' | 'older', before = 0) => {
         const task = taskById(taskId);
         if (!task) return null;
+        if (page) {
+          const running = task.status === 'running' || task.status === 'waiting';
+          // 正数是日志字节，普通负数是归约后的日志下标。磁盘历史使用独立区间，
+          // 避免翻页时因恢复日志存在而切回日志。边界检查留到下一页，不拖慢首屏。
+          const disk = -0x100000000;
+          const checkHistory = task.sessionId ? disk : 0;
+          let latest: RecoverySnapshot | null = null;
+          let turns = page === 'latest' ? 5 : 4;
+          if (page === 'latest' || before > 0) {
+            const result = await mobileRecoveryPage(recoveryRoot(), task.id, running, page === 'latest' ? 0 : before);
+            if (result) {
+              const count = result.recovery.items.filter(item => item.kind === 'user').length;
+              if (page === 'older' || count >= turns || !checkHistory || result.before) {
+                return { task, ...result, before: result.before || checkHistory };
+              }
+              latest = result.recovery;
+              turns -= count;
+            }
+            if (page === 'older') return { task, history: [], before: checkHistory };
+          }
+          const project = workspaceForTask(task);
+          const fromLog = page === 'older' && before > disk && before < 0;
+          const recovery = fromLog ? await readRecoveryAsync(recoveryRoot(), task.id, running) : null;
+          const history = !fromLog && project ? sessionHistory(project, task.sessionId) : [];
+          const items = recovery?.items ?? history;
+          let end = items.length;
+          if ((latest || (page === 'older' && before === disk)) && history.length) {
+            // 接管的会话只有后半段写进恢复日志。按连续用户轮次对齐，重叠部分以日志为准。
+            const log = latest ?? await readRecoveryAsync(recoveryRoot(), task.id, running);
+            const prompts = log?.items.flatMap(item => item.kind === 'user' ? [item.text.trim()] : []) ?? [];
+            const users = history.flatMap((item, index) => item.role === 'user' ? [{ index, text: item.text.trim() }] : []);
+            for (let i = Math.max(0, users.length - prompts.length); i < users.length; i++) {
+              if (users[i].text === prompts[0] && users.slice(i).every((user, j) => user.text === prompts[j])) {
+                end = users[i].index;
+                break;
+              }
+            }
+          } else if (page === 'older') {
+            end = Math.max(0, Math.min(end, fromLog ? -before : disk - before));
+          }
+          let start = end;
+          while (start > 0) {
+            const item = items[--start];
+            if (('kind' in item ? item.kind : item.role) === 'user' && --turns === 0) break;
+          }
+          const next = fromLog ? (-start || checkHistory) : (start ? disk - start : 0);
+          if (latest) {
+            const prefix: RecoverySnapshot['items'] = [];
+            for (const [index, item] of history.slice(start, end).entries()) {
+              if (item.role === 'user') prefix.push({ kind: 'user', text: item.text, attachments: item.attachments });
+              else if (item.role === 'assistant') prefix.push({ kind: 'text', text: item.text });
+              else if (item.role === 'tool') prefix.push({ kind: 'tool', id: `history-${start + index}`, name: item.name ?? '', args: item.arguments ?? '', output: item.text, done: true });
+              else prefix.push({ kind: 'notice', notice: { type: 'contextCompacted' } });
+            }
+            return { task, before: next, recovery: { ...latest, items: prefix.concat(latest.items) } };
+          }
+          return { task, before: next, history: history.slice(start, end),
+            recovery: recovery && { ...recovery, items: recovery.items.slice(start, end) } };
+        }
         return { ...await currentTaskWorkspace(task), projectName: workspaceForTask(task)?.name ?? '' };
       },
       sessions: (projectId) => {

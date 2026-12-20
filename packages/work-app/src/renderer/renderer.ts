@@ -386,11 +386,25 @@ declare global {
       embeddingAction: (action: EmbeddingAction, modelId?: string) => Promise<EmbeddingSettingsResult>;
       onEmbeddingProgress: (callback: (value: EmbeddingOperation | null) => void) => () => void;
       /** ── 语音输入（本地 ASR）── */
-      voiceStatus: () => Promise<VoiceStatus>;
+      judgeStatus: () => Promise<JudgeSettings>;
+      judgeSelect: (name: string) => Promise<{ ok: boolean; message?: string }>;
+      judgeDownload: () => Promise<{ ok: boolean; message?: string }>;
+      judgeCancel: () => Promise<{ ok: boolean; message?: string }>;
+      voiceStatus: () => Promise<VoiceStatus & { selected: string }>;
+      voiceOptions: () => Promise<{ selected: string; options: Array<{ name: string; model: string; host: string }> }>;
+      voiceSelect: (name: string) => Promise<{ ok: boolean; message?: string }>;
       voiceDownload: () => Promise<{ ok: boolean; cancelled?: boolean; message?: string; status: VoiceStatus }>;
       voiceCancelDownload: () => Promise<{ ok: boolean }>;
       voiceRemoveModel: () => Promise<{ ok: boolean; status: VoiceStatus }>;
-      voiceTranscribe: (payload: { samples: Float32Array; sampleRate: number }) => Promise<{ ok: boolean; text?: string; message?: string }>;
+      voiceTranscribe: (payload: { samples: Float32Array; sampleRate: number; selected: string }) => Promise<{ ok: boolean; text?: string; message?: string }>;
+      voiceCapabilities?: () => Promise<Array<{ name: string; enabled: boolean }>>;
+      voiceMark?: (name: string, enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
+      enterCapsule: (value: { preferences: ComposerPreferences; clientId: string }) => Promise<{ ok: boolean; error?: string; taskId?: string }>;
+      onCapsuleBound: (callback: (value: { taskId: string }) => void) => void;
+      onCapsuleExpand: (callback: (value: { taskId: string }) => void) => void;
+      updateCapsule: (value: CapsuleUpdate) => void;
+      onCapsuleClosed: (callback: () => void) => void;
+      onCapsuleSubmitted: (callback: (value: { taskId: string; text: string; running: boolean }) => void) => void;
       onVoiceProgress: (callback: (progress: VoiceProgress) => void) => () => void;
       listBranches: () => Promise<{ ok: boolean; message: string; current: string; branches: string[] }>;
       switchBranch: (branch: string) => Promise<{ ok: boolean; message: string; branch?: string }>;
@@ -502,6 +516,9 @@ function showInspectorBack(labelKey: LocaleKey, handler: () => void): void {
 }
 inspectorBack.addEventListener('click', () => { inspectorBackHandler?.(); });
 type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
+type CapsuleUpdate = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string };
+let capsuleBinding = '';
+let lastCapsuleState = '';
 /** 新建会话的默认权限偏好（设置页可改）；不传则默认权限。 */
 const DEFAULT_AUTO_APPROVE_KEY = 'mocode-default-auto-approve';
 function defaultAutoApprove(): boolean {
@@ -764,6 +781,7 @@ function renderStatus(next: AgentStatusState, options: { replay?: boolean } = {}
 function applyStatus(stream: TaskStream, viewing: boolean, next: AgentStatusState): void {
   stream.status = next;
   if (viewing) renderStatus(next);
+  if (viewing && capsuleBinding) syncCapsule();
 }
 
 /** 切语言后重画状态行（label 由 key 重算，detail / 计时起点保留）。 */
@@ -1342,6 +1360,7 @@ function showChangeHover(anchor: HTMLElement, file: ChangeSnapshotFile, pointer?
 
 /** 标题栏「N 个待处理」+ 当前任务横条的唯一写入口。 */
 function syncAttention(): void {
+  if (capsuleBinding) syncCapsule();
   const pending = pendingTasks(state?.tasks ?? []);
   // ── 标题栏徽章：跨任务的总数（窗口最外层，任何视图下都在）──
   attentionBadge.classList.toggle('hidden', pending.length === 0);
@@ -5289,6 +5308,11 @@ function summarizePrompt(prompt: string, maxWidth = 40): string {
 }
 /** 真正发起一轮 run：渲染用户气泡、起状态行、挂看门狗、发协议命令。 */
 function startRun(task: Task, prompt: string, batch: Attachment[]): void {
+  presentRun(task, prompt, batch);
+  sendTaskRun(task, prompt, batch);
+}
+
+function presentRun(task: Task, prompt: string, batch: Attachment[]): void {
   const stream = streamFor(task.id);
   // 新一轮与旧崩溃现场分开；历史未完成工具不会被显示成仍在执行。
   for (const item of stream.items) {
@@ -5317,7 +5341,6 @@ function startRun(task: Task, prompt: string, batch: Attachment[]): void {
   applyStatus(stream, viewing, busyStatus('starting', 'status.starting'));
   // 同时挂看门狗:好几秒可以，一直没有动静不行（见 armRunWatchdog）。
   armRunWatchdog(task.id);
-  sendTaskRun(task, prompt, batch);
 }
 
 function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
@@ -5327,6 +5350,25 @@ function sendTaskRun(task: Task, prompt: string, batch: Attachment[]): void {
     // 执行方式在**建任务时**就已写进任务记录（侧栏 Super Agent 入口传 executionMode），
     // 主进程按任务记录路由（见 main.ts 的 wantsSupervisor），这里不必也不该再传。
   });
+}
+
+function presentSteer(taskId: string, prompt: string, batch: Attachment[]): void {
+  const stream = streamFor(taskId);
+  stream.userRecords += 1;
+  // 引导打断的 ABORTED 工具属于上一轮，定格 DOM 和回放插入点。
+  stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length, textBlock: null };
+  stream.items.push({ kind: 'user', text: prompt, attachments: batch });
+  if (viewingTaskId() !== taskId) return;
+  finalizeTurn(activeAssistant);
+  const abandoned = activeAssistant;
+  activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
+  const bubble = addMessage('user', prompt, batch);
+  startAssistantTurn();
+  const sink = stream.steerSink;
+  if (sink) {
+    sink.bubble = bubble;
+    sink.turn = abandoned?.isConnected ? abandoned : null;
+  }
 }
 
 /** 运行中追加消息的投递方式；缺省 steer（与 Codex 的 Enter/Tab 同义）。 */
@@ -5388,26 +5430,7 @@ async function submit(delivery: RunDelivery = 'steer'): Promise<void> {
         stream.userRecords += 1;
         if (viewingTaskId() === task.id) renderComposerQueue();
       } else {
-        stream.userRecords += 1;
-        // 引导会立即打断本批工具：还没开始的调用随后以 ABORTED 补发（见 batch-interrupt.ts），
-        // 它们属于**上一轮**，所以在这里定格落点。turn 是上一轮的 DOM，insertAt 用来把
-        // stream.items 里的工具项插到 user 项之前 —— 两者都记，实时 DOM 与重放顺序才一致。
-        stream.steerSink = { bubble: null, turn: null, insertAt: stream.items.length, textBlock: null };
-        stream.items.push({ kind: 'user', text: prompt, attachments: batch });
-        if (viewingTaskId() === task.id) {
-          finalizeTurn(activeAssistant);
-          const abandoned = activeAssistant;
-          activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
-          const bubble = addMessage('user', prompt, batch);
-          startAssistantTurn();
-          const sink = stream.steerSink;
-          if (sink) {
-            sink.bubble = bubble;
-            // 旧轮还能用就直接续写它；被 finalizeTurn 当空轮收掉的（没说过话也没工具行）
-            // 不在这里补建 —— 真有无主的中断行时再补，免得平白多一条空署名。
-            sink.turn = abandoned?.isConnected ? abandoned : null;
-          }
-        }
+        presentSteer(task.id, prompt, batch);
       }
       window.mocode.send({
         type: 'run', id: task.id, prompt, sessionId: task.sessionId, attachments: batch, clientId: CLIENT_ID,
@@ -7930,8 +7953,11 @@ async function renderSettingsModelSection(): Promise<void> {
     return;
   }
 
-  let config: ModelConfig | null = null;
-  try { config = await window.mocode.getConfig(); } catch { /* 忽略 */ }
+  const [config, capabilities] = await Promise.all([
+    window.mocode.getConfig().catch(() => null),
+    window.mocode.voiceCapabilities?.().catch(() => null) ?? [],
+  ]);
+  if (settingsActiveSection !== 'model') return;
   const active = modelList.find((m) => m.isActive) ?? null;
   const activeProvider = config?.provider ?? active?.provider ?? '';
   const contextWindow = config?.contextWindow ?? (active?.contextWindow || null);
@@ -7974,7 +8000,39 @@ async function renderSettingsModelSection(): Promise<void> {
     </div>
   `;
 
+  const asr = new Map(capabilities?.map(({ name, enabled }) => [name, enabled] as const));
+  const chinese = getLang() === 'zh-CN';
+  const markError = chinese ? '无法更新语音识别标记' : 'Could not update the speech recognition flag';
+  if (!capabilities) showToast('error', chinese ? '无法加载语音识别标记' : 'Could not load speech recognition flags');
   settingsSection.querySelectorAll<HTMLButtonElement>('.settings-model').forEach((button) => {
+    const preset = button.dataset.model;
+    if (preset && asr.has(preset)) {
+      // 与模型切换按钮并列，避免点击 ASR 时切换聊天模型。
+      const label = document.createElement('label');
+      label.className = 'settings-row-actions';
+      label.title = chinese ? '标为语音识别模型，在语音设置中选择和测试' : 'Mark as a speech recognition model to select and test in Voice settings';
+      const toggle = document.createElement('input');
+      toggle.type = 'checkbox';
+      toggle.checked = asr.get(preset) === true;
+      toggle.setAttribute('aria-label', `${preset} · ASR`);
+      label.append(toggle, 'ASR');
+      button.after(label);
+      toggle.addEventListener('change', async () => {
+        const enabled = toggle.checked;
+        toggle.disabled = true;
+        try {
+          if (!window.mocode.voiceMark) throw new Error(markError);
+          const result = await window.mocode.voiceMark(preset, enabled);
+          if (!result.ok) {
+            toggle.checked = !enabled;
+            showToast('error', result.message || markError);
+          }
+        } catch {
+          toggle.checked = !enabled;
+          showToast('error', markError);
+        } finally { toggle.disabled = false; }
+      });
+    }
     button.addEventListener('click', async () => {
       const name = button.dataset.model;
       if (!name || button.classList.contains('active')) return;
@@ -9720,6 +9778,7 @@ const VOICE_MAX_MS = 60_000;
 let voiceProgress: VoiceProgress | null = null;
 /** 录音态：null = 空闲。 */
 let voiceRecorder: {
+  selected: string;
   ctx: AudioContext;
   stream: MediaStream;
   source: MediaStreamAudioSourceNode;
@@ -9822,7 +9881,7 @@ async function stopVoiceRecording(): Promise<void> {
   setVoiceButtonState('transcribing');
   voiceBusy = true;
   try {
-    const result = await window.mocode.voiceTranscribe({ samples, sampleRate: recorder.ctx.sampleRate || 16000 });
+    const result = await window.mocode.voiceTranscribe({ samples, sampleRate: recorder.ctx.sampleRate || 16000, selected: recorder.selected });
     if (!result.ok) showToast('error', result.message ?? t('voice.errTranscribe'));
     else if (!result.text) showToast('info', t('voice.empty'));
     else insertDictation(result.text);
@@ -9835,13 +9894,21 @@ async function stopVoiceRecording(): Promise<void> {
   }
 }
 
+let openingVoice = false;
 async function startVoiceRecording(): Promise<void> {
-  if (voiceBusy || voiceRecorder) return;
+  if (voiceBusy || voiceRecorder || openingVoice || capsuleBinding || capsuleButton.disabled) return;
+  openingVoice = true;
+  try { await acquireVoiceRecording(); } finally { openingVoice = false; }
+}
+
+async function acquireVoiceRecording(): Promise<void> {
   // 先确认模型就绪：没模型时连麦克风都别开，否则用户说完才看到报错。
   // 注意这里**不自动下载**——226MB 必须由用户在设置页里主动点「下载模型」。
+  let selected: string;
   try {
     const status = await window.mocode.voiceStatus();
-    if (!status.ready) {
+    selected = status.selected;
+    if (!selected && !status.ready) {
       showToast('error', t('voice.needModel'));
       openSettings('voice');
       return;
@@ -9878,7 +9945,7 @@ async function startVoiceRecording(): Promise<void> {
     void stopVoiceRecording().then(() => showToast('info', t('voice.tooLong', { seconds: String(VOICE_MAX_MS / 1000) })));
   }, VOICE_MAX_MS);
 
-  voiceRecorder = { ctx, stream, source, processor, chunks, startedAt: Date.now(), timer };
+  voiceRecorder = { selected, ctx, stream, source, processor, chunks, startedAt: Date.now(), timer };
   setVoiceButtonState('recording');
 }
 
@@ -9932,18 +9999,115 @@ function confirmVoiceDownload(): Promise<boolean> {
 }
 
 /** 「语音」分类：总开关 + 本地模型下载/删除。 */
+type JudgeSettings = {
+  ready: boolean; downloading: boolean; percent: number; label: string; bytes: number;
+  selected: string; options: Array<{ name: string; model: string; host: string }>;
+};
+
+async function renderJudgeSettings(block: HTMLElement, zh: boolean): Promise<void> {
+  const failed = zh ? '无法读取意图模型，请重试' : 'Unable to load Judge settings. Please retry.';
+  const data = await window.mocode.judgeStatus().catch(() => null);
+  const active = () => block.isConnected && settingsActiveSection === 'voice';
+  if (!active()) return;
+  if (!data) { block.textContent = failed; return; }
+  const { selected, options, label, bytes } = data;
+  const local = label || 'Qwen2.5-0.5B-Instruct INT8';
+  const missing = selected && !options.some(item => item.name === selected);
+  const warning = zh ? '胶囊识别到的候选文字（含闲聊）和简短任务上下文将发送给该供应商，可能产生费用。' : 'Candidate transcripts (including casual conversations) and brief capsule task context will be sent to this provider. Charges may apply.';
+  const hint = missing ? (zh ? '预设不可用，请重新选择' : 'Preset unavailable. Choose another model.') : selected ? warning :
+    (zh ? '下载后在本地判断指令，不会自动切换到云端。' : 'Download to classify commands locally. No automatic cloud fallback.');
+  block.innerHTML = `
+    <div class="settings-block-head"><b>${zh ? '胶囊意图判断模型（Judge）' : 'Capsule intent model (Judge)'}</b></div>
+    <div class="settings-list">
+      <label class="settings-row"><span class="settings-row-body">
+        <span class="settings-row-title">${zh ? '区分闲聊与任务指令，不切换语音识别或聊天模型' : 'Distinguish conversation from commands without changing speech or chat models'}</span>
+        <select class="field-input">
+          <option value="">${escapeHtml(local)} · ${zh ? '本地' : 'Local'}</option>
+          ${missing ? `<option disabled selected>${escapeHtml(selected)}</option>` : ''}
+          ${options.map(item => `<option value="${escapeHtml(item.name)}" ${item.name === selected ? 'selected' : ''}>${escapeHtml(`${item.name} · ${item.model} · ${item.host}`)}</option>`).join('')}
+        </select>
+        <span class="settings-row-sub">${escapeHtml(hint)}</span>
+      </span></label>
+      <div class="settings-row settings-readonly">
+        <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(local)} · ${formatBytes(bytes)}</span>
+          <span class="settings-row-sub" data-judge-progress></span>
+          <span class="settings-progress"><span class="settings-progress-bar"></span></span>
+        </span>
+        <span class="settings-row-actions"><button type="button" class="settings-action"></button></span>
+      </div>
+    </div>`;
+  const picker = block.querySelector('select')!;
+  const index = picker.selectedIndex;
+  picker.onchange = async () => {
+    const target = options.find(item => item.name === picker.value);
+    if (target && !window.confirm(`${target.model} · ${target.host}\n\n${warning}`)) {
+      picker.selectedIndex = index;
+      return;
+    }
+    picker.disabled = true;
+    const result = await window.mocode.judgeSelect(picker.value).catch(() => ({ ok: false, message: failed }));
+    if (!result.ok) showToast('error', result.message || failed);
+    if (active()) await renderJudgeSettings(block, zh);
+  };
+  const button = block.querySelector('button')!;
+  const progress = block.querySelector<HTMLElement>('.settings-progress')!;
+  const bar = progress.querySelector<HTMLElement>('.settings-progress-bar')!;
+  const caption = block.querySelector<HTMLElement>('[data-judge-progress]')!;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let revision = 0;
+  let downloading = false;
+  function update(value: JudgeSettings): void {
+    downloading = value.downloading;
+    const percent = Math.min(100, Math.max(0, Math.floor(value.percent)));
+    progress.style.display = downloading ? '' : 'none';
+    bar.style.width = `${percent}%`;
+    caption.textContent = downloading ? `${percent}%` : t(value.ready ? 'voice.modelReady' : 'voice.modelMissing');
+    button.style.display = value.ready && !downloading ? 'none' : '';
+    button.classList.toggle('primary', !downloading);
+    button.textContent = t(downloading ? 'voice.cancelDownload' : 'voice.download');
+    button.disabled = false;
+    if (downloading) timer = setTimeout(refresh, 800);
+  }
+  async function refresh(): Promise<void> {
+    if (!button.isConnected || !active()) return;
+    clearTimeout(timer);
+    const ticket = ++revision;
+    const value = await window.mocode.judgeStatus().catch(() => null);
+    if (revision !== ticket || !button.isConnected || !active()) return;
+    if (value) update(value);
+    else { caption.textContent = failed; button.disabled = false; }
+  }
+  button.onclick = async () => {
+    const cancel = downloading;
+    button.disabled = true;
+    ++revision;
+    clearTimeout(timer);
+    const request = cancel ? window.mocode.judgeCancel() : window.mocode.judgeDownload();
+    if (!cancel) update({ ...data!, downloading: true, percent: 0 });
+    const result = await request.catch(() => ({ ok: false, message: failed }));
+    if (!result.ok && result.message && button.isConnected) showToast('error', result.message);
+    await refresh();
+  };
+  update(data);
+}
+
 async function renderSettingsVoiceSection(): Promise<void> {
   if (!settingsSection) return;
-  let status: VoiceStatus = { ready: false, bytes: 0, dir: '', downloading: false };
-  try { status = await window.mocode.voiceStatus(); }
-  catch (error) { console.error('[voice] status', error); }
-  // 模型没下载就不允许开启：顺手把落盘的开关同步关掉，否则麦克风按钮会留在输入框边上，
-  // 用户点开只得到一句「模型未就绪」。删除模型后重进设置页也走这条路径收敛。
-  if (!status.ready && settingsState.voice === true) {
+  const zh = getLang() === 'zh-CN';
+  const loadError = zh ? '无法读取语音模型，请重试' : 'Unable to load speech models. Please retry.';
+  const data = await Promise.all([window.mocode.voiceStatus(), window.mocode.voiceOptions()]).catch(() => null);
+  if (settingsActiveSection !== 'voice') return;
+  if (!data) { settingsSection.textContent = loadError; return; }
+  const [status, { selected, options }] = data;
+  const remote = options.find(option => option.name === selected);
+  const available = selected ? !!remote : status.ready;
+  const missing = zh ? '预设不可用，请重新选择' : 'Preset unavailable. Choose another model.';
+  const warning = zh ? '普通录音和胶囊音频将发送到所选服务，可能产生费用。请确认模型支持 /audio/transcriptions。' : 'Dictation and capsule audio will be sent to the selected service. Charges may apply. Check that the model supports /audio/transcriptions.';
+  if (!available && settingsState.voice === true) {
     setVoiceEnabled(false);
     applyVoiceButtonVisibility();
   }
-  const enabled = settingsState.voice === true && status.ready;
+  const enabled = settingsState.voice === true && available;
   // 下载进度只在「确实在下载」时才有意义；进度本身由 work:voice-progress 推过来，
   // 这里先按主进程快照铺底，之后由订阅回调局部更新（不整页重绘，否则输入焦点会跳）。
   const percent = voiceProgress ? voiceProgress.percent : 0;
@@ -9956,10 +10120,21 @@ async function renderSettingsVoiceSection(): Promise<void> {
 
   settingsSection.innerHTML = `
     <div class="settings-block">
-      <div class="settings-block-head"><b>${t('voice.subtitle')}</b></div>
+      <div class="settings-block-head"><b>${zh ? '语音识别模型' : 'Speech recognition model'}</b></div>
       <div class="settings-list">
-        <button class="settings-row settings-toggle" data-setting="voice" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-disabled="${status.ready ? 'false' : 'true'}">
-          <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t('voice.enable'))}</span><span class="settings-row-sub">${escapeHtml(status.ready ? t('voice.enableHint') : t('voice.enableLocked'))}</span></span>
+        <label class="settings-row">
+          <span class="settings-row-body">
+            <span class="settings-row-title">${zh ? '普通录音与悬浮胶囊共用，不影响聊天模型' : 'For dictation and the capsule. Does not change your chat model.'}</span>
+            <select id="voice-preset" class="field-input">
+              <option value="">SenseVoice · ${zh ? '本地' : 'Local'}</option>
+              ${selected && !remote ? `<option disabled selected>${escapeHtml(selected)} · ${missing}</option>` : ''}
+              ${options.map(({ name, model, host }) => `<option value="${escapeHtml(name)}" ${name === selected ? 'selected' : ''}>${escapeHtml(`${name} · ${model} · ${host}`)}</option>`).join('')}
+            </select>
+            <span class="settings-row-sub">${remote ? `<strong>${escapeHtml(warning)}</strong>` : selected ? missing : zh ? '本地识别不上传音频。可在模型管理中添加 OpenAI 兼容转写模型。' : 'Local recognition keeps audio on this device. Add OpenAI-compatible transcription models in Models.'}</span>
+          </span>
+        </label>
+        <button class="settings-row settings-toggle" data-setting="voice" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-disabled="${available ? 'false' : 'true'}">
+          <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t('voice.enable'))}</span><span class="settings-row-sub">${escapeHtml(selected ? (remote ? (zh ? '在输入框旁显示麦克风按钮' : 'Show the microphone beside the composer') : missing) : status.ready ? t('voice.enableHint') : t('voice.enableLocked'))}</span></span>
           <span class="settings-switch" aria-hidden="true"></span>
         </button>
       </div>
@@ -9987,13 +10162,31 @@ async function renderSettingsVoiceSection(): Promise<void> {
         </div>
       </div>
     </div>
+    <div class="settings-block" data-judge-settings></div>
   `;
+  void renderJudgeSettings(settingsSection.querySelector<HTMLElement>('[data-judge-settings]')!, zh);
+
+  const picker = settingsSection.querySelector<HTMLSelectElement>('#voice-preset')!;
+  const previousIndex = picker.selectedIndex;
+  picker.addEventListener('change', async () => {
+    const target = options.find(item => item.name === picker.value);
+    if (target && !window.confirm(`${target.model} · ${target.host}\n\n${warning}`)) {
+      picker.selectedIndex = previousIndex;
+      return;
+    }
+    picker.disabled = true;
+    try {
+      const result = await window.mocode.voiceSelect(picker.value);
+      if (!result.ok) showToast('error', result.message || loadError);
+    } catch { showToast('error', loadError); }
+    if (picker.isConnected && settingsActiveSection === 'voice') await renderSettingsVoiceSection();
+  });
 
   settingsSection.querySelectorAll<HTMLButtonElement>('[data-setting]').forEach((button) => {
     button.addEventListener('click', async () => {
       // 模型未下载时开关是锁的：不弹「下载」对话框，只提示并留在当前页，
       // 因为用户此刻是来「开开关」不是来「下模型」，直接弹下载会把焦点抢走。
-      if (!status.ready) { showToast('info', t('voice.enableLocked'), 2200); return; }
+      if (!available) { showToast('info', selected ? missing : t('voice.enableLocked'), 2200); return; }
       // 语音开关是 work-app 自己的 UI 偏好，不能走 setSettings —— 那条路会写进
       // ~/.mocode/config，而那个文件里所有键都是 core 读的环境变量（写进去等于
       // 给 mocode 终端塞一个它不认识的键），且 setSettings 会顺带 restartAllAgents()。
@@ -11468,7 +11661,76 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
-window.mocode.onAgentEvent(handleAgentEvent);
+const capsuleButton = document.querySelector<HTMLButtonElement>('#capsule-enter')!;
+function capsuleSnapshot(): CapsuleUpdate | undefined {
+  const task = state?.tasks.find(item => item.id === capsuleBinding);
+  if (!task) return;
+  const stream = streams.get(task.id);
+  const approval = !!stream?.pendingApproval || supervisorApprovalShown?.taskId === task.id || task.status === 'waiting';
+  const running = isRunning(task.id) || task.status === 'running' || approval;
+  const status = approval ? t('status.approvalWait') : stream?.status?.label || statusText(task.status);
+  let summary: string | undefined;
+  if (!running && stream && task.status === 'completed') {
+    for (let i = stream.items.length - 1; i >= 0; i--) {
+      const item = stream.items[i];
+      if (item.kind === 'user') break;
+      if (item.kind === 'text') { summary = item.text.trim().slice(0, 120); break; }
+    }
+  }
+  return { taskId: task.id, running, approval, status, summary };
+}
+
+function syncCapsule(): void {
+  if (!capsuleBinding) return;
+  const snapshot = capsuleSnapshot();
+  if (!snapshot) return;
+  const key = JSON.stringify(snapshot);
+  if (key === lastCapsuleState) return;
+  lastCapsuleState = key;
+  window.mocode.updateCapsule(snapshot);
+}
+
+function releaseCapsule(): void {
+  capsuleBinding = '';
+  lastCapsuleState = '';
+  capsuleButton.disabled = false;
+}
+
+capsuleButton.addEventListener('click', async () => {
+  if (capsuleButton.disabled) return;
+  if (openingVoice || voiceBusy) {
+    showToast('info', t('composer.commandBusy')); return;
+  }
+  capsuleButton.disabled = true;
+  try {
+    if (voiceRecorder) await stopVoiceRecording();
+    const result = await window.mocode.enterCapsule({ clientId: CLIENT_ID, preferences: composerPreferencesFor('') });
+    if (!result.ok) throw new Error(result.error || '无法打开胶囊');
+    if (result.taskId && !capsuleBinding && capsuleButton.disabled) bindCapsule(result.taskId);
+  } catch (error) {
+    releaseCapsule();
+    showToast('error', error instanceof Error ? error.message : String(error));
+  }
+});
+function bindCapsule(taskId: string): void {
+  capsuleBinding = taskId;
+  lastCapsuleState = '';
+  syncCapsule();
+}
+window.mocode.onCapsuleBound(({ taskId }) => bindCapsule(taskId));
+window.mocode.onCapsuleExpand(({ taskId }) => { if (taskId) void jumpToPendingTask(taskId); });
+window.mocode.onCapsuleClosed(releaseCapsule);
+window.mocode.onCapsuleSubmitted(({ taskId, text, running }) => {
+  const task = state?.tasks.find(item => item.id === taskId);
+  if (!task || !text) return;
+  if (running) presentSteer(taskId, text, []);
+  else presentRun(task, text, []);
+  syncCapsule();
+});
+window.mocode.onAgentEvent((event) => {
+  handleAgentEvent(event);
+  if (capsuleBinding) syncCapsule();
+});
 // Super Agent 的编排投影：与逐条流式事件分两条通道（低频、整份快照，换任务即回放）。
 window.mocode.onSupervisorState((panel) => {
   // 只接受当前正在看的那个任务：切走后主子进程还会推旧任务的快照，
@@ -11476,9 +11738,15 @@ window.mocode.onSupervisorState((panel) => {
   const typed = panel as SupervisorPanelState | null;
   if (!typed?.taskId) return;
   applySupervisorPanel(typed);
-  if (typed.taskId === viewingTaskId()) syncSupervisorUi();
+  if (typed.taskId === viewingTaskId()) {
+    syncSupervisorUi();
+    syncCapsule();
+  }
 });
-window.mocode.onState((next) => updateState(next));
+window.mocode.onState((next) => {
+  updateState(next);
+  if (capsuleBinding) syncCapsule();
+});
 // 标题栏徽章 → 跳到「最久等待」的那个任务并把审批卡摆出来。
 // 主进程的系统通知被点击时也走同一条路径（见 handleAgentEvent 的 attention_open）。
 attentionBadge.addEventListener('click', () => { void jumpToPendingTask(); });

@@ -244,7 +244,16 @@ test('分支：更早轮次已压缩，仍能保留指定回答并排除下一�
 
 test('压缩前后重复输入：编辑、回滚、重生成与分支定位同一轮，分支再操作保持查询偏移', () => {
   const shown = ['继续', '继续', '继续'];
-  const base = () => record([{ role: 'system', content: 'system' }, { role: 'system', content: '# 会话摘要' }, ...turn('继续'), ...turn('继续')], shown);
+  const base = () =>
+    record(
+      [
+        { role: 'system', content: 'system' },
+        { role: 'system', content: '# 会话摘要' },
+        ...turn('继续'),
+        ...turn('继续'),
+      ],
+      shown,
+    );
   const rec = base();
   assert.equal(truncateSessionAtUser(rec, 1, MESSAGES, shown).ok, true);
   assert.equal(rec.history.length, 2);

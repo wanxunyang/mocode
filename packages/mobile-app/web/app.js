@@ -34,26 +34,79 @@ function initToken() {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
   const fromHash = hash.get('t');
   if (fromHash) {
-    localStorage.setItem('mocode-mobile-token', fromHash);
+    if (localStorage.getItem('mocode-mobile-token') !== fromHash) {
+      localStorage.removeItem('mobile:list');
+      localStorage.removeItem('mobile:turns');
+      localStorage.setItem('mocode-mobile-token', fromHash);
+    }
     history.replaceState(null, '', location.pathname);
   }
   state.token = fromHash || localStorage.getItem('mocode-mobile-token') || '';
 }
 
+// localStorage 已按来源隔离，同一地址换配对时也不能复用旧数据。
+function cached(key) {
+  try {
+    if (state.token && localStorage.getItem('mocode-mobile-token') === state.token) {
+      return JSON.parse(localStorage.getItem('mobile:' + key));
+    }
+  } catch { /* 存储不可用时只走网络 */ }
+}
+function remember(key, value) {
+  try {
+    if (state.token && localStorage.getItem('mocode-mobile-token') === state.token) {
+      localStorage.setItem('mobile:' + key, JSON.stringify(value));
+    }
+  } catch { /* 配额不足不影响在线会话 */ }
+}
+function cacheTurn(taskId, data) {
+  const items = data.recovery?.items?.length ? data.recovery.items : data.history || [];
+  let start = items.length;
+  let remaining = 5;
+  let budget = 199900;
+  for (let i = items.length - 1; i >= 0; i--) {
+    budget -= JSON.stringify(items[i]).length + 1;
+    if (budget < 0) break;
+    if ((items[i].kind ?? items[i].role) === 'user') {
+      start = i;
+      if (--remaining === 0) break;
+    }
+  }
+  const turns = (cached('turns') || []).filter(t => t.id !== taskId);
+  const entry = { id: taskId, recovery: Boolean(data.recovery?.items?.length), items: items.slice(start) };
+  if (items.length && JSON.stringify(entry).length < 200000) turns.unshift(entry);
+  remember('turns', turns.slice(0, 5));
+}
+let saveListTimer;
+let previewId = null;
+
 async function api(path, options) {
   const sep = path.includes('?') ? '&' : '?';
   const res = await fetch(`/api/${path}${sep}token=${encodeURIComponent(state.token)}`, options);
   if (res.status === 401) { setOnline(false); throw new Error('配对已失效，请在电脑上重新扫码'); }
+  if (!res.headers.get('content-type')?.includes('application/json')) throw new Error('无法连接电脑，请重连或重新扫码');
   return res.json();
 }
 
 function connect() {
   if (!state.token) { setOnline(false); return; }
   clearTimeout(state.reconnectTimer);
+  if (state.ws) {
+    state.ws.onclose = state.ws.onopen = state.ws.onmessage = null;
+    state.ws.close();
+  }
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(state.token)}`);
   state.ws = ws;
-  ws.onopen = () => { setOnline(true); void refreshVoiceStatus(); };
+  ws.onopen = () => {
+    setOnline(true);
+    void refreshVoiceStatus();
+    if (previewId) {
+      opening?.controller.abort();
+      opening = null;
+      void openTask(previewId);
+    }
+  };
   ws.onclose = () => {
     setOnline(false);
     state.reconnectTimer = setTimeout(connect, 2500);
@@ -62,7 +115,11 @@ function connect() {
   ws.onmessage = (event) => {
     let frame;
     try { frame = JSON.parse(event.data); } catch { return; }
-    if (frame.t === 'hello' || frame.t === 'state') applyBootstrap(frame.d);
+    if (frame.t === 'hello' || frame.t === 'state') {
+      applyBootstrap(frame.d);
+      clearTimeout(saveListTimer);
+      saveListTimer = setTimeout(() => remember('list', { device: state.device, projects: state.projects, tasks: state.tasks }), 100);
+    }
     else if (frame.t === 'agent-event') applyAgentEvent(frame.d);
     else if (frame.t === 'error') toast(frame.d?.message || '出错了');
   };
@@ -70,6 +127,8 @@ function connect() {
 
 function setOnline(online) {
   state.online = online;
+  $('reconnect').classList.toggle('hidden', online);
+  $('connection-note').textContent = state.tasks.length ? '连接中断 · 显示上次同步内容' : '正在连接电脑…';
   const pill = $('conn-pill');
   pill.textContent = online ? '在线' : '离线';
   pill.classList.toggle('offline', !online);
@@ -163,10 +222,70 @@ function renderHome() {
 }
 
 /* ── 会话 ── */
+let opening = null;
+let historyController = null;
+
+function scheduleOlder(taskId, before, signal) {
+  if (!before || signal.aborted) return;
+  const box = $('messages');
+  setTimeout(async () => {
+    if (signal.aborted) return;
+    try {
+      const data = await api(`task?id=${encodeURIComponent(taskId)}&page=older&before=${before}`, { signal });
+      if (signal.aborted) return;
+      if (!data.ok) throw new Error(data.message);
+      // 每页保留自己的工具详情监听，不改当前轮的流式渲染状态。
+      const group = el('div');
+      group.style.display = 'contents';
+      const older = new MoCodeRender.Conversation(group, { standaloneEdits: false });
+      if (data.recovery?.items?.length) older.loadRecovery(data.recovery.items);
+      else older.loadHistory(data.history || []);
+      const anchor = box.querySelector('.message, .thread-notice');
+      const top = anchor?.getBoundingClientRect().top;
+      box.prepend(group);
+      if (anchor) box.scrollTop += anchor.getBoundingClientRect().top - top;
+      scheduleOlder(taskId, data.before, signal);
+    } catch {
+      if (signal.aborted) return;
+      const retry = el('button', 'thread-notice');
+      retry.textContent = '重新加载更早的消息';
+      retry.onclick = () => { retry.remove(); scheduleOlder(taskId, before, signal); };
+      box.prepend(retry);
+    }
+  }, 150);
+}
 async function openTask(taskId) {
+  if (opening?.taskId === taskId) return;
+  historyController?.abort();
+  const controller = new AbortController();
+  historyController = controller;
+  opening = { taskId, controller };
+  const timer = setTimeout(() => controller.abort(), 30000);
+  // 加载完成前不绑定事件流，也不允许向上一个会话发送消息。
+  state.taskId = null;
+  state.taskMeta = state.tasks.find((task) => task.id === taskId);
+  const composer = document.querySelector('#chat .composer');
+  composer.classList.add('hidden');
+  $('approval').classList.add('hidden');
+  renderChatHeader();
+  showChat();
+  const status = el('div', 'thread-notice');
+  status.textContent = '正在加载会话…';
+  previewId = taskId;
+  const preview = cached('turns')?.find(t => t.id === taskId);
+  conv.clear();
+  if (preview) {
+    if (preview.recovery) conv.loadRecovery(preview.items);
+    else conv.loadHistory(preview.items);
+    status.textContent = '上次同步内容 · 正在刷新…';
+  }
+  $('messages').append(status);
+  $('messages').scrollTop = $('messages').scrollHeight;
   try {
-    const data = await api(`task?id=${encodeURIComponent(taskId)}`);
-    if (!data.ok) { toast(data.message || '打不开这个会话'); return; }
+    const data = await api(`task?id=${encodeURIComponent(taskId)}&page=latest`, { signal: controller.signal });
+    if (opening?.controller !== controller) return;
+    if (!data.ok) throw new Error(data.message || '打不开这个会话');
+    previewId = null;
     state.taskId = taskId;
     state.taskMeta = data.task;
     state.pendingApproval = null;
@@ -180,18 +299,29 @@ async function openTask(taskId) {
       conv.loadHistory(data.history || []);
     }
     state.running = Boolean(recovery?.running) || data.task.status === 'running' || data.task.status === 'waiting';
-    showChat();
+    composer.classList.remove('hidden');
     renderChatHeader();
     renderApproval();
     syncRunBanner(data.task);
     renderTasks();
-    // 开会话一律直达最新消息：回放是同步 DOM，但图片加载/折叠重排会再撑高，补两帧贴底。
+    // 首屏画完再发下一页；后续不强制贴底，避免打断用户上滑。
     const box = $('messages');
     box.scrollTop = box.scrollHeight;
-    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
-    setTimeout(() => { box.scrollTop = box.scrollHeight; }, 200);
+    requestAnimationFrame(() => scheduleOlder(taskId, data.before, controller.signal));
+    setTimeout(() => cacheTurn(taskId, data), 0);
   } catch (error) {
-    toast(error.message || '连接失败');
+    if (opening?.controller !== controller) return;
+    state.taskId = null;
+    composer.classList.add('hidden');
+    status.textContent = controller.signal.aborted ? '会话加载超时 ' : '无法同步会话，请检查电脑连接 '; 
+    const retry = el('button');
+    retry.textContent = '重新加载';
+    retry.onclick = () => void openTask(taskId);
+    status.append(retry);
+    if (!preview || !status.isConnected) $('messages').replaceChildren(status);
+  } finally {
+    clearTimeout(timer);
+    if (opening?.controller === controller) opening = null;
   }
 }
 
@@ -203,7 +333,11 @@ function renderChatHeader() {
 }
 
 function showChat() { $('home').classList.add('hidden'); $('chat').classList.remove('hidden'); }
-function showHome() { state.taskId = null; $('chat').classList.add('hidden'); $('home').classList.remove('hidden'); $('chat-title').textContent = state.selectedProject ? (state.projects.find((p) => p.id === state.selectedProject)?.name || '空间') : '全部任务'; $('chat-sub').textContent = state.device || ''; renderHome(); }
+function showHome() {
+  previewId = null;
+  historyController?.abort();
+  opening = null;
+  state.taskId = null; $('chat').classList.add('hidden'); $('home').classList.remove('hidden'); $('chat-title').textContent = state.selectedProject ? (state.projects.find((p) => p.id === state.selectedProject)?.name || '空间') : '全部任务'; $('chat-sub').textContent = state.device || ''; renderHome(); }
 
 function syncRunBanner(task) {
   const running = task && (task.status === 'running' || task.status === 'waiting');
@@ -467,6 +601,11 @@ function boot() {
     $('hero-sub').textContent = '请在电脑上打开「手机接入」，扫码配对这台设备';
     setOnline(false);
   }
+  $('retry-link').onclick = connect;
+  if (nativeBridge()?.rescan) {
+    $('scan-link').classList.remove('hidden');
+    $('scan-link').onclick = () => nativeBridge().rescan();
+  }
   $('menu-btn').addEventListener('click', openDrawer);
   $('drawer-close').addEventListener('click', closeDrawer);
   $('scrim').addEventListener('click', closeDrawer);
@@ -482,7 +621,6 @@ function boot() {
     event.target.value = '';
   });
   $('mic-btn').addEventListener('click', () => void toggleMic());
-  void refreshVoiceStatus();
   const input = $('input');
   input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 120)}px`; });
   input.addEventListener('keydown', (event) => {
@@ -491,7 +629,7 @@ function boot() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && (!state.ws || state.ws.readyState !== WebSocket.OPEN)) connect();
   });
-  renderSpaces(); renderTasks(); renderHome();
+  applyBootstrap(cached('list') || {});
   connect();
 }
 

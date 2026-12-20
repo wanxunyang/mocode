@@ -5,6 +5,7 @@ plugins {
 android {
     namespace 'com.mocode.mobile'
     compileSdk 37
+    sourceSets.main.assets.srcDir '../../web'
 
     defaultConfig {
         applicationId 'com.mocode.mobile'

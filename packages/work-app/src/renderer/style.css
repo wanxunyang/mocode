@@ -197,6 +197,14 @@ textarea:focus-visible, input:focus-visible { outline-offset: 0; }
 /* 顶栏字标。syncTitleBarOverlay 从 .titlebar-brand-text
    取窗口按钮的 symbol 色,而且 gap/字重这些排版仍挂在这个容器上。 */
 /* 双重显式声明,即使将来谁在 titlebar 里再嵌一层 span 也仍然是 sans。 */
+#capsule-enter {
+  -webkit-app-region: no-drag; display: inline-flex; align-items: center; gap: 6px;
+  font: inherit; color: var(--text-default); cursor: pointer; margin-left: 6px;
+  padding: 4px 10px; border-radius: 16px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  background: color-mix(in srgb, var(--surface-app) 75%, transparent);
+}
+#capsule-enter:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+#capsule-enter:disabled { cursor: wait; opacity: .6; }
 .titlebar-brand-text {
   font-weight: 500;
   line-height: 1;

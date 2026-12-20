@@ -679,6 +679,63 @@ export function readRecovery(root: string, taskId: string, running = false): Rec
 }
 
 /** 异步读：IO 交给 libuv 线程池，逐行解析，主线程不被落盘日志卡住。主进程走这个。 */
+// 手机从尾部按用户轮次向前读。before 为上一页首行字节位置，不受后续追加影响。
+export async function mobileRecoveryPage(root: string, taskId: string, running: boolean, before = 0) {
+  const file = recoveryFile(root, taskId);
+  const handle = await open(file, 'r').catch(() => null);
+  if (!handle) return null;
+  try {
+    const { size } = await handle.stat();
+    const end = before || size;
+    if (end > size || end <= 0) return null;
+    const floor = Math.max(0, end - FULL_READ_MAX_BYTES);
+    let pos = end;
+    const pageSize = before ? 4 : 5;
+    let turns = pageSize;
+    let start = floor;
+    const chunks: Buffer[] = [];
+    let carry = Buffer.alloc(0);
+    outer: while (pos > floor) {
+      const block = Buffer.allocUnsafe(Math.min(pos - floor, 65536));
+      pos -= block.length;
+      if ((await handle.read(block, 0, block.length, pos)).bytesRead !== block.length) return null;
+      chunks.push(block);
+      // 只拼跨块行，定位到完整行首后才解码。
+      const lines = carry.length ? Buffer.concat([block, carry]) : block;
+      let right = lines.length;
+      while (right > 0) {
+        const left = lines.lastIndexOf(10, right - 1) + 1;
+        if (!left && pos > 0) break;
+        const text = lines.toString('utf8', left, right);
+        right = left - 1;
+        if (!/"type"\s*:\s*"(user|truncate|regenerate|dropUser)"/.test(text)) continue;
+        let entry: unknown;
+        try { entry = JSON.parse(text); } catch { continue; }
+        if (!validEntry(entry) || entry.type === 'event') continue;
+        // 编辑依赖全局用户序号，改走完整归约再按条目分页。
+        if (entry.type !== 'user') { turns = Infinity; continue; }
+        if (--turns === 0) { start = pos + left; break outer; }
+      }
+      carry = lines.subarray(0, Math.max(0, right));
+    }
+    if (start === floor && floor > 0) start = floor + chunks[chunks.length - 1].indexOf(10) + 1;
+    const scanner = makeScanner();
+    const bytes = Buffer.concat(chunks.reverse());
+    for (const line of bytes.toString('utf8', start - pos).split('\n')) scanner.scan(line);
+    const recovery = buildSnapshot(scanner.done(), running);
+    if (!recovery) return null;
+    if (!before && turns === Infinity) {
+      let split = recovery.items.length;
+      let remaining = pageSize;
+      while (split > 0 && remaining > 0) {
+        if (recovery.items[--split].kind === 'user') remaining--;
+      }
+      if (split > 0) return { recovery: { ...recovery, items: recovery.items.slice(split) }, before: -split };
+    }
+    return { recovery, before: turns === 0 ? start : 0 };
+  } finally { await handle.close(); }
+}
+
 export async function readRecoveryAsync(root: string, taskId: string, running = false): Promise<RecoverySnapshot | null> {
   let file: string;
   try { file = recoveryFile(root, taskId); } catch { return null; }

@@ -194,3 +194,7 @@ button { font: inherit; border: 0; background: none; cursor: pointer; color: inh
 .remote-field input { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font: inherit; color: var(--ink); background: var(--card); }
 
 .toast { position: fixed; left: 50%; bottom: calc(90px + var(--safe-b)); transform: translateX(-50%); background: rgba(20,20,30,.88); color: #fff; font-size: 13px; padding: 9px 16px; border-radius: 999px; z-index: 50; max-width: 86vw; }
+.reconnect { display:flex; align-items:center; gap:8px; flex:none; padding:8px 12px; background:#fff5e4; color:#804309; font-size:13px; }
+.reconnect span { flex:1; }
+.reconnect button { padding:10px; border-radius:10px; font-weight:600; color:inherit; background:#fff; }
+#scan-link { color:white; background:#874709; }

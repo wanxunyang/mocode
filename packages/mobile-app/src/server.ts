@@ -29,6 +29,16 @@ export interface MobileTaskSummary {
   executionMode?: string; plan?: { title: string; done: number; total: number; allDone: boolean };
 }
 
+function listFrame(data: Partial<MobileBootstrap>) {
+  return {
+    device: data.device, workspaces: data.workspaces,
+    projects: data.projects?.map(({ id, name }) => ({ id, name })),
+    tasks: data.tasks?.map(({ id, projectId, title, status, updatedAt, plan }) => ({
+      id, projectId, title, status, updatedAt, plan: plan && { done: plan.done, total: plan.total },
+    })),
+  };
+}
+
 export interface MobileBootstrap {
   device: string;
   projects: { id: string; name: string; root: string }[];
@@ -41,7 +51,7 @@ export interface MobileBootstrap {
 export interface MobileBridgeHost {
   bootstrap(): MobileBootstrap;
   /** 打开任务：任务记录 + 会话历史 + 恢复快照（currentTaskWorkspace）。 */
-  openTask(taskId: string): Promise<Record<string, unknown> | null>;
+  openTask(taskId: string, page?: 'latest' | 'older', before?: number): Promise<Record<string, unknown> | null>;
   /** 某空间的历史会话元数据（listProjectSessions）。 */
   sessions(projectId: string): unknown[];
   createTask(title: string, projectId?: string): { task: MobileTaskSummary };
@@ -188,7 +198,7 @@ export class MobileServer {
   /** 宿主事件广播：channel 为 'agent-event' | 'state'。 */
   broadcast(channel: string, payload: unknown): void {
     if (!this.clients.size) return;
-    const frame = JSON.stringify({ t: channel, d: payload });
+    const frame = JSON.stringify({ t: channel, d: channel === 'state' ? listFrame(payload as MobileBootstrap) : payload });
     for (const client of this.clients) {
       if (client.readyState === client.OPEN) client.send(frame);
     }
@@ -238,7 +248,7 @@ export class MobileServer {
           this.clients.add(client);
           client.on('close', () => this.clients.delete(client));
           client.on('message', (raw) => this.handleClientMessage(client, String(raw)));
-          client.send(JSON.stringify({ t: 'hello', d: this.options.host.bootstrap() }));
+          client.send(JSON.stringify({ t: 'hello', d: listFrame(this.options.host.bootstrap()) }));
         });
       });
       // 优先复用上次端口（手机地址不失效）；被占用时回退系统分配，不能让服务起不来。
@@ -277,7 +287,7 @@ export class MobileServer {
         return;
       }
       if (message.t === 'refresh') {
-        client.send(JSON.stringify({ t: 'state', d: this.options.host.bootstrap() }));
+        client.send(JSON.stringify({ t: 'state', d: listFrame(this.options.host.bootstrap()) }));
       }
     } catch (error) {
       client.send(JSON.stringify({ t: 'error', d: { message: error instanceof Error ? error.message : String(error) } }));
@@ -310,7 +320,10 @@ export class MobileServer {
     }
     if (req.method === 'GET' && url.pathname === '/api/task') {
       const taskId = url.searchParams.get('id') ?? '';
-      const opened = await host.openTask(taskId);
+      const page = url.searchParams.get('page');
+      const before = Number(url.searchParams.get('before'));
+      const opened = await host.openTask(taskId, page === 'latest' || page === 'older' ? page : undefined,
+        Number.isSafeInteger(before) ? before : 0);
       if (!opened) { this.json(res, 404, { ok: false, message: 'task not found' }); return; }
       this.json(res, 200, { ok: true, ...opened });
       return;

@@ -6,7 +6,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
+import android.webkit.WebResourceResponse;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
     private WebView webView;
     private LinearLayout offlineView;
     private ValueCallback<Uri[]> fileCallback;
-    private boolean loadedOnce;
+    private volatile String pageOrigin;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
@@ -66,15 +66,30 @@ public class MainActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
-            public void onPageStarted(WebView view, String url, Bitmap favicon) {
-                loadedOnce = false;
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return true; // 仅允许应用主动加载配对页，不把原生桥暴露给外部网页。
             }
 
             @Override
-            public void onPageFinished(WebView view, String url) {
-                loadedOnce = true;
-                offlineView.setVisibility(View.GONE);
-                webView.setVisibility(View.VISIBLE);
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                String origin = uri.getScheme() + "://" + uri.getAuthority();
+                String path = uri.getPath();
+                if (!origin.equals(pageOrigin) || path == null) return null;
+                if (!request.isForMainFrame() && path.startsWith("/api/")) return null;
+                String asset = path.equals("/") ? "index.html" : path.substring(1);
+                switch (asset) {
+                    case "index.html": case "app.js": case "style.css":
+                    case "shared/conversation.js": case "shared/conversation.css":
+                        String mime = asset.endsWith(".js") ? "application/javascript" :
+                                asset.endsWith(".css") ? "text/css" : "text/html";
+                        try {
+                            return new WebResourceResponse(mime, "UTF-8", getAssets().open(asset));
+                        } catch (java.io.IOException e) {
+                            runOnUiThread(MainActivity.this::showOffline);
+                        }
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", null);
             }
 
             @Override
@@ -142,14 +157,19 @@ public class MainActivity extends Activity {
         }
         offlineView.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
-        // ngrok 免费域名对浏览器 UA 会先出拦截提示页；带这个头直达页面（官方支持，对局域网地址无副作用）。
-        java.util.Map<String, String> headers = new java.util.HashMap<>();
-        headers.put("ngrok-skip-browser-warning", "1");
-        webView.loadUrl(url, headers);
+        Uri target = Uri.parse(url);
+        if (!("https".equals(target.getScheme()) || "http".equals(target.getScheme()))
+                || target.getHost() == null || !"/".equals(target.getPath())) {
+            showOffline();
+            return;
+        }
+        pageOrigin = target.getScheme() + "://" + target.getAuthority();
+        // 同一电脑换 token 时也重新初始化页面，而不只是触发 hashchange。
+        webView.loadUrl(pageOrigin + "/?launch=" + System.nanoTime() + "#" + target.getEncodedFragment());
     }
 
     private void showOffline() {
-        if (loadedOnce) return; // 页面已渲染过：WS 断线由页面自己重连，不弹原生页。
+        ((Button) findViewById(R.id.retry)).setText("重新连接");
         webView.setVisibility(View.GONE);
         offlineView.setVisibility(View.VISIBLE);
         TextView title = findViewById(R.id.offline_title);
@@ -239,7 +259,6 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void rescan() {
             runOnUiThread(() -> {
-                Pairing.clear(MainActivity.this);
                 startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN);
             });
         }

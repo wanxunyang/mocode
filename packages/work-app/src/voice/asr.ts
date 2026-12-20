@@ -19,7 +19,7 @@
  *     之后每次识别都崩。所以只在完整校验通过后才 rename 成正式文件名。
  */
 
-import { app } from 'electron';
+import { isMainThread, workerData } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, createWriteStream } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
@@ -60,6 +60,9 @@ export interface VoiceDownloadProgress {
 }
 
 export function voiceModelDir(): string {
+  // Electron 的 app 只在主线程可用；识别线程使用主进程传入的模型目录快照。
+  if (!isMainThread) return workerData.modelDir;
+  const { app } = require('electron') as typeof import('electron');
   return path.join(app.getPath('userData'), 'models', 'sense-voice');
 }
 
