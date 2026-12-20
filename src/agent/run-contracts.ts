@@ -131,6 +131,8 @@ export interface AgentRunOptions {
   onToolOutcome?: (tool: string, args: Record<string, unknown>, outcome: ToolOutcome) => void;
   /** 仅关闭面向用户的开场与正文展示；通用执行纪律仍由 subAgentMode 保留。 */
   suppressOpeningAnalysis?: boolean;
+  /** 仅在消费最新消息后读取，允许文字引导恢复普通模式。 */
+  isCapsuleVoice?: () => boolean;
   suppressSessionState?: boolean;
   /** 子代理使用同一内核、独立工作面；每一步末尾重申最短可靠路径。 */
   subAgentMode?: boolean;

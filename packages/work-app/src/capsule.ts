@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CapsuleSpeech } from './voice/capsule-speech.js';
 
-type Snapshot = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string };
+type Snapshot = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string; history?: { role: string; text: string }[] };
 type Entry = { clientId: string; preferences: { mode: string; autoApprove: boolean } };
 type Task = { id: string; sessionId?: string; status: string };
 const renderer = fileURLToPath(new URL('./renderer/', import.meta.url));
@@ -15,6 +15,7 @@ export function installCapsule(host: {
   main(): BrowserWindow | null | undefined;
   bind(fresh: boolean): Task;
   lookup(id: string): Task | undefined;
+  question(id: string): { id: string; title: string; options: string[] } | undefined;
   send(value: Record<string, unknown>): void;
   hideActivity(): void;
   voice: import('./voice/remote.js').VoiceSelection;
@@ -36,41 +37,84 @@ export function installCapsule(host: {
     let id = host.bind(false).id;
     let ready = false, cancelled = false, closed = false;
     let snapshot: Snapshot = { taskId: id, approval: false, running: false, status: 'MoCode Live' };
-    let mic = false, caption = '', error = '';
+    let mic = false, caption = '', error = '', showHistory = false;
     const current = () => !closed && host.lookup(id)?.id === id;
-    const waiting = () => snapshot.approval || host.lookup(id)?.status === 'waiting';
-    const running = () => snapshot.running || host.lookup(id)?.status === 'running' || waiting();
+    const question = () => host.question(id);
+    let lastQuestion = question(), boundary = Date.now();
+    const waiting = () => !question() && host.lookup(id)?.status === 'waiting';
+    const running = () => !!question() || snapshot.running || host.lookup(id)?.status === 'running' || waiting();
     const paint = () => {
       if (!ready || closed || contents.isDestroyed()) return;
-      contents.send('capsule:state', { mic, error, caption: caption || snapshot.summary || '',
-        running: running(), approval: waiting(), status: cancelled ? '正在停止…' : snapshot.status });
+      const q = question();
+      if (q !== lastQuestion) {
+        boundary = Date.now(); pending = ''; lastQuestion = q;
+      }
+      const history = showHistory && phase === 'ready' ? snapshot.history ?? [] : undefined;
+      const height = (q && phase === 'ready' ? 212 : 76) + (history ? 284 : 0);
+      if (win.getSize()[1] !== height) win.setSize(width, height);
+      contents.send('capsule:state', { mic, error, phase, history, question: phase === 'ready' ? q : undefined, caption: caption || snapshot.summary || '',
+        running: running(), approval: waiting(),
+        status: cancelled ? '正在停止…' : snapshot.status });
     };
     contents.session.setPermissionCheckHandler((wc, permission, _origin, details) =>
       !closed && mic && wc === contents && permission === 'media' && details.mediaType === 'audio');
     contents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
       callback(!closed && mic && wc === contents && permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio');
     });
-    let previous = '', pending = '', pendingUntil = 0;
+    let previous = '', goal = '', pending = '', pendingUntil = 0;
+    let lastAt: number | undefined;
+    let recent: string[] = [];
+    let phase: 'loading' | 'ready' | 'failed' = 'loading';
+    const lifetime = new AbortController();
+    function modelFailed() {
+      if (closed) return;
+      phase = 'failed';
+      speech.mute();
+      host.judge.release();
+      paint();
+    }
+    async function prepare() {
+      phase = 'loading'; paint();
+      try {
+        await host.judge.warmup(lifetime.signal, modelFailed);
+        if (!closed && phase === 'loading') { phase = 'ready'; paint(); }
+      } catch { modelFailed(); }
+    }
     let gate = new AbortController();
     let queue = Promise.resolve();
     function resetJudge() {
       gate.abort();
       gate = new AbortController();
-      queue = Promise.resolve();
       pending = '';
-      host.judge.release();
     }
-    async function route(raw: string, signal: AbortSignal) {
-      if (signal.aborted || !current() || cancelled || waiting()) return;
-      if (/^[嗯啊呃哦噢唔诶\s\p{P}]+$/u.test(raw)) { caption = ''; return paint(); }
+    function answer(q: NonNullable<ReturnType<typeof question>>, text: string) {
+      if (q !== question() || cancelled || phase !== 'ready') return { ok: false };
+      const ordinal = text.trim().match(/^第([一二三四1234])(?:个|项|种)?[。！!]?$/u);
+      const index = ordinal ? Number(ordinal[1]) || '一二三四'.indexOf(ordinal[1]) + 1 : 0;
+      const option = q.options[index - 1] ?? q.options.find(x => x === text);
+      host.send({ type: 'approval', id, approvalId: q.id, action: option ? 'selected' : 'submitted', value: option ?? text });
+      return { ok: true };
+    }
+    async function route(raw: string, signal: AbortSignal, startedAt: number) {
+      const q = question();
+      if (startedAt <= boundary || signal.aborted || !current() || cancelled || waiting()) return;
+      if (/^[嗯啊呃哦噢唔诶\s\p{P}]+$/u.test(raw)) return;
       const text = pending && Date.now() < pendingUntil ? `${pending} ${raw}` : raw;
       pending = '';
       const wasRunning = running();
-      caption = '正在判断…'; paint();
-      const decision = await host.judge.decide(text, wasRunning, previous, snapshot.status, signal);
+      const taskId = id;
+      const decision = await host.judge.decide(text, wasRunning, previous, snapshot.status, lifetime.signal, {
+        taskId, taskState: wasRunning ? 'running' : 'idle',
+        currentAction: (snapshot.summary || snapshot.status).slice(0,160),
+        pendingQuestion: q && [q.title, ...q.options].join(' · ').slice(0, 480),
+        currentGoal: goal, lastAcceptedInstruction: previous.slice(-160),
+        recentAcceptedMessages: recent.slice(), lastInteractionAt: lastAt,
+      });
       const task = host.lookup(id);
-      if (signal.aborted || closed || !task || task.id !== id || cancelled || waiting()) return;
+      if (startedAt <= boundary || q !== question() || signal.aborted || closed || !task || task.id !== taskId || cancelled || waiting() || wasRunning !== running()) return;
+      if (decision === '0') return;
       caption = '';
+      if (q && (decision === '1' || decision === '2')) { answer(q, text); return; }
       switch (decision) {
         case '1':
           if (wasRunning || running()) { caption = '当前任务进行中，新任务未提交'; return paint(); }
@@ -87,18 +131,20 @@ export function installCapsule(host: {
       try {
         host.send({ type: 'user_message', id });
         main.webContents.send('capsule:submitted', { taskId: id, text, running: wasRunning });
-        host.send({ type: 'run', id, sessionId: task.sessionId, prompt: text, attachments: [], clientId: entry.clientId,
+        host.send({ type: 'run', capsuleVoice: true, id, sessionId: task.sessionId, prompt: text, attachments: [], clientId: entry.clientId,
           mode: entry.preferences.mode, autoApprove: entry.preferences.autoApprove });
+        if (!wasRunning) { goal = text.slice(0, 240); recent = []; }
+        recent = [...recent.slice(-2), text.slice(-160)];
+        lastAt = Date.now();
         previous = text;
         caption = `已提交 · ${text}`;
       } catch { speech.mute(); error = '发送结果未知，请展开核对'; }
       paint();
     }
-    const speech = new CapsuleSpeech(text => {
+    const speech = new CapsuleSpeech((text, _generation, startedAt) => {
       const { signal } = gate;
-      queue = queue.then(() => route(text, signal)).catch(() => {
-        if (signal.aborted) return;
-        speech.mute(); error = 'Judge 判断失败，未执行，请检查模型'; paint();
+      queue = queue.then(() => route(text, signal, startedAt)).catch(() => {
+        if (!closed && phase === 'ready') modelFailed();
       });
     }, (label, message, listening) => {
       if (!listening && !message.startsWith('已暂停收音') && !message.startsWith('积压转写完成')) resetJudge();
@@ -111,6 +157,8 @@ export function installCapsule(host: {
       clearTimeout(timeout);
       active = undefined;
       resetJudge();
+      lifetime.abort();
+      host.judge.release();
       speech.dispose();
       // closed 回调中 BrowserWindow 已销毁，不能再访问 main.webContents。
       if (!main.isDestroyed()) {
@@ -142,22 +190,35 @@ export function installCapsule(host: {
     }
     function action(value: Record<string, unknown>) {
       if (!current()) { close(); return { ok: false }; }
+      if (phase !== 'ready' && !['ready','retry','close','mute'].includes(String(value.type))) return { ok: false };
       switch (value.type) {
+        case 'retry':
+          if (phase === 'failed') void prepare();
+          break;
         case 'ready':
           if (ready) break;
           clearTimeout(timeout);
           ready = true;
           host.hideActivity();
           win.showInactive();
-          paint();
+          void prepare();
           break;
+        case 'answer': {
+          const q = question();
+          if (!q || q.id !== value.id || typeof value.option !== 'string' || !q.options.includes(value.option)) return { ok: false };
+          return answer(q, value.option);
+        }
+        case 'close': close(); break;
+        case 'history': showHistory = !showHistory; paint(); break;
         case 'expand':
+          if (!waiting()) return { ok: false };
           main.webContents.send('capsule:expand', { taskId: id });
           close(); break;
         case 'fresh':
           if (running() || cancelled) return { ok: false, error: '请先停止当前胶囊任务' };
           speech.mute();
-          previous = '';
+          previous = goal = '';
+          recent = []; lastAt = undefined;
           id = host.bind(true).id;
           snapshot = { taskId: id, running: false, approval: false, status: '新胶囊会话' };
           main.webContents.send('capsule:bound', { taskId: id });

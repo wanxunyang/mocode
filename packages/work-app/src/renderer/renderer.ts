@@ -516,7 +516,7 @@ function showInspectorBack(labelKey: LocaleKey, handler: () => void): void {
 }
 inspectorBack.addEventListener('click', () => { inspectorBackHandler?.(); });
 type ComposerPreferences = { mode: HostMode; autoApprove: boolean };
-type CapsuleUpdate = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string };
+type CapsuleUpdate = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string; history: { role: string; text: string }[] };
 let capsuleBinding = '';
 let lastCapsuleState = '';
 /** 新建会话的默认权限偏好（设置页可改）；不传则默认权限。 */
@@ -10021,85 +10021,15 @@ async function renderJudgeSettings(block: HTMLElement, zh: boolean): Promise<voi
   const active = () => block.isConnected && settingsActiveSection === 'voice';
   if (!active()) return;
   if (!data) { block.textContent = failed; return; }
-  const { selected, options, label, bytes } = data;
-  const local = label || 'Qwen2.5-0.5B-Instruct INT8';
-  const missing = selected && !options.some(item => item.name === selected);
-  const warning = zh ? '胶囊识别到的候选文字（含闲聊）和简短任务上下文将发送给该供应商，可能产生费用。' : 'Candidate transcripts (including casual conversations) and brief capsule task context will be sent to this provider. Charges may apply.';
-  const hint = missing ? (zh ? '预设不可用，请重新选择' : 'Preset unavailable. Choose another model.') : selected ? warning :
-    (zh ? '下载后在本地判断指令，不会自动切换到云端。' : 'Download to classify commands locally. No automatic cloud fallback.');
+  const hint = data.ready
+    ? (zh ? '已找到本地微调权重 · 使用 CUDA 判断执行、停止或忽略。' : 'Fine-tuned weights found · Uses CUDA to execute, stop or ignore.')
+    : (zh ? '不可用：未找到本地 Jev 环境或微调权重。魔搭下载待发布。' : 'Unavailable: local Jev runtime or fine-tuned weights missing. ModelScope release pending.');
   block.innerHTML = `
     <div class="settings-block-head"><b>${zh ? '胶囊意图判断模型（Judge）' : 'Capsule intent model (Judge)'}</b></div>
-    <div class="settings-list">
-      <label class="settings-row"><span class="settings-row-body">
-        <span class="settings-row-title">${zh ? '区分闲聊与任务指令，不切换语音识别或聊天模型' : 'Distinguish conversation from commands without changing speech or chat models'}</span>
-        <select class="field-input">
-          <option value="">${escapeHtml(local)} · ${zh ? '本地' : 'Local'}</option>
-          ${missing ? `<option disabled selected>${escapeHtml(selected)}</option>` : ''}
-          ${options.map(item => `<option value="${escapeHtml(item.name)}" ${item.name === selected ? 'selected' : ''}>${escapeHtml(`${item.name} · ${item.model} · ${item.host}`)}</option>`).join('')}
-        </select>
-        <span class="settings-row-sub">${escapeHtml(hint)}</span>
-      </span></label>
-      <div class="settings-row settings-readonly">
-        <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(local)} · ${formatBytes(bytes)}</span>
-          <span class="settings-row-sub" data-judge-progress></span>
-          <span class="settings-progress"><span class="settings-progress-bar"></span></span>
-        </span>
-        <span class="settings-row-actions"><button type="button" class="settings-action"></button></span>
-      </div>
-    </div>`;
-  const picker = block.querySelector('select')!;
-  const index = picker.selectedIndex;
-  picker.onchange = async () => {
-    const target = options.find(item => item.name === picker.value);
-    if (target && !window.confirm(`${target.model} · ${target.host}\n\n${warning}`)) {
-      picker.selectedIndex = index;
-      return;
-    }
-    picker.disabled = true;
-    const result = await window.mocode.judgeSelect(picker.value).catch(() => ({ ok: false, message: failed }));
-    if (!result.ok) showToast('error', result.message || failed);
-    if (active()) await renderJudgeSettings(block, zh);
-  };
-  const button = block.querySelector('button')!;
-  const progress = block.querySelector<HTMLElement>('.settings-progress')!;
-  const bar = progress.querySelector<HTMLElement>('.settings-progress-bar')!;
-  const caption = block.querySelector<HTMLElement>('[data-judge-progress]')!;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let revision = 0;
-  let downloading = false;
-  function update(value: JudgeSettings): void {
-    downloading = value.downloading;
-    const percent = Math.min(100, Math.max(0, Math.floor(value.percent)));
-    progress.style.display = downloading ? '' : 'none';
-    bar.style.width = `${percent}%`;
-    caption.textContent = downloading ? `${percent}%` : t(value.ready ? 'voice.modelReady' : 'voice.modelMissing');
-    button.style.display = value.ready && !downloading ? 'none' : '';
-    button.classList.toggle('primary', !downloading);
-    button.textContent = t(downloading ? 'voice.cancelDownload' : 'voice.download');
-    button.disabled = false;
-    if (downloading) timer = setTimeout(refresh, 800);
-  }
-  async function refresh(): Promise<void> {
-    if (!button.isConnected || !active()) return;
-    clearTimeout(timer);
-    const ticket = ++revision;
-    const value = await window.mocode.judgeStatus().catch(() => null);
-    if (revision !== ticket || !button.isConnected || !active()) return;
-    if (value) update(value);
-    else { caption.textContent = failed; button.disabled = false; }
-  }
-  button.onclick = async () => {
-    const cancel = downloading;
-    button.disabled = true;
-    ++revision;
-    clearTimeout(timer);
-    const request = cancel ? window.mocode.judgeCancel() : window.mocode.judgeDownload();
-    if (!cancel) update({ ...data!, downloading: true, percent: 0 });
-    const result = await request.catch(() => ({ ok: false, message: failed }));
-    if (!result.ok && result.message && button.isConnected) showToast('error', result.message);
-    await refresh();
-  };
-  update(data);
+    <div class="settings-list"><div class="settings-row settings-readonly">
+      <span class="settings-row-body"><span class="settings-row-title">Jev 0.8B · ${zh ? '本地微调版' : 'Local fine-tune'}</span>
+        <span class="settings-row-sub">${hint}</span></span>
+    </div></div>`;
 }
 
 async function renderSettingsVoiceSection(): Promise<void> {
@@ -10110,10 +10040,7 @@ async function renderSettingsVoiceSection(): Promise<void> {
   if (settingsActiveSection !== 'voice') return;
   if (!data) { settingsSection.textContent = loadError; return; }
   const [status, { selected, options }] = data;
-  const remote = options.find(option => option.name === selected);
-  const available = selected ? !!remote : status.ready;
-  const missing = zh ? '预设不可用，请重新选择' : 'Preset unavailable. Choose another model.';
-  const warning = zh ? '普通录音和胶囊音频将发送到所选服务，可能产生费用。请确认模型支持 /audio/transcriptions。' : 'Dictation and capsule audio will be sent to the selected service. Charges may apply. Check that the model supports /audio/transcriptions.';
+  const available = status.ready;
   if (!available && settingsState.voice === true) {
     setVoiceEnabled(false);
     applyVoiceButtonVisibility();
@@ -10136,16 +10063,14 @@ async function renderSettingsVoiceSection(): Promise<void> {
         <label class="settings-row">
           <span class="settings-row-body">
             <span class="settings-row-title">${zh ? '普通录音与悬浮胶囊共用，不影响聊天模型' : 'For dictation and the capsule. Does not change your chat model.'}</span>
-            <select id="voice-preset" class="field-input">
-              <option value="">SenseVoice · ${zh ? '本地' : 'Local'}</option>
-              ${selected && !remote ? `<option disabled selected>${escapeHtml(selected)} · ${missing}</option>` : ''}
-              ${options.map(({ name, model, host }) => `<option value="${escapeHtml(name)}" ${name === selected ? 'selected' : ''}>${escapeHtml(`${name} · ${model} · ${host}`)}</option>`).join('')}
+            <select id="voice-preset" class="field-input" ${busy ? 'disabled' : ''}>
+              ${options.map(({ name, host }) => `<option value="${escapeHtml(name)}" ${name === selected ? 'selected' : ''}>SenseVoice · ${escapeHtml(host)}</option>`).join('')}
             </select>
-            <span class="settings-row-sub">${remote ? `<strong>${escapeHtml(warning)}</strong>` : selected ? missing : zh ? '本地识别不上传音频。可在模型管理中添加 OpenAI 兼容转写模型。' : 'Local recognition keeps audio on this device. Add OpenAI-compatible transcription models in Models.'}</span>
+            <span class="settings-row-sub">${zh ? '仅选择 SenseVoice 下载源。音频只在本机识别，不上传。' : 'Select a SenseVoice download source. Audio stays on this device.'}</span>
           </span>
         </label>
         <button class="settings-row settings-toggle" data-setting="voice" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-disabled="${available ? 'false' : 'true'}">
-          <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t('voice.enable'))}</span><span class="settings-row-sub">${escapeHtml(selected ? (remote ? (zh ? '在输入框旁显示麦克风按钮' : 'Show the microphone beside the composer') : missing) : status.ready ? t('voice.enableHint') : t('voice.enableLocked'))}</span></span>
+          <span class="settings-row-body"><span class="settings-row-title">${escapeHtml(t('voice.enable'))}</span><span class="settings-row-sub">${escapeHtml(status.ready ? t('voice.enableHint') : t('voice.enableLocked'))}</span></span>
           <span class="settings-switch" aria-hidden="true"></span>
         </button>
       </div>
@@ -10178,13 +10103,7 @@ async function renderSettingsVoiceSection(): Promise<void> {
   void renderJudgeSettings(settingsSection.querySelector<HTMLElement>('[data-judge-settings]')!, zh);
 
   const picker = settingsSection.querySelector<HTMLSelectElement>('#voice-preset')!;
-  const previousIndex = picker.selectedIndex;
   picker.addEventListener('change', async () => {
-    const target = options.find(item => item.name === picker.value);
-    if (target && !window.confirm(`${target.model} · ${target.host}\n\n${warning}`)) {
-      picker.selectedIndex = previousIndex;
-      return;
-    }
     picker.disabled = true;
     try {
       const result = await window.mocode.voiceSelect(picker.value);
@@ -10197,7 +10116,7 @@ async function renderSettingsVoiceSection(): Promise<void> {
     button.addEventListener('click', async () => {
       // 模型未下载时开关是锁的：不弹「下载」对话框，只提示并留在当前页，
       // 因为用户此刻是来「开开关」不是来「下模型」，直接弹下载会把焦点抢走。
-      if (!available) { showToast('info', selected ? missing : t('voice.enableLocked'), 2200); return; }
+      if (!available) { showToast('info', t('voice.enableLocked'), 2200); return; }
       // 语音开关是 work-app 自己的 UI 偏好，不能走 setSettings —— 那条路会写进
       // ~/.mocode/config，而那个文件里所有键都是 core 读的环境变量（写进去等于
       // 给 mocode 终端塞一个它不认识的键），且 setSettings 会顺带 restartAllAgents()。
@@ -11688,7 +11607,15 @@ function capsuleSnapshot(): CapsuleUpdate | undefined {
       if (item.kind === 'text') { summary = item.text.trim().slice(0, 120); break; }
     }
   }
-  return { taskId: task.id, running, approval, status, summary };
+  const history: CapsuleUpdate['history'] = [];
+  for (const item of stream?.items.slice(-80) ?? []) {
+    if (item.kind === 'user' || item.kind === 'text') {
+      if (item.text.trim()) history.push({ role: item.kind, text: item.text.slice(-4000) });
+    } else if (item.kind === 'tool') {
+      history.push({ role: 'tool', text: `${item.name} · ${item.done ? '已结束' : '执行中…'}` });
+    } else if (item.kind === 'error') history.push({ role: 'error', text: item.message.slice(0, 400) });
+  }
+  return { taskId: task.id, running, approval, status, summary, history };
 }
 
 function syncCapsule(): void {

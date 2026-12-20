@@ -28,8 +28,7 @@ import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 
-/** 模型来源。主站优先，国内镜像兜底（实测镜像对 tokens.txt 可用，对 226MB 的 onnx 时有不稳）。 */
-const MODEL_HOSTS = ['https://huggingface.co', 'https://hf-mirror.com'];
+import { voiceSources } from './remote.js';
 const MODEL_REPO = 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09';
 
 /** 必需文件 + 期望最小体积（用于识别「下了一半的残file」）。 */
@@ -146,16 +145,13 @@ async function downloadFile(
   name: string,
   onProgress: (progress: VoiceDownloadProgress) => void,
   abort: DownloadAbort,
+  hostIndex: number,
 ): Promise<void> {
   const target = requiredFilePath(name);
   const partPath = `${target}.part`;
-  const encodedRepo = MODEL_REPO;
-  let lastError: unknown = null;
-
-  for (let hostIndex = 0; hostIndex < MODEL_HOSTS.length; hostIndex += 1) {
-    if (abort.cancelled) throw new Error('cancelled');
-    const sourceUrl = `${MODEL_HOSTS[hostIndex]}/${encodedRepo}/resolve/main/${name}`;
-    try {
+  if (abort.cancelled) throw new Error('cancelled');
+  const sourceUrl = `https://${voiceSources[hostIndex].host}/${MODEL_REPO}/resolve/main/${name}`;
+  try {
       const resolved = await resolveDownload(sourceUrl, hostIndex);
       await new Promise<void>((resolve, reject) => {
         const req = httpsRequest(resolved.url, { method: 'GET' }, (res) => {
@@ -194,14 +190,11 @@ async function downloadFile(
       const expected = MODEL_FILES.find((file) => file.name === name)?.minBytes ?? 1;
       if (statSync(partPath).size < expected) throw new Error(`incomplete download (${statSync(partPath).size} bytes)`);
       renameSync(partPath, target);
-      return;
-    } catch (error) {
-      lastError = error;
-      if (abort.cancelled) throw new Error('cancelled');
-      try { unlinkSync(partPath); } catch { /* 不存在就算了 */ }
-    }
+  } catch (error) {
+    try { unlinkSync(partPath); } catch { /* 不存在就算了 */ }
+    if (abort.cancelled) throw new Error('cancelled');
+    throw error;
   }
-  throw lastError instanceof Error ? lastError : new Error('download failed');
 }
 
 /**
@@ -210,7 +203,10 @@ async function downloadFile(
  */
 export async function downloadVoiceModel(
   onProgress: (progress: VoiceDownloadProgress) => void,
+  source: string = voiceSources[0].name,
 ): Promise<VoiceModelStatus> {
+  const hostIndex = voiceSources.findIndex(item => item.name === source);
+  if (hostIndex < 0) throw new Error('无效的语音模型下载源');
   if (activeDownload) throw new Error('already downloading');
   const abort: DownloadAbort = { cancelled: false };
   activeDownload = abort;
@@ -218,7 +214,7 @@ export async function downloadVoiceModel(
     mkdirSync(voiceModelDir(), { recursive: true });
     for (const { name } of MODEL_FILES) {
       if (existsSync(requiredFilePath(name)) && voiceModelStatus().ready) break;
-      await downloadFile(name, onProgress, abort);
+      await downloadFile(name, onProgress, abort, hostIndex);
     }
     return voiceModelStatus();
   } finally {

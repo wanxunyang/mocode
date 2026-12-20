@@ -12,9 +12,6 @@ type Result = { generation: number; segmentId: number; text: string | null };
 export class CapsuleSpeech {
   private worker?: Worker;
   private modelDir?: string;
-  private remote?: import('./remote.js').RemoteVoice;
-  private abort?: AbortController;
-  private queue = Promise.resolve();
   private disposed = false;
   private generation = 0;
   private nextId = 1;
@@ -23,26 +20,22 @@ export class CapsuleSpeech {
   private pending: Segment[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private text = '';
+  private startedAt = 0;
   private lastVoice = 0;
   private deadline = 0;
 
   constructor(
-    private readonly onText: (text: string, generation: number) => void,
+    private readonly onText: (text: string, generation: number, startedAt: number) => void,
     private readonly onState: (caption: string, error: string, mic: boolean) => void,
   ) {}
 
-  open(remote?: import('./remote.js').RemoteVoice): number {
+  open(_localOnly?: undefined): number {
     if (this.disposed) throw new Error('胶囊已关闭');
     if (this.draining) throw new Error('请等待转写完成');
-    if (this.modelDir || this.remote) return this.generation;
-    if (remote) {
-      this.remote = remote;
-      this.abort = new AbortController();
-    } else {
-      const { ready, dir } = voiceModelStatus();
-      if (!ready) throw new Error('请先在设置中下载本地语音模型');
-      this.modelDir = dir;
-    }
+    if (this.modelDir) return this.generation;
+    const { ready, dir } = voiceModelStatus();
+    if (!ready) throw new Error('请先在设置中下载本地语音模型');
+    this.modelDir = dir;
     const generation = ++this.generation;
     this.onState('', '', true);
     return generation;
@@ -74,10 +67,6 @@ export class CapsuleSpeech {
     const worker = this.worker;
     this.worker = undefined;
     this.modelDir = undefined;
-    this.abort?.abort();
-    this.abort = undefined;
-    this.remote = undefined;
-    this.queue = Promise.resolve();
     worker?.postMessage({ type: 'close' });
     clearTimeout(this.timer);
     this.speaking = undefined;
@@ -90,7 +79,7 @@ export class CapsuleSpeech {
 
   accept(payload: Record<string, unknown>): boolean {
     const { type, generation, segmentId, samples, sampleRate, startedAt, endedAt } = payload;
-    if ((!this.modelDir && !this.remote) || generation !== this.generation || this.draining) return false;
+    if (!this.modelDir || generation !== this.generation || this.draining) return false;
     if (typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt <= 0) return false;
     if (type === 'speech') {
       this.speaking = startedAt;
@@ -109,19 +98,7 @@ export class CapsuleSpeech {
     this.speaking = undefined;
     this.pending.push({ segmentId, startedAt, endedAt });
     try {
-      const remote = this.remote;
-      if (remote && this.abort) {
-        const signal = this.abort.signal;
-        this.queue = this.queue.then(async () => {
-          if (signal.aborted) return;
-          const text = await remote(samples, sampleRate, signal);
-          if (!signal.aborted) this.decoded({ generation, segmentId, text });
-        }).catch(error => {
-          if (!signal.aborted) this.close(error instanceof Error ? error.message : '远端转写失败');
-        });
-      } else {
-        (this.worker ?? this.startWorker()).postMessage({ generation, segmentId, samples, sampleRate });
-      }
+      (this.worker ?? this.startWorker()).postMessage({ generation, segmentId, samples, sampleRate });
     } catch {
       this.close('语音片段未发送，请重新开麦');
       return false;
@@ -133,8 +110,8 @@ export class CapsuleSpeech {
   }
 
   private progress(): void {
-    const label = this.text ? `待合并 · ${this.text}` : '转写中…';
-    this.onState(label, this.draining ? `已暂停收音，剩余 ${this.pending.length} 段` : '', !this.draining);
+    // 转写草稿只交给 Jev；正常收音不刷新胶囊，避免闲聊覆盖已提交的指令。
+    if (this.draining) this.onState('', `已暂停收音，剩余 ${this.pending.length} 段`, false);
   }
 
   private decoded(result: Result): void {
@@ -147,7 +124,7 @@ export class CapsuleSpeech {
     if (text && !/^[\s\p{P}]+$/u.test(text)) {
       if (this.text && (segment.startedAt > this.lastVoice + JOIN_MS || Date.now() >= this.deadline)) this.flush();
       if (result.generation !== this.generation) return;
-      if (!this.text) this.deadline = Date.now() + LIMIT_MS;
+      if (!this.text) { this.startedAt = segment.startedAt; this.deadline = Date.now() + LIMIT_MS; }
       if (/[a-z0-9]$/i.test(this.text) && /^[a-z0-9]/i.test(text)) this.text += ' ';
       this.text += text;
       this.lastVoice = segment.endedAt;
@@ -158,7 +135,6 @@ export class CapsuleSpeech {
       return;
     }
     if (this.text || this.pending.length) this.progress();
-    else this.onState('未识别到文字', '', true);
     this.schedule();
   }
 
@@ -178,6 +154,6 @@ export class CapsuleSpeech {
     clearTimeout(this.timer);
     const text = this.text;
     this.text = '';
-    if (text) this.onText(text, this.generation);
+    if (text) this.onText(text, this.generation, this.startedAt);
   }
 }

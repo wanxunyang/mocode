@@ -1677,10 +1677,19 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   if (event === 'run_started') { task.status = 'running'; if (typeof payload.sessionId === 'string') task.sessionId = payload.sessionId; }
   if (event === 'approval_requested') {
     task.status = 'waiting';
+    if (task.id.startsWith('capsule-')) {
+      capsuleQuestions.delete(task.id);
+      if (payload.kind === 'ask_human' && payload.allowCustom === true && typeof payload.approvalId === 'string' && payload.approvalId && typeof payload.title === 'string') {
+        capsuleQuestions.set(task.id, { id: payload.approvalId, title: payload.title, options: Array.isArray(payload.options) ? payload.options.map(String) : [] });
+      }
+      capsule?.refresh();
+    }
     // 审批 / 提问的标题就是「它在等什么」，直接放进通知体，用户不点开也大致知道要答什么。
     notifyNeedsAttention(task, String(payload.title ?? '').trim());
   }
   // 邮件回复先答了：任务已不再卡在等待确认上，侧栏/提醒条要跟着回到运行态。
+  if (['run_started','run_aborted','run_failed','run_completed'].includes(event ?? '') ||
+      (event === 'approval_resolved' && capsuleQuestions.get(task.id)?.id === payload.approvalId)) capsuleQuestions.delete(task.id);
   if (event === 'approval_resolved') {
     task.status = 'running';
     notifiedWaitingTasks.delete(task.id);
@@ -1752,6 +1761,7 @@ function describeHostStartFailure(cause: unknown): string {
 }
 
 import { installCapsule } from './capsule.js';
+const capsuleQuestions = new Map<string, { id: string; title: string; options: string[] }>();
 let capsule: ReturnType<typeof installCapsule> | undefined;
 let activityBar: BrowserWindow | undefined;
 const desktopActivity = new DesktopActivityTracker((activity) => {
@@ -2898,6 +2908,15 @@ async function handleAgentSend(value: Record<string, unknown>): Promise<void> {
   if (!agent) { reportTaskError(id, tMain('main.task.notRunning')); return; }
   const { regenerate: _regenerate, userIndex: _userIndex, ...rest } = value;
   const command: Record<string, unknown> = { ...rest, id };
+  const question = capsuleQuestions.get(id);
+  if (value.type === 'approval' && question && question.id === value.approvalId) {
+    capsuleQuestions.delete(id);
+    task.status = 'running';
+    const resolved = { type: 'event', event: 'approval_resolved', requestId: id, payload: { approvalId: question.id } };
+    recordRecoveryEvent(id, resolved);
+    pushRenderer('work:agent-event', resolved);
+    broadcastState();
+  }
   void agent.send(command as HostCommand);
 }
 
@@ -3135,14 +3154,14 @@ function capsuleTask(fresh: boolean): TaskRecord {
 
 import { VoiceJudge } from './voice/judge.js';
 function installIpc(): void {
-  const voice = new VoiceSelection(path.join(app.getPath('userData'), 'voice-selection.json'), modelsDir());
+  const voice = new VoiceSelection(path.join(app.getPath('userData'), 'voice-selection.json'));
   capsule = installCapsule({
     judge: new VoiceJudge(modelsDir(), () => windowRef, () => capsule?.mute()),
     voice,
     main: () => windowRef, bind: capsuleTask, lookup: id => {
       const task = taskById(id);
       return task && !task.projectId && id.startsWith('capsule-') ? task : undefined;
-    }, send: handleAgentSend,
+    }, send: handleAgentSend, question: id => capsuleQuestions.get(id),
     hideActivity: () => { activityBar?.destroy(); activityBar = undefined; },
   });
   ipcMain.handle('work:get-state', () => state);
@@ -4158,12 +4177,11 @@ function installIpc(): void {
     if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame || typeof name !== 'string') return { ok: false };
     try {
       voice.select(name);
-      capsule?.mute();
       return { ok: true };
-    } catch { return { ok: false, message: '无法保存语音模型，请检查预设是否存在' }; }
+    } catch { return { ok: false, message: '无法保存语音模型下载源' }; }
   });
   ipcMain.handle('work:voice-status', () => ({
-    selected: voice.selected,
+    selected: '', // 识别固定本地；下载源仅由 voice-options 返回。
     ...voiceModelStatus(),
     downloading: isDownloading(),
   }));
@@ -4172,7 +4190,7 @@ function installIpc(): void {
     try {
       const status = await downloadVoiceModel((progress: VoiceDownloadProgress) => {
         pushRenderer('work:voice-progress', progress);
-      });
+      }, voice.selected);
       // 下载完立刻预热：recognizer 构建要 1–2s（加载 onnxruntime + 226MB 权重），
       // 放在用户第一次按住麦克风时说这句话才建，第一句必然卡顿。
       warmUpRecognizer();
@@ -4196,20 +4214,13 @@ function installIpc(): void {
   // 同步解码放在 setImmediate 外面会卡住主进程消息循环 → 用 Promise 包一层不够，
   // 必须让出事件循环再跑，否则下载进度/窗口重绘会在识别的几百毫秒里冻住。
   ipcMain.handle('work:voice-transcribe', async (event, payload: { samples?: Float32Array; sampleRate?: number; selected?: string }) => {
-    if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame || (payload?.selected ?? '') !== voice.selected) {
+    if (event.sender !== windowRef?.webContents || event.senderFrame !== event.sender.mainFrame || (payload?.selected ?? '') !== '') {
       return { ok: false, message: '语音模型已切换，请重新录音' };
     }
     const samples = payload?.samples;
     const sampleRate = Number(payload?.sampleRate ?? 16000);
     if (!(samples instanceof Float32Array) || samples.length === 0) {
       return { ok: false, message: tMain('voice.errNoAudio') };
-    }
-    if (payload.selected) {
-      try {
-        const remote = voice.resolve();
-        if (!remote) return { ok: false, message: '请重新选择语音模型' };
-        return { ok: true, text: await remote(samples, sampleRate) };
-      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : '远端转写失败' }; }
     }
     const status = voiceModelStatus();
     if (!status.ready) return { ok: false, message: tMain('voice.errNoModel') };

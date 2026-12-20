@@ -1197,6 +1197,54 @@ test('R17: 无 memoryTail 时请求里不出现该段(零注入)', async () => {
   }
 });
 
+test('胶囊语音首轮和引导直接调用工具，不要求开场', async () => {
+  const sent: string[] = [];
+  let steer = false;
+  __setChatCreateImpl(async (body) => {
+    const messages = (body as unknown as { messages: ChatMessage[] }).messages;
+    sent.push(String(messages.at(-1)?.content));
+    steer = sent.length === 1;
+    return sseStream([
+      steer
+        ? {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call-live',
+                  function: { name: 'read_file', arguments: '{"path":"package.json","limit":1}' },
+                },
+              ],
+            },
+          }
+        : { delta: { content: 'done' } },
+    ]);
+  });
+  try {
+    const history: ChatMessage[] = [{ role: 'system', content: 'sys' }];
+    await runAgentCore({
+      history,
+      userInput: '查看文件',
+      isCapsuleVoice: () => true,
+      hooks: {},
+      drainUserMessages: () => {
+        if (!steer) return [];
+        steer = false;
+        return ['只看第一行'];
+      },
+      permissionPrompt: async () => ({ action: 'cancelled' as const }),
+    });
+    assert.equal(sent.length, 2);
+    for (const prompt of sent) {
+      assert.match(prompt, /## Live voice/);
+      assert.doesNotMatch(prompt, /## Opening analysis|## Steering opening/);
+    }
+    assert.doesNotMatch(JSON.stringify(history), /## Live voice/);
+  } finally {
+    __setChatCreateImpl(null);
+  }
+});
+
 test('Opening analysis 与 Silent work 互斥:step 0 只前者,step≥1 只后者(且都不落进 history)', async () => {
   // 捕获两次模型请求，验证开场和静默提示各自在需要时注入。
   //   ① step 0 只有 Opening analysis;

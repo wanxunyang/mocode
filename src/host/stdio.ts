@@ -105,6 +105,7 @@ let activeRun: {
   id: string;
   controller: AbortController;
   pending: Array<string | ContentPart[]>;
+  pendingVoice?: boolean;
   autoApprove: boolean;
 } | null = null;
 /**
@@ -595,6 +596,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       return;
     }
     activeRun.pending.push(inputForRun(command));
+    activeRun.pendingVoice = command.capsuleVoice === true && command.id.startsWith('capsule-');
     queryHistory.push(command.prompt);
     // 立即打断正在跑的工具批次：这批工具是为旧要求跑的，用户刚改了方向就该让路。
     // 被打断的工具以 ABORTED 终态回灌（配对不破，本轮不取消），下一步开头取走这条补充。
@@ -645,6 +647,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       memoryEnabled && isTurnRecallEnabled()
         ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
+    let capsuleVoice = command.capsuleVoice === true && command.id.startsWith('capsule-');
     const executeTurn = () =>
       runtime().run({
         turn: 'new',
@@ -653,7 +656,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         userInput,
         // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
         continueFromHistory: true,
+        isCapsuleVoice: () => capsuleVoice,
         drainUserMessages: () => {
+          if (activeRun?.pending.length) capsuleVoice = activeRun.pendingVoice === true;
           // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。
           return activeRun?.pending.splice(0) ?? [];
         },

@@ -31,6 +31,17 @@ button:hover { filter: brightness(1.18); }
 button:active { transform: scale(.96); }
 button:focus-visible { outline: 2px solid white; }
 button:disabled { cursor: default; opacity: .6; }
+#question { margin: 4px 8px; padding: 10px 15px; max-height: 128px; overflow: auto; background: #171e28; border-radius: 18px; overflow-wrap: anywhere; }
+#question button { margin: 6px 4px 0 0; max-width: 100%; height: auto; padding: 7px 10px; white-space: normal; }
+#close, #toggle { width: 32px; padding: 0; border-radius: 50%; border: 1px solid #ffffff24; font: 20px/1 system-ui; }
+#close:hover { background: #67323a; }
+#toggle::after { content: ''; display: inline-block; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-3px) rotate(45deg); }
+#toggle[aria-expanded=true]::after { transform: translateY(1px) rotate(225deg); }
+#history { margin: 4px 8px; padding: 12px 16px; height: 276px; overflow: auto; background: #171e28; border: 1px solid #ffffff20; border-radius: 20px; user-select: text; scrollbar-width: thin; }
+#history p { margin: 0 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#history .user { background: #21463f; padding: 8px 12px; border-radius: 14px; margin-left: 12%; }
+#history .tool { color: #acc2db; font-size: 12px; }
+#history .error { color: #ffacae; }
 </style>
 </head>
 <body>
@@ -38,15 +49,20 @@ button:disabled { cursor: default; opacity: .6; }
   <div id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
   <div class="copy" role="status" aria-live="polite">
     <div class="row"><strong>MoCode</strong><span id="status">连接中</span></div>
-    <div id="caption">停顿后自动发送，环境人声也可能被识别</div>
+    <div id="caption">正在加载 Jev…</div>
   </div>
   <nav aria-label="胶囊控制">
-    <button id="mic" disabled aria-pressed="false">开麦</button>
+    <button id="retry" hidden>重试</button>
+    <button id="mic" hidden disabled aria-pressed="false">开麦</button>
     <button id="fresh" hidden title="新建独立胶囊会话">新建</button>
     <button id="stop" hidden>停止</button>
-    <button id="expand">展开</button>
+    <button id="expand" hidden>查看审批</button>
+    <button id="toggle" hidden aria-expanded="false" aria-controls="history" aria-label="会话记录" title="会话记录"></button>
+    <button id="close" aria-label="关闭胶囊模式" title="关闭胶囊模式">×</button>
   </nav>
 </main>
+<section id="question" hidden><div id="prompt"></div><div id="options"></div></section>
+<section id="history" aria-label="会话记录" hidden></section>
 <script nonce="capsule">
 'use strict';
 const api = window.capsule;
@@ -56,24 +72,62 @@ const warning = '停顿自动发送，可能识别环境人声';
 let state = null, capture = null, localError = '', busy = false, opened = false;
 
 function render() {
+  const loaded = state?.phase === 'ready';
   const approval = state?.approval;
+  const q = state?.question;
+  $('retry').hidden = state?.phase !== 'failed';
+  $('expand').hidden = !loaded || !approval;
+  $('toggle').hidden = !loaded;
+  const log = $('history');
+  const follow = log.hidden || log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  log.hidden = !state?.history;
+  $('toggle').setAttribute('aria-expanded', String(!log.hidden));
+  if (!log.hidden) {
+    const labels = { user: '你', text: 'MoCode', tool: '工具', error: '错误' };
+    const entries = state.history;
+    while (log.childElementCount > entries.length) log.lastElementChild.remove();
+    if (!entries.length) log.textContent = '还没有会话记录';
+    else if (!log.childElementCount) log.textContent = '';
+    entries.forEach(({ role, text }, i) => {
+      const line = log.children[i] || log.appendChild(document.createElement('p'));
+      const content = `${labels[role]} · ${text}`;
+      if (line.textContent !== content) { line.className = role; line.textContent = content; }
+    });
+    if (follow) log.scrollTop = log.scrollHeight;
+  }
+  $('question').hidden = !q;
+  if ($('question').dataset.id !== (q?.id || '')) {
+    $('question').dataset.id = q?.id || '';
+    $('prompt').textContent = q?.title || '';
+    $('options').replaceChildren(...(q?.options || []).map((option, i) => {
+      const button = document.createElement('button');
+      button.textContent = `${i + 1}. ${option}`;
+      button.onclick = () => api.answer(q.id, option);
+      return button;
+    }));
+  }
   const error = localError || state?.error;
   const listening = !!capture?.started;
   document.body.classList.toggle('live', listening);
   document.body.classList.toggle('warn', !!(approval || error));
   $('mic').disabled = !state || busy;
-  $('mic').hidden = !!approval;
+  $('mic').hidden = !loaded || !!approval;
   $('mic').textContent = capture ? '关麦' : '开麦';
   $('mic').title = capture ? '关闭麦克风，不取消任务' : '停顿后自动发送至胶囊专属聊天，环境人声也可能被识别';
   $('mic').setAttribute('aria-pressed', String(listening));
-  $('fresh').hidden = !state || !!state.running || !!capture;
-  $('stop').hidden = !state?.running;
+  $('fresh').hidden = !loaded || !!state.running || !!capture;
+  $('stop').hidden = !loaded || !state?.running;
   $('stop').disabled = busy;
   $('stop').title = '停止当前任务并关麦';
-  $('expand').textContent = approval ? '查看审批' : '展开';
-  const status = approval ? '已关麦 · 需要确认' : capture && !listening ? '正在启动麦克风' :
+  if (!loaded) {
+    $('status').textContent = state?.phase === 'failed' ? 'Jev 加载失败' : '正在加载 Jev…';
+    $('caption').textContent = localError || (state?.phase === 'failed' ? '请检查本地模型和 GPU 后重试' : '意图模型就绪后即可开麦');
+    return;
+  }
+
+  const status = q ? '等待回答' : approval ? '已关麦 · 需要确认' : capture && !listening ? '正在启动麦克风' :
     state?.status || (listening ? '正在聆听' : '麦克风已关');
-  const caption = error || (approval ? '请在主窗口处理审批' : !opened && !capture ? warning :
+  const caption = error || (q ? (listening ? '请直接说出回答' : '开麦回答或点击选项') : approval ? '请在主窗口处理审批' : !opened && !capture ? warning :
     state?.caption || (listening ? '正在聆听 · 停顿后自动发送' : '麦克风已关'));
   $('status').textContent = $('status').title = status;
   $('caption').textContent = $('caption').title = caption;
@@ -189,10 +243,13 @@ async function start() {
   } catch { fail(rec, '无法录音，请检查设备和麦克风权限'); }
 }
 
+$('retry').onclick = () => { localError = ''; void control(api.retry); };
 $('mic').onclick = () => capture ? control(api.mute) : start();
 $('fresh').onclick = () => control(api.fresh);
 $('stop').onclick = () => control(api.stop);
 $('expand').onclick = () => control(api.expand);
+$('close').onclick = () => control(api.close);
+$('toggle').onclick = () => api.history();
 const unsubscribe = api.onState(snapshot => {
   state = snapshot;
   if (!state.mic || state.approval) release();

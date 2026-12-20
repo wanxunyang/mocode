@@ -359,11 +359,11 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 记忆召回、尾注都会随会话变长——排在它们之前时,长上下文里它会被几千字动态内容
       // 挤成背景噪声,表现为「前两轮守规矩、十几轮后开始逐条汇报」(段文本见 output-discipline.ts)。
       // 它不写回 history,挪位置不影响前缀缓存。
-      !opts.suppressOpeningAnalysis || opts.subAgentMode
-        ? step > 0 && !input.opening
+      opts.isCapsuleVoice?.()
+        ? '## Live voice — direct execution\nFor a clear authorized action, call the appropriate tool immediately, with no preamble, steering acknowledgement or progress narration. Use current evidence and the shortest reliable action sequence. Keep required approvals and clarifications. Verify the outcome and give a brief result or blocker. Answer questions directly.'
+        : (!opts.suppressOpeningAnalysis || opts.subAgentMode) && step > 0 && !input.opening
           ? buildSilentWorkSection()
-          : ''
-        : '',
+          : '',
       // 子代理没有主线的开场分析；把执行纪律固定放在每步请求最末，优先减少
       // 重复探索与不必要的验证。它只进请求，不写回 history，也不改动父会话前缀。
       opts.subAgentMode

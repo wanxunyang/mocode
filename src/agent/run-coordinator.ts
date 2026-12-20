@@ -308,13 +308,14 @@ export async function runAgentCoreLegacy(
           return turnLifecycle.buildAbortedResult();
         }
         acceptUserMessages();
-        const opening = opts.suppressOpeningAnalysis
-          ? undefined
-          : steeringOpeningPending
-            ? 'steering'
-            : step === 0
-              ? 'initial'
-              : undefined;
+        const opening =
+          opts.suppressOpeningAnalysis || opts.isCapsuleVoice?.()
+            ? undefined
+            : steeringOpeningPending
+              ? 'steering'
+              : step === 0
+                ? 'initial'
+                : undefined;
         steeringOpeningPending = false;
         const planMode = ctx.getAgentMode() === 'plan';
         const runPolicy = capabilityResolver.resolve({
