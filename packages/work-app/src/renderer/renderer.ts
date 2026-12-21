@@ -267,7 +267,7 @@ declare global {
       setTaskProject: (id: string, projectId: string) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task }>;
       selectTask: (id: string) => Promise<{ state: WorkState; task: Task; history: HistoryItem[]; recovery: RecoverySnapshot | null } | null>;
       /** 回滚对话:会话截断到「第 userIndex 条用户消息」之前。 */
-      rollback: (value: { id: string; userIndex: number; confirm?: boolean }) => Promise<{ ok: boolean; cancelled?: boolean; message?: string; state?: WorkState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
+      rollback: (value: { id: string; userIndex: number; confirm?: boolean | { stamp: string; files: boolean } }) => Promise<{ ok: boolean; choice?: { stamp: string; paths: string[]; partial: boolean }; warning?: string; message?: string; state?: WorkState; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       /** 分叉会话:复制会话并保留到第 userIndex 轮结束,建一个新任务（返回它的 state/task/history）。 */
       forkTask: (value: { id: string; userIndex: number }) => Promise<{ ok: boolean; message?: string; state?: WorkState; task?: Task; history?: HistoryItem[]; recovery?: RecoverySnapshot | null }>;
       scheduleList: () => Promise<unknown[]>;
@@ -2161,7 +2161,7 @@ function renderTasks(): void {
     <span class="project-group-name" title="${escapeHtml(project.root)}">${escapeHtml(project.name)}</span>
     <span class="project-group-wait"${(waitingByProject.get(project.id) ?? 0) ? '' : ' hidden'}>${icon('warn')}${waitingByProject.get(project.id) ?? 0}</span>
     <span class="project-group-chevron">${icon(isCollapsed ? 'chevron-right' : 'chevron-down')}</span>
-    <span class="project-group-actions"><button class="project-menu-btn icon-button-square" data-new-task-project="${projectId}" title="${t('sidebar.newTaskInSpace')}" aria-label="${t('sidebar.newTaskInProject', { name: escapeHtml(project.name) })}">${icon('plus')}</button><button class="project-menu-btn icon-button-square" data-project-menu="${projectId}" title="${t('sidebar.moreActions')}" aria-label="${t('sidebar.moreActionsFor', { name: escapeHtml(project.name) })}">${icon('more')}</button></span>
+    ${project.id === '__live__' ? '' : `<span class="project-group-actions"><button class="project-menu-btn icon-button-square" data-new-task-project="${projectId}" title="${t('sidebar.newTaskInSpace')}" aria-label="${t('sidebar.newTaskInProject', { name: escapeHtml(project.name) })}">${icon('plus')}</button><button class="project-menu-btn icon-button-square" data-project-menu="${projectId}" title="${t('sidebar.moreActions')}" aria-label="${t('sidebar.moreActionsFor', { name: escapeHtml(project.name) })}">${icon('more')}</button></span>`}
   </div>
   <div class="project-group-tasks">${(() => {
     const view = spaceViews.get(project.id)!;
@@ -4731,6 +4731,43 @@ async function waitForChatRollback(id: string | undefined, message: HTMLElement)
   return viewingTaskId() === id && message.isConnected;
 }
 
+async function requestChatRollback(id: string, userIndex: number) {
+  let result = await window.mocode.rollback({ id, userIndex, confirm: true });
+  if (result.choice) {
+    if (viewingTaskId() !== id) return;
+    const { stamp, paths, partial } = result.choice;
+    const dialog = document.createElement('dialog');
+    dialog.className = 'modal-card rollback-dialog';
+    dialog.setAttribute('aria-labelledby', 'rollback-heading');
+    dialog.innerHTML = `<div class="modal-head" id="rollback-heading">${t('main.rollback.ask')}</div>
+      <div class="modal-body"><p class="notice-text">${t('main.rollback.range', { n: paths.length })}</p>
+      <ul class="rollback-paths"></ul>${partial ? `<p class="notice-text">${t('main.rollback.partial')}</p>` : ''}</div>
+      <form method="dialog" class="modal-foot">
+        <button class="btn-ghost" value="cancel">${t('main.rollback.cancel')}</button>
+        <button class="btn-ghost" value="files">${t('main.rollback.files')}</button>
+        <button class="btn-primary" value="chat" autofocus>${t('main.rollback.chat')}</button>
+      </form>`;
+    const list = dialog.querySelector('ul')!;
+    for (const path of paths) {
+      const row = document.createElement('li');
+      row.textContent = path;
+      list.append(row);
+    }
+    document.body.append(dialog);
+    dialog.onkeydown = event => event.stopPropagation();
+    dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+    await new Promise<void>(resolve => {
+      dialog.onclose = () => resolve();
+      dialog.showModal();
+    });
+    dialog.remove();
+    if (viewingTaskId() !== id || !['files', 'chat'].includes(dialog.returnValue)) return;
+    result = await window.mocode.rollback({ id, userIndex, confirm: { stamp, files: dialog.returnValue === 'files' } });
+  }
+  if (result.warning) showToast('warn', result.warning, 6000);
+  return result;
+}
+
 async function rollbackToMessage(message: HTMLElement): Promise<void> {
   const viewing = viewingTaskId();
   if (!(await waitForChatRollback(viewing, message))) return;
@@ -4738,8 +4775,8 @@ async function rollbackToMessage(message: HTMLElement): Promise<void> {
   if (!viewing || !Number.isInteger(userIndex)) { showToast('warn', t('toast.cannotRollback')); return; }
   // 回滚会连这条用户消息一起抹掉 —— 先把原文捞出来,成功后回填输入框。
   const rolledBackText = (messageText.get(message) ?? '').trim();
-  const result = await window.mocode.rollback({ id: viewing, userIndex, confirm: true });
-  if (result.cancelled) return;
+  const result = await requestChatRollback(viewing, userIndex);
+  if (!result || viewingTaskId() !== viewing) return;
   if (!result.ok) { showToast('error', result.message ?? t('toast.rollbackFail')); return; }
   // 本周期的事件缓冲已经不可信 —— 落盘的会话才是新真相,作废后按它重放。
   streams.delete(viewing);
@@ -4852,8 +4889,8 @@ async function submitEdited(message: HTMLElement, text: string): Promise<boolean
   if (!task) { showToast('warn', t('toast.noUserMsg')); return false; }
   const attachments = messageAttachments.get(message) ?? [];
   // 先让主进程裁剪会话与恢复日志;失败时原现场一字不动。
-  const prepared = await window.mocode.rollback({ id: viewing, userIndex, confirm: true });
-  if (prepared.cancelled) return false;
+  const prepared = await requestChatRollback(viewing, userIndex);
+  if (!prepared) return false;
   if (!prepared.ok) { showToast('error', prepared.message ?? t('toast.rollbackFail')); return false; }
   // 期间用户切走了任务:截断已生效,但不要再往当前视图里画。
   if (viewingTaskId() !== viewing) return true;
@@ -11757,7 +11794,7 @@ function workspacePicker(): HTMLElement | null {
 function renderWorkspacePicker(): void {
   const el = workspacePicker();
   if (!el) return;
-  const projects = state?.projects ?? [];
+  const projects = (state?.projects ?? []).filter(project => project.id !== '__live__');
   const task = chipTask();
   const currentId = task ? task.projectId : (state?.selectedProjectId ?? '');
   const fixed = chipTaskFixed();

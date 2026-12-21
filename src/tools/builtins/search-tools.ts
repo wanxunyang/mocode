@@ -55,7 +55,8 @@ export const searchToolsTool: Tool = {
     },
     additionalProperties: false,
   },
-  async execute(args): Promise<ToolOutcome> {
+  async execute(args, ctx): Promise<ToolOutcome> {
+    const resident = new Set(ctx?.allowedToolNames);
     const requestedNames = Array.isArray(args.tool_names)
       ? args.tool_names.map((value) => String(value).trim()).filter(Boolean)
       : [];
@@ -80,6 +81,8 @@ export const searchToolsTool: Tool = {
       if (isDeferredTool(name)) {
         if (isDeferredToolHardDisabled(name)) {
           if (!unavailable.includes(name)) unavailable.push(name);
+        } else if (resident.has(name)) {
+          notDeferred.push(name);
         } else if (!seen.has(name)) {
           seen.add(name);
           exact.push(name);
@@ -92,7 +95,7 @@ export const searchToolsTool: Tool = {
     }
 
     const fuzzy = searchDeferredToolNames(queries).filter(
-      (name) => !seen.has(name) && !isDeferredToolHardDisabled(name),
+      (name) => !seen.has(name) && !resident.has(name) && !isDeferredToolHardDisabled(name),
     );
     const truncated = fuzzy.length > topK;
     const fuzzyHits = fuzzy.slice(0, topK);

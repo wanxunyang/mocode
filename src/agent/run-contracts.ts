@@ -133,6 +133,8 @@ export interface AgentRunOptions {
   suppressOpeningAnalysis?: boolean;
   /** 仅在消费最新消息后读取，允许文字引导恢复普通模式。 */
   isCapsuleVoice?: () => boolean;
+  /** 宿主为本轮懒构建 Live 系统提示，不写入共享历史。 */
+  liveSystemPrompt?: () => string;
   suppressSessionState?: boolean;
   /** 子代理使用同一内核、独立工作面；每一步末尾重申最短可靠路径。 */
   subAgentMode?: boolean;

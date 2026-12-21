@@ -324,7 +324,7 @@ export async function runAgentCoreLegacy(
           defaultTools: planMode ? runtimePlanToolSchemas : runtimeToolSchemas,
           runtimeAllowedToolNames: opts.runtimeAllowedToolNames,
           skillDisabledToolNames: getSkillRuntimeDisabledTools(),
-          legacyDisabledToolNames: getRuntimeDisabledTools(),
+          legacyDisabledToolNames: getRuntimeDisabledTools(!planMode && opts.isCapsuleVoice?.() === true),
           useLegacyDisabledFallback: !opts.runtimeAllowedToolNames,
         });
         // schema、runtime backstop 与后代权限都从同一 effective allow-list 派生。

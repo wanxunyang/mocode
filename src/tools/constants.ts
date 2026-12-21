@@ -1,5 +1,5 @@
 /** 工具共享的截断 / 上限 / 忽略规则。 */
-import { getActiveProfile, isMemoryEnabled } from '../config/index.js';
+import { getActiveProfile, isDeferredToolAllowed, isMemoryEnabled, LIVE_DIRECT_TOOLS } from '../config/index.js';
 import { getProfileToolNames, TOOL_GROUPS } from '../config/profiles.js';
 import { DEFERRED_TOOL_NAMES } from './tool-activation.js';
 import { getActiveSkill } from '../skills/activation.js';
@@ -283,8 +283,13 @@ export function getSkillRuntimeDisabledTools(): Set<string> {
  * 旧 profile 兼容路径的运行时功能开关防线。主路径的 per-step 工具面以 registry 全量 −
  * 本集合为准；这里只服务尚未迁移的嵌入调用。
  */
-export function getRuntimeDisabledTools(): Set<string> {
+export function getRuntimeDisabledTools(live = false): Set<string> {
   const disabled = getProfileDisabledTools();
+  if (live) {
+    for (const name of LIVE_DIRECT_TOOLS) {
+      if (isDeferredToolAllowed(name)) disabled.delete(name);
+    }
+  }
   for (const name of getSkillRuntimeDisabledTools()) disabled.add(name);
   return disabled;
 }

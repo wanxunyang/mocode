@@ -1198,10 +1198,34 @@ test('R17: 无 memoryTail 时请求里不出现该段(零注入)', async () => {
 });
 
 test('胶囊语音首轮和引导直接调用工具，不要求开场', async () => {
+  const { buildSystemMessage } = await import('../../src/prompt/system-prompt.js');
+  const normal = buildSystemMessage({ memoryEnabled: false });
+  const live = buildSystemMessage({ memoryEnabled: false, profile: 'live' });
+  assert.match(normal, /## Engineering principles/);
+  assert.doesNotMatch(normal, /## Desktop operations/);
+  for (const section of ['Tool policy', 'Safety', 'When to ask instead of guess', 'Environment']) {
+    const shared = normal.split(`## ${section}\n`)[1]!.split('\n## ')[0];
+    assert.ok(live.includes(`## ${section}\n${shared}`));
+  }
   const sent: string[] = [];
+  const heads: string[] = [];
+  const { LIVE_DIRECT_TOOLS, isDeferredToolAllowed } = await import('../../src/config/index.js');
+  const { getRuntimeDisabledTools } = await import('../../src/tools/constants.js');
+  const ordinary = getRuntimeDisabledTools();
+  const deferred = live.split('\n').find((line) => line.startsWith('- Deferred tools:'))!;
+  for (const name of LIVE_DIRECT_TOOLS) {
+    assert.ok(ordinary.has(name));
+    assert.ok(!deferred.includes(`${name}:`));
+  }
   let steer = false;
   __setChatCreateImpl(async (body) => {
     const messages = (body as unknown as { messages: ChatMessage[] }).messages;
+    const tools = (body as unknown as { tools: { function: { name: string } }[] }).tools;
+    const names = tools.map((t) => t.function.name);
+    for (const name of LIVE_DIRECT_TOOLS) assert.equal(names.includes(name), isDeferredToolAllowed(name), name);
+    assert.ok(names.includes('search_tools') && names.includes('defer_execute'));
+    assert.deepEqual(getRuntimeDisabledTools(), ordinary);
+    heads.push(String(messages[0]?.content));
     sent.push(String(messages.at(-1)?.content));
     steer = sent.length === 1;
     return sseStream([
@@ -1226,6 +1250,7 @@ test('胶囊语音首轮和引导直接调用工具，不要求开场', async ()
       history,
       userInput: '查看文件',
       isCapsuleVoice: () => true,
+      liveSystemPrompt: () => live,
       hooks: {},
       drainUserMessages: () => {
         if (!steer) return [];
@@ -1237,7 +1262,13 @@ test('胶囊语音首轮和引导直接调用工具，不要求开场', async ()
     assert.equal(sent.length, 2);
     for (const prompt of sent) {
       assert.match(prompt, /## Live voice/);
-      assert.doesNotMatch(prompt, /## Opening analysis|## Steering opening/);
+      assert.doesNotMatch(prompt, /## Opening analysis|## Steering opening|## Output discipline|## Scope calibration/);
+    }
+    assert.equal(history[0]?.content, 'sys');
+    for (const head of heads) {
+      assert.match(head, /MoCode Live, a real-time desktop assistant/);
+      assert.match(head, /DOM for web controls and UI Automation/);
+      assert.doesNotMatch(head, /## Engineering principles|## Reporting/);
     }
     assert.doesNotMatch(JSON.stringify(history), /## Live voice/);
   } finally {

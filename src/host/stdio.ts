@@ -648,6 +648,8 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
     let capsuleVoice = command.capsuleVoice === true && command.id.startsWith('capsule-');
+    let livePrompt: string | undefined;
+    let liveSource: ChatMessage | undefined;
     const executeTurn = () =>
       runtime().run({
         turn: 'new',
@@ -657,6 +659,13 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
         continueFromHistory: true,
         isCapsuleVoice: () => capsuleVoice,
+        liveSystemPrompt: () => {
+          if (!livePrompt || liveSource !== history[0]) {
+            liveSource = history[0];
+            livePrompt = buildSystemMessage({ sessionId, planMode: isPlanMode(), profile: 'live' });
+          }
+          return livePrompt;
+        },
         drainUserMessages: () => {
           if (activeRun?.pending.length) capsuleVoice = activeRun.pendingVoice === true;
           // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。

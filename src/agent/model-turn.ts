@@ -281,6 +281,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
   emitTrace('model_start', { model: requestModel, provider });
 
   const buildRequestHistory = (): ChatMessage[] => {
+    const live = opts.isCapsuleVoice?.() === true;
     const remainingSteps = maxSteps - step;
     const ephemeralReminder = [
       // 主 agent 的正文纪律(Silent work)不在这里,而是排在数组最末:见下方最后一项的注释。
@@ -292,7 +293,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 之后是回答还是动手，不再决定说不说。
       // 「开场第一句」一个机制两种描述(initial / steering)，文案单点在 opening.ts，
       // 这里只挑 mode。分开写两段文案时曾漂移过：initial 被改成条件句导致开场白消失。
-      buildOpeningSection(input.opening),
+      live ? '' : buildOpeningSection(input.opening),
       // 任务契约:原始目标 + 运行中收到的修正清单(见 run-coordinator 的 buildTaskContract)。
       // 排在 liveUpdateReminder 之前——契约是判断依据,更新是增量;越靠后越显眼,所以契约在前。
       input.taskContract ?? '',
@@ -306,7 +307,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 过宽,会把「证据不全时的必要核查」一起禁掉;这里要求先有同源证据才允许跳过。
       // 末句把实现任务排除在外,否则会被读成「改到一半就下结论也合规」。
       // 与 Silent work 无冲突:前者管「要不要动手」,后者管「要不要说」。
-      !opts.suppressOpeningAnalysis || opts.subAgentMode
+      !live && (!opts.suppressOpeningAnalysis || opts.subAgentMode)
         ? '## Answer before investigating\n' +
           'For a judgment, explanation or advice (not a code change), if the evidence already sits in this ' +
           'conversation, the tool results above, or the injected project context, answer now — skip the ' +
@@ -316,7 +317,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 输出侧纪律。与 Silent work 分工:后者管「要不要说」,本段管「说的多胖」。
       // 必须常驻(不做 step 条件):要约束的正是 step 0 的开场句与最终报告,恰是 Silent work 的盲区。
       // 文本在 agent/output-discipline.ts 单点维护(可单测),避免与其它段各自漂移。
-      (!opts.suppressOpeningAnalysis || opts.subAgentMode) && config.outputDiscipline
+      !live && (!opts.suppressOpeningAnalysis || opts.subAgentMode) && config.outputDiscipline
         ? buildOutputDisciplineSection()
         : '',
       remainingSteps <= 3
@@ -346,7 +347,7 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       input.noProgressReminder ?? '',
       // 范围不由首轮预判固定：每批工具结果都可能揭示真正的直接依赖。
       // 只重估下一步所需信息，不要求模型另发状态或写一份任务规模报告。
-      step > 0
+      !live && step > 0
         ? '## Scope calibration\n' +
           'Check against the latest goal. For exhaustive requests, cover every remaining item before claiming completion; report any gaps. Finish when all requirements are met. ' +
           'Act on sufficient evidence; if enough to implement, edit now. Otherwise the next read must resolve a named unknown ' +
@@ -359,8 +360,8 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
       // 记忆召回、尾注都会随会话变长——排在它们之前时,长上下文里它会被几千字动态内容
       // 挤成背景噪声,表现为「前两轮守规矩、十几轮后开始逐条汇报」(段文本见 output-discipline.ts)。
       // 它不写回 history,挪位置不影响前缀缓存。
-      opts.isCapsuleVoice?.()
-        ? '## Live voice — direct execution\nFor a clear authorized action, call the appropriate tool immediately, with no preamble, steering acknowledgement or progress narration. Use current evidence and the shortest reliable action sequence. Keep required approvals and clarifications. Verify the outcome and give a brief result or blocker. Answer questions directly.'
+      live
+        ? '## Live voice — direct execution\nAct immediately on clear authorized requests. No preamble, steering acknowledgement or progress narration. Apply corrections before acting. Keep approvals and clarifications. Verify the outcome and report briefly.'
         : (!opts.suppressOpeningAnalysis || opts.subAgentMode) && step > 0 && !input.opening
           ? buildSilentWorkSection()
           : '',
@@ -379,7 +380,12 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
     // 放在这里统一更新：首次请求与 overflow 重建都会经过，UI 不会拿旧一段继续外推。
     runtimeContextState.ephemeralText = ephemeralReminder || undefined;
     onContextUpdate?.();
+    // 只替换本次请求的系统消息，文字引导切回普通模式时仍读原历史。
     const request = compactOverlappingReads(history);
+    if (live && opts.liveSystemPrompt && request[0]?.role === 'system') {
+      const head: ChatMessage = { ...request[0], content: opts.liveSystemPrompt() };
+      return [head, ...request.slice(1), { role: 'system', content: ephemeralReminder }];
+    }
     return ephemeralReminder ? [...request, { role: 'system', content: ephemeralReminder } as ChatMessage] : request;
   };
   let requestHistory = buildRequestHistory();

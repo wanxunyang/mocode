@@ -46,7 +46,7 @@ Never invent file paths, APIs, config keys, flags, or behavior. Distinguish repo
 /**
  * 用户决定影响结果的取舍与关键变更；常规、可回退的实现细节由 agent 处理。
  */
-const ASK_WHITELIST_SECTION = `## When to ask instead of guess
+export const ASK_WHITELIST_SECTION = `## When to ask instead of guess
 
 The user's own words are the only source of requirements. Design docs, plans, or sub-agent conclusions you produced yourself are unconfirmed hypotheses, not authorization: "implement according to the doc" does not approve scope the doc invented. For a planned multi-phase change, state the intended scope to the user (files → what changes in each → why) before diving into implementation.
 

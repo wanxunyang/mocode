@@ -24,6 +24,7 @@ import {
 } from '../memory/index.js';
 
 export interface SystemPromptOptions {
+  profile?: 'default' | 'live';
   /** 会话 id；缺省走 config 的当前会话（REPL 之外通常显式传）。 */
   sessionId?: string;
   /** 是否处于 plan 模式：true 时追加只读行为约束段。 */
@@ -38,7 +39,7 @@ export interface SystemPromptOptions {
 /** base + About you + (plan) + Memory Index + Episode + Project graph hint + Skills 段。 */
 export function buildSystemMessage(options: SystemPromptOptions = {}): string {
   const memoryOn = options.memoryEnabled ?? isMemoryEnabled();
-  const base = options.sessionId ? buildBasePrompt(options.sessionId) : buildBasePrompt();
+  const base = buildBasePrompt(options.sessionId || undefined, options.profile);
   return (
     effectiveSystemPrompt(base) +
     buildAboutYouSection(memoryOn) +

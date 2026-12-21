@@ -56,7 +56,7 @@ export const deferExecuteTool: Tool = {
     if (NESTED_TOOLS.has(toolName)) {
       return err(`${toolName} 不能通过 defer_execute 调用。`);
     }
-    if (!isDeferredTool(toolName)) {
+    if (!isDeferredTool(toolName) || ctx.allowedToolNames?.includes(toolName)) {
       if (defaultToolRuntime.findTool(toolName)) {
         return err(`工具 ${toolName} 是常驻工具，直接调用即可，不需要 defer_execute。`);
       }

@@ -2807,6 +2807,16 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .modal-foot { display: flex; justify-content: flex-end; gap: var(--space-2xs); padding: var(--space-sm) var(--space-md); border-top: var(--rule-soft); }
 /* 只有一句话的提示弹窗（showNotice）：正文要能换行、保留路径里的长串，不能横向撑开卡片。 */
 .modal-card.notice-card { width: min(460px, 92%); }
+.modal-card.rollback-dialog { margin: auto; padding: 0; width: min(500px, 92vw); color: var(--text-default); }
+.rollback-dialog:not([open]) { display: none; }
+.rollback-dialog::backdrop { background: var(--color-scrim); backdrop-filter: blur(3px); }
+.rollback-dialog .modal-head { line-height: 1.5; }
+.rollback-dialog .modal-body { grid-template-columns: minmax(0, 1fr); gap: var(--space-sm); }
+.rollback-paths { max-height: 30vh; overflow: auto; border: var(--rule-soft); border-radius: var(--radius-sm); margin: 0; padding: 0; list-style: none; }
+.rollback-paths li { padding: 8px 12px; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rollback-paths li + li { border-top: var(--rule-soft); }
+.rollback-dialog .modal-foot { flex-wrap: wrap; gap: 8px; }
+.rollback-dialog .modal-foot button:first-child { margin-right: auto; border-color: transparent; }
 .notice-text { margin: 0; color: var(--text-default); font-size: var(--text-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .btn-ghost, .btn-primary { padding: 7px 16px; border-radius: var(--radius-sm); font-size: var(--text-sm); font-weight: 500; transition: background var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), box-shadow var(--dur-micro) var(--ease-out); }
 .btn-ghost { color: var(--text-default); border: 1px solid var(--border-default); background: var(--surface-raised); }

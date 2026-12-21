@@ -3,7 +3,7 @@ import { DesktopPet } from './desktop-pet.js';
 import { app, BrowserWindow, Menu, Notification, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, screen, session as electronSession, shell, type MenuItemConstructorOptions } from 'electron';
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpath, stat } from 'node:fs/promises';
@@ -940,7 +940,7 @@ async function syncWorkspaceRegistry(force = false): Promise<boolean> {
   let changed = false;
   for (const entry of readWorkspaceRegistry()) {
     const id = path.resolve(entry.root).toLowerCase();
-    if (hidden.has(id) || !existsSync(entry.root)) continue;
+    if (id === liveRoot().toLowerCase() || hidden.has(id) || !existsSync(entry.root)) continue;
     // 临时工作区（%TEMP%\mocode-ws-*、.mocode/worktrees/wt-*、lanes/*/copy）不占侧栏，
     // 否则十来个叫 copy / wt-xxxx 的空间会把真正的项目挤下去。
     if (isNoiseWorkspace(entry.root)) continue;
@@ -1291,7 +1291,9 @@ function sessionFileFor(project: Project, sessionId: string): string | null {
  * 的正文 / 工具记录一起作废。截断规则在 truncate-session.ts(纯函数,可独立验证)。
  * 文件撤回只在用户明确选择时执行，等旧 host 停止后再应用。
  */
-async function rollbackSession(task: TaskRecord, userIndex: number, confirm = false): Promise<{ ok:boolean; message?: string; cancelled?: boolean; finish?: () => Promise<void> }> {
+async function rollbackSession(task: TaskRecord, userIndex: number, confirm: boolean | { stamp: string; files: boolean } = false): Promise<{
+  ok: boolean; message?: string; choice?: { stamp: string; paths: string[]; partial: boolean }; finish?: () => Promise<string | undefined>;
+}> {
   const recovery = await readRecoveryAsync(recoveryRoot(), task.id);
   const project = workspaceForTask(task);
   if (!project) return { ok: false, message: tMain('main.rollback.noWorkspace') };
@@ -1308,29 +1310,25 @@ async function rollbackSession(task: TaskRecord, userIndex: number, confirm = fa
   const result = rollbackFromTranscript(record, userIndex, { noHistory: tMain('main.rollback.noHistory'), compacted: tMain('main.rollback.compacted') }, items);
   if (!result.ok) return result;
   const id = task.sessionId;
-  let finish: (() => Promise<void>) | undefined;
+  let finish: (() => Promise<string | undefined>) | undefined;
   if (confirm) {
     const preview = await fileRollback(project.root, id, prompts, userIndex).catch(() => undefined);
     const paths = preview?.paths ?? [];
-    const buttons = [tMain('main.rollback.chat')];
-    if (paths.length) buttons.push(tMain('main.rollback.files'));
-    const cancelId = buttons.push(tMain('main.rollback.cancel')) - 1;
-    const { response } = await dialog.showMessageBox(windowRef!, {
-      type: 'question', message: tMain('main.rollback.ask'), buttons, defaultId: 0, cancelId,
-      detail: [tMain('main.rollback.range', { n: paths.length }),
-        !preview || preview.partial ? tMain('main.rollback.partial') : '', ...paths.slice(0, 12), paths.length > 12 ? '…' : '',
-        preview?.skipped.length ? `${tMain('main.rollback.report', { n: 0 })}\n${preview.skipped.slice(0, 8).join('\n')}` : ''].filter(Boolean).join('\n'),
-    });
-    if (response === cancelId) return { ok: false, cancelled: true };
+    const stamp = createHash('sha256').update(original).update(JSON.stringify([id, preview?.token, paths])).digest('hex');
+    if (typeof confirm === 'object' && confirm.stamp !== stamp) return { ok: false, message: tMain('main.rollback.changed') };
+    if (confirm === true && preview && paths.length) {
+      return { ok: false, choice: { stamp, paths, partial: preview.partial || !!preview.skipped.length } };
+    }
     if (task.sessionId !== id || readFileSync(file, 'utf8') !== original) return { ok: false, message: tMain('main.rollback.changed') };
+    const files = typeof confirm === 'object' && confirm.files === true;
     if (preview) finish = async () => {
-      const applied = await fileRollback(project.root, id, prompts, userIndex, preview.token, response === 1 ? paths : []).catch(() => undefined);
-      if (!applied || (response === 1 && applied.skipped.length)) await dialog.showMessageBox(windowRef!, {
-        type: 'warning', message: applied ? tMain('main.rollback.report', { n: applied.reverted.length }) : tMain('main.rollback.failed'),
-        detail: applied?.skipped.join('\n') ?? '',
-      });
+      const applied = await fileRollback(project.root, id, prompts, userIndex, preview.token, files ? paths : []).catch(() => undefined);
+      if (files && !applied) return tMain('main.rollback.failed');
+      if (files && applied?.skipped.length) return `${tMain('main.rollback.report', { n: applied.reverted.length })} ${applied.skipped.join(', ')}`;
+      return undefined;
     };
   }
+
   // 原子写(tmp + rename):与 core 侧写 session 同策略,中途崩掉不会留下半个文件。
   const tmp = `${file}.rollback-tmp`;
   writeFileSync(tmp, JSON.stringify(record), 'utf8');
@@ -2944,6 +2942,7 @@ function createTaskRecord(title: string, projectId?: string, executionMode?: 'si
   } else {
     targetProjectId = selectedProject().id;
   }
+  if (targetProjectId === LIVE_PROJECT_ID) targetProjectId = '';
   const task: TaskRecord = {
     id: randomUUID(), projectId: targetProjectId, title: title.slice(0, 160), status: 'queued',
     createdAt: now, updatedAt: now, changedFiles: [],
@@ -3136,14 +3135,28 @@ function mobileServerFor(): MobileServer {
   return mobileServer;
 }
 
-// 独立任务使用无项目的 scratch 工作区。不能调用 createTaskRecord，它会切换主窗并清理草稿。
+// 内置空间使用稳定 ID；恢复时以当前 userData 为准，不复用旧 Scratch 会话。
+const LIVE_PROJECT_ID = '__live__';
+function liveRoot(): string {
+  return path.join(app.getPath('userData'), 'live');
+}
+function ensureLiveProject(): void {
+  const root = liveRoot();
+  mkdirSync(root, { recursive: true });
+  const project = { id: LIVE_PROJECT_ID, name: 'MoCode Live', root, branch: '' };
+  const existing = state.projects.find(item => item.id === LIVE_PROJECT_ID);
+  if (existing) Object.assign(existing, project);
+  else state.projects.push(project);
+}
+
+// 不能调用 createTaskRecord，它会切换主窗并清理草稿。
 function capsuleTask(fresh: boolean): TaskRecord {
-  const previous = state.tasks.filter(task => task.id.startsWith('capsule-') && !task.projectId)
+  const previous = state.tasks.filter(task => task.id.startsWith('capsule-') && task.projectId === LIVE_PROJECT_ID)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (previous && !fresh) return previous;
   const now = new Date().toISOString();
   const task: TaskRecord = {
-    id: `capsule-${randomUUID()}`, projectId: '', title: 'MoCode Live', status: 'queued',
+    id: `capsule-${randomUUID()}`, projectId: LIVE_PROJECT_ID, title: 'MoCode Live', status: 'queued',
     createdAt: now, updatedAt: now, changedFiles: [],
   };
   state.tasks.unshift(task);
@@ -3160,7 +3173,7 @@ function installIpc(): void {
     voice,
     main: () => windowRef, bind: capsuleTask, lookup: id => {
       const task = taskById(id);
-      return task && !task.projectId && id.startsWith('capsule-') ? task : undefined;
+      return task && task.projectId === LIVE_PROJECT_ID && id.startsWith('capsule-') ? task : undefined;
     }, send: handleAgentSend, question: id => capsuleQuestions.get(id),
     hideActivity: () => { activityBar?.destroy(); activityBar = undefined; },
   });
@@ -3257,6 +3270,7 @@ function installIpc(): void {
     const result = await dialog.showOpenDialog(windowRef!, { properties: ['openDirectory', 'createDirectory'] });
     if (result.canceled || !result.filePaths[0]) return null;
     const project = await projectFor(result.filePaths[0]);
+    if (project.id === liveRoot().toLowerCase()) return null;
     const existing = state.projects.find((item) => item.id === project.id);
     if (existing) Object.assign(existing, project); else state.projects.push(project);
     state.selectedProjectId = project.id;
@@ -3293,7 +3307,7 @@ function installIpc(): void {
   ipcMain.handle('work:set-task-project', async (_event, taskId: string, projectId: string) => {
     const task = taskById(taskId);
     if (!task || typeof projectId !== 'string') return { ok: false, message: tMain('main.task.projectNotExist') };
-    if (task.sessionId || task.status === 'running' || task.status === 'waiting') {
+    if (task.projectId === LIVE_PROJECT_ID || projectId === LIVE_PROJECT_ID || task.sessionId || task.status === 'running' || task.status === 'waiting') {
       return { ok: false, message: tMain('main.task.cannotChangeSpace') };
     }
     const target = projectId && state.projects.some((item) => item.id === projectId) ? projectId : '';
@@ -3350,9 +3364,9 @@ function installIpc(): void {
     if (task.status === 'running' || task.status === 'waiting') task.status = 'cancelled';
     task.lastError = undefined;
     taskRecovery(taskId).truncate(userIndex);
-    await rolled.finish?.();
+    const warning = await rolled.finish?.();
     saveState(); broadcastState();
-    return { ok: true, state, ...await currentTaskWorkspace(task) };
+    return { ok: true, warning, state, ...await currentTaskWorkspace(task) };
   });
   /**
    * 分叉会话：从这条 assistant 消息所在的那一轮之后开一个新分支。
@@ -3597,6 +3611,7 @@ function installIpc(): void {
   // 从空间列表中移除一个项目（不删除磁盘文件，仅从 UI 列表移除）。
   ipcMain.handle('work:remove-project', (_event, projectId: string) => {
     if (typeof projectId !== 'string' || !projectId) return null;
+    if (projectId === LIVE_PROJECT_ID) return null;
     const idx = state.projects.findIndex((item) => item.id === projectId);
     if (idx === -1) return null;
     const removed = state.projects.splice(idx, 1)[0];
@@ -4697,6 +4712,7 @@ app.whenReady().then(async () => {
   // 隐藏菜单栏 ≠ 卸载应用菜单：后者会带走标准复制/粘贴快捷键与菜单行为。
   Menu.setApplicationMenu(appMenu);
   state = await loadState();
+  ensureLiveProject();
   // 已配对过的手机：启动即静默恢复服务（复用 token+端口），电脑重启后手机自动重连，
   // 不需要用户再进「手机接入」页点一次。失败静默 —— 页面里手动生成二维码仍是兜底。
   if (existsSync(path.join(app.getPath('userData'), 'mobile-pair.json'))) {
