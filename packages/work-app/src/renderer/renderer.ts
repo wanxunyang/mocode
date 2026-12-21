@@ -4982,6 +4982,8 @@ async function regenerate(): Promise<void> {
   stream.sessionAddsTurn = true;
   refreshTokenUsage();
   stream.running = true;
+  stream.suggestions = null;
+  clearTurnSuggestions();
   stream.startedAt = Date.now();
   approvalPanel.classList.add('hidden');
   startAssistantTurn();
@@ -5375,8 +5377,11 @@ function presentRun(task: Task, prompt: string, batch: Attachment[]): void {
   if (viewing) refreshTokenUsage();
   stream.items.push({ kind: 'user', text: prompt, attachments: batch });
   stream.running = true;
+  // 本地已开新轮，不能等 host 的 run_started 才清上一轮推荐。
+  stream.suggestions = null;
   stream.startedAt = Date.now();
   if (viewing) {
+    clearTurnSuggestions();
     addMessage('user', prompt, batch);
     setRunning(true);
     // 思考阶段也有稳定的助手消息与状态行锚点。
@@ -5921,6 +5926,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       break;
     }
     case 'suggestions': {
+      if (stream.running) break;
       // A 档规则候选先到、LLM 档增强候选后到(同一条事件、tier 不同),后者直接覆盖前者。
       const raw = Array.isArray(payload.items) ? payload.items : [];
       const items = raw
@@ -6102,7 +6108,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
     stream.interrupted = recovery.interrupted === true && !stream.running;
     // 「下一步」候选随会话持久化（每个会话只留最后一份）：关掉应用再打开，
     // 最后那一轮回答的推荐仍挂在它自己的尾部，不必重新问一遍模型。
-    stream.suggestions = recovery.suggestions?.items.length ? recovery.suggestions : null;
+    stream.suggestions = !stream.running && recovery.suggestions?.items.length ? recovery.suggestions : null;
     // 恢复日志里的 user 记录数 = 这个任务已落盘的轮数：后续提交的序号从这里接着数。
     stream.userRecords = recovery.items.filter((item) => item.kind === 'user').length;
     if (stream.interrupted) stream.items.push({ kind: 'error', message: t('main.task.staleRun') });
@@ -7208,7 +7214,9 @@ function clearTurnSuggestions(): void {
 function syncTurnSuggestions(): void {
   clearTurnSuggestions();
   const viewing = viewingTaskId();
-  const items = viewing ? streams.get(viewing)?.suggestions?.items ?? [] : [];
+  const stream = viewing ? streams.get(viewing) : undefined;
+  if (!stream || stream.running) return;
+  const items = stream.suggestions?.items ?? [];
   if (items.length) attachTurnSuggestions(completedAssistantTurn(), items);
 }
 

@@ -603,6 +603,12 @@ test('新一轮开跑即作废上一轮的候选：恢复时不会把它挂到�
 
     // 第二轮还没产出候选：旧那一份必须已经作废，否则会被误读成这一轮的建议。
     assert.equal(readRecovery(root, 'task-suggest-stale')?.suggestions, null);
+    log.event(event('suggestions', { items: [{ text: '迟到的 A' }], tier: 'tail' }));
+    assert.equal(readRecovery(root, 'task-suggest-stale', true)?.suggestions, null);
+    log.event(event('run_completed'));
+    assert.equal(readRecovery(root, 'task-suggest-stale')?.suggestions, null);
+    log.event(event('suggestions', { items: [{ text: '接着做 B' }], tier: 'rules' }));
+    assert.equal(readRecovery(root, 'task-suggest-stale')?.suggestions?.items[0]?.text, '接着做 B');
   }));
 
 test('compactRecoveryLogs 扫描 root/task-recovery 并对超阈值日志瘦身', () =>

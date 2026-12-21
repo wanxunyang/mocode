@@ -552,6 +552,7 @@ function buildSnapshot({ entries, lastLiveUsageLine }: RecoveryScan, running: bo
         break;
       }
       case 'suggestions': {
+        if (runOpen) break;
         // A 档先到、LLM 档后到覆盖同一条：只留最后一份，不按轮累积 ——
         // 它是「这一轮刚答完可以接着问什么」，历史轮次的那份早被新一轮开跑作废了。
         const list = Array.isArray(payload.items) ? payload.items : [];
