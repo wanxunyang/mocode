@@ -1,12 +1,14 @@
 import { Worker } from 'node:worker_threads';
 import { voiceModelStatus } from './asr.js';
 
+import { StopPrefix } from './live-timing.js';
+
 const JOIN_MS = 800;
 const LIMIT_MS = 4000;
 const MAX_PENDING = 6;
 
-type Segment = { segmentId: number; startedAt: number; endedAt: number };
-type Result = { generation: number; segmentId: number; text: string | null };
+type Segment = { segmentId: number; startedAt: number; endedAt: number; queuedAt: number };
+type Result = { type?: string; generation: number; segmentId: number; text: string | null };
 
 /** 每个胶囊窗口独占一条识别队列。只有开麦时才加载本地模型。 */
 export class CapsuleSpeech {
@@ -23,10 +25,14 @@ export class CapsuleSpeech {
   private startedAt = 0;
   private lastVoice = 0;
   private deadline = 0;
+  private prefixBusy = false;
+  private prefix = new StopPrefix();
+  private asrMs = 0;
 
   constructor(
-    private readonly onText: (text: string, generation: number, startedAt: number) => void,
+    private readonly onText: (text: string, generation: number, startedAt: number, endedAt: number, asrMs: number) => void,
     private readonly onState: (caption: string, error: string, mic: boolean) => void,
+    private readonly onHold?: (startedAt: number) => void,
   ) {}
 
   open(_localOnly?: undefined): number {
@@ -64,6 +70,7 @@ export class CapsuleSpeech {
 
   private close(error: string): void {
     ++this.generation;
+    this.prefixBusy = false;
     const worker = this.worker;
     this.worker = undefined;
     this.modelDir = undefined;
@@ -77,13 +84,24 @@ export class CapsuleSpeech {
     if (!this.disposed) this.onState('', error, false);
   }
 
-  accept(payload: Record<string, unknown>): boolean {
+  accept(payload: Record<string, unknown>, discard = false): boolean {
     const { type, generation, segmentId, samples, sampleRate, startedAt, endedAt } = payload;
     if (!this.modelDir || generation !== this.generation || this.draining) return false;
     if (typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt) || startedAt <= 0) return false;
     if (type === 'speech') {
+      if (discard) return true;
+      this.prefix = new StopPrefix();
       this.speaking = startedAt;
       this.schedule();
+      return true;
+    }
+    if (type === 'prefix') {
+      if (discard || this.prefixBusy || this.pending.length || this.speaking !== startedAt || segmentId !== this.nextId || !this.onHold) return true;
+      if (typeof sampleRate !== 'number' || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 ||
+          !(samples instanceof Float32Array) || !samples.length || samples.length > sampleRate * 1.6) return true;
+      this.prefixBusy = true;
+      try { (this.worker ?? this.startWorker()).postMessage({ type, generation, segmentId, samples, sampleRate }); }
+      catch { this.prefixBusy = false; }
       return true;
     }
     if (type !== 'segment' || typeof segmentId !== 'number' || !Number.isSafeInteger(segmentId) || segmentId < 1) return false;
@@ -96,7 +114,9 @@ export class CapsuleSpeech {
     }
     ++this.nextId;
     this.speaking = undefined;
-    this.pending.push({ segmentId, startedAt, endedAt });
+    // 审批期间保持采集序号连续，不把片段交给本地或远端 ASR。
+    if (discard) return true;
+    this.pending.push({ segmentId, startedAt, endedAt, queuedAt: Date.now() });
     try {
       (this.worker ?? this.startWorker()).postMessage({ generation, segmentId, samples, sampleRate });
     } catch {
@@ -115,6 +135,11 @@ export class CapsuleSpeech {
   }
 
   private decoded(result: Result): void {
+    if (result.type === 'prefix') {
+      this.prefixBusy = false;
+      if (this.speaking && this.nextId === result.segmentId && this.prefix.observe(result.text)) this.onHold?.(this.speaking);
+      return;
+    }
     const segment = this.pending.shift();
     if (!segment || segment.segmentId !== result.segmentId || result.text === null) {
       this.close('转写失败，请重新开麦重说');
@@ -128,6 +153,7 @@ export class CapsuleSpeech {
       if (/[a-z0-9]$/i.test(this.text) && /^[a-z0-9]/i.test(text)) this.text += ' ';
       this.text += text;
       this.lastVoice = segment.endedAt;
+      this.asrMs = Date.now() - segment.queuedAt;
     }
     if (this.draining && !this.pending.length) {
       this.flush();
@@ -154,6 +180,6 @@ export class CapsuleSpeech {
     clearTimeout(this.timer);
     const text = this.text;
     this.text = '';
-    if (text) this.onText(text, this.generation, this.startedAt);
+    if (text) this.onText(text, this.generation, this.startedAt, this.lastVoice, this.asrMs);
   }
 }

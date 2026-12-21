@@ -9,8 +9,8 @@ port.on('message', ({ type, samples, sampleRate, generation, segmentId }) => {
   if (type === 'close') { port.close(); return; }
   try {
     const text = transcribe(samples, sampleRate);
-    port.postMessage({ generation, segmentId, text });
+    port.postMessage({ type, generation, segmentId, text });
   } catch {
-    port.postMessage({ generation, segmentId, text: null });
+    port.postMessage({ type, generation, segmentId, text: null });
   }
 });

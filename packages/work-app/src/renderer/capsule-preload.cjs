@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('capsule', {
   history: () => action('history'),
   expand: () => action('expand'),
   speech: (generation, startedAt) => action('speech', { generation, startedAt }),
+  prefix: (generation, segmentId, samples, sampleRate, startedAt) =>
+    action('prefix', { generation, segmentId, samples, sampleRate, startedAt }),
   segment: (generation, segmentId, samples, sampleRate, startedAt, endedAt) =>
     action('segment', { generation, segmentId, samples, sampleRate, startedAt, endedAt }),
   onState(callback) {

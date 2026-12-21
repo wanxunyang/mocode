@@ -101,7 +101,9 @@ interface ApprovalWaiter {
 
 let initialized: Promise<void> | null = null;
 let runtimeFacade: Runtime | null = null;
+import { LiveScope } from '../agent/live-scope.js';
 let activeRun: {
+  liveScope?: LiveScope;
   id: string;
   controller: AbortController;
   pending: Array<string | ContentPart[]>;
@@ -682,6 +684,8 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       });
     const control = new DesktopControl(async () => {
       if (controller.signal.aborted || activeRun?.id !== command.id) return 'end';
+      // 仅按本轮发起来源授权，不能由后续语音引导给键盘任务提权。
+      if (command.capsuleVoice === true) return 'allow';
       const options = ['允许接管', '仅观察', '拒绝'];
       const answer = await waitForApproval(
         command.id,
@@ -700,10 +704,11 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       if (answer.value === options[0]) return 'allow';
       return answer.value === '仅观察' ? 'observe' : 'end';
     });
+    const scope = new LiveScope(() => capsuleVoice);
+    activeRun.liveScope = scope;
+    const scopedTurn = () => scope.run(executeTurn);
     const result =
-      process.env.MOCODE_DESKTOP_CARDS === '1'
-        ? await control.run(controller.signal, executeTurn)
-        : await executeTurn();
+      process.env.MOCODE_DESKTOP_CARDS === '1' ? await control.run(controller.signal, scopedTurn) : await scopedTurn();
     persistSession();
     // Work App 每个聊天可有独立 host；另开聊天时旧 host 可能仍在运行。
     // 轮末先保存情节，让同一工作区的新聊天可以立即召回。
@@ -1876,6 +1881,9 @@ async function handle(command: HostCommand): Promise<void> {
   switch (command.type) {
     case 'run':
       return run(command);
+    case 'live_hold':
+      if (activeRun?.id === command.id) activeRun.liveScope?.hold();
+      return;
     case 'cancel':
       return cancel(command);
     case 'drop_next_turn':

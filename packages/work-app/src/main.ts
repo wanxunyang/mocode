@@ -1668,6 +1668,7 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   const task = taskById(requestId);
   if (!task) return;
   const event = envelope.event;
+  if (event) capsule?.observe(task.id, event);
   // text_delta / tool_output 等事件不改变侧栏。先留快照，只有任务记录真的变化才落盘、广播；
   // 否则每个正文 token 都会让 renderer 重画一次侧栏，鼠标按下与抬起之间按钮可能被替换而丢 click。
   const before = JSON.stringify(task);
@@ -2866,6 +2867,12 @@ async function handleAgentSend(value: Record<string, unknown>, fromCapsule = fal
     const aborted = { type: 'event', event: 'run_aborted', requestId: id, payload: {} };
     recordRecoveryEvent(id, aborted);
     pushRenderer('work:agent-event', aborted);
+    return;
+  }
+  if (value.type === 'live_hold') {
+    if (fromCapsule && capsule?.bound(id) && task.status === 'running') {
+      void agents.get(id)?.send({ type: 'live_hold', id } as unknown as HostCommand);
+    }
     return;
   }
   if (value.type === 'user_message') {

@@ -1,3 +1,4 @@
+import { isLiveVoice, waitLiveHold } from '../agent/live-scope.js';
 import {
   beginPathMutation as defaultBeginPathMutation,
   beginWorkspaceMutation as defaultBeginWorkspaceMutation,
@@ -498,6 +499,7 @@ export class ToolRuntime {
                 })
             : undefined;
         try {
+          if (isLiveVoice()) await waitLiveHold(signal);
           raw = await tool.execute(args, {
             signal,
             callId: opts?.callId,

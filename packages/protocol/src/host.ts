@@ -120,6 +120,7 @@ export type HostCommand =
        */
       delivery?: HostRunDelivery;
     }
+  | { id: string; type: 'live_hold' }
   | { id: string; type: 'cancel' }
   /**
    * 撤回一条排到下一轮的消息（`delivery: 'next-turn'`）。

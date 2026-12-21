@@ -111,7 +111,7 @@ function render() {
   document.body.classList.toggle('live', listening);
   document.body.classList.toggle('warn', !!(approval || error));
   $('mic').disabled = !state || busy;
-  $('mic').hidden = !loaded || !!approval;
+  $('mic').hidden = !loaded || (!!approval && !capture);
   $('mic').textContent = capture ? '关麦' : '开麦';
   $('mic').title = capture ? '关闭麦克风，不取消任务' : '停顿后自动发送至胶囊专属聊天，环境人声也可能被识别';
   $('mic').setAttribute('aria-pressed', String(listening));
@@ -125,7 +125,7 @@ function render() {
     return;
   }
 
-  const status = q ? '等待回答' : approval ? '已关麦 · 需要确认' : capture && !listening ? '正在启动麦克风' :
+  const status = q ? '等待回答' : approval ? (listening ? '麦克风已开 · 暂停识别' : '需要确认') : capture && !listening ? '正在启动麦克风' :
     state?.status || (listening ? '正在聆听' : '麦克风已关');
   const caption = error || (q ? (listening ? '请直接说出回答' : '开麦回答或点击选项') : approval ? '请在主窗口处理审批' : !opened && !capture ? warning :
     state?.caption || (listening ? '正在聆听 · 停顿后自动发送' : '麦克风已关'));
@@ -175,7 +175,7 @@ function segmenter(rec) {
   const rate = rec.ctx.sampleRate;
   const max = rate * 20;
   let segmentId = 0, startedAt = 0, endedAt = 0, quiet = 0, noise = .002;
-  let previous, chunks = [], total = 0;
+  let previous, chunks = [], total = 0, nextPrefix = rate * .24;
   return event => {
     if (capture !== rec) return;
     const frame = event.inputBuffer.getChannelData(0);
@@ -201,10 +201,17 @@ function segmenter(rec) {
     total += frame.length;
     if (voiced) { quiet = 0; endedAt = now; }
     else quiet += frame.length;
-    if (quiet < rate * .6 && total + frame.length <= max) return;
+    const partial = quiet < rate * .6 && total + frame.length <= max;
+    if (partial && (!state?.running || state.approval || state.question || total < nextPrefix || total > rate * 1.5)) return;
     const samples = new Float32Array(total);
     let offset = 0;
     for (const chunk of chunks) { samples.set(chunk, offset); offset += chunk.length; }
+    if (partial) {
+      nextPrefix = total + rate * .18;
+      void api.prefix(rec.generation, segmentId + 1, samples, rate, startedAt).catch(() => {});
+      return;
+    }
+    nextPrefix = rate * .24;
     void send(rec, api.segment(rec.generation, ++segmentId, samples, rate, startedAt, endedAt));
     chunks = [];
     startedAt = endedAt = quiet = total = 0;

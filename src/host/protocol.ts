@@ -133,6 +133,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       id,
       type: 'run',
       prompt: input.prompt,
+      ...(input.capsuleVoice === true ? { capsuleVoice: true } : {}),
       sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
       attachments: parseAttachments(input.attachments),
       ...(mode ? { mode } : {}),
@@ -141,6 +142,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       ...(input.memorySemantic === true ? { memorySemantic: true } : {}),
     };
   }
+  if (input.type === 'live_hold') return { id, type: 'live_hold' };
   if (input.type === 'cancel') return { id, type: 'cancel' };
   if (input.type === 'drop_next_turn') {
     // 下标必须显式给：缺了就当非法命令，不给「默认撤回队首」留口子。

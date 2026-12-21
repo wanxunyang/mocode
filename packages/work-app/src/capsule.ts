@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, screen, type IpcMainEvent, type IpcMainInv
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CapsuleSpeech } from './voice/capsule-speech.js';
+import { LiveTiming } from './voice/live-timing.js';
 
 type Snapshot = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string; history?: { role: string; text: string }[] };
 type Entry = { projectId?: string; taskId?: string; clientId: string; preferences: { mode: string; autoApprove: boolean } };
@@ -43,10 +44,13 @@ export function installCapsule(host: {
     let lastQuestion = question(), boundary = Date.now();
     const waiting = () => !question() && host.lookup(id)?.status === 'waiting';
     const running = () => !!question() || snapshot.running || host.lookup(id)?.status === 'running' || waiting();
+    let lastApproval = waiting();
     const paint = () => {
       if (!ready || closed || contents.isDestroyed()) return;
       const q = question();
-      if (q !== lastQuestion) {
+      const approval = waiting();
+      if (q !== lastQuestion || approval !== lastApproval) {
+        lastApproval = approval;
         boundary = Date.now(); pending = ''; lastQuestion = q;
       }
       const history = showHistory && phase === 'ready' ? snapshot.history ?? [] : undefined;
@@ -101,7 +105,8 @@ export function installCapsule(host: {
       host.send({ type: 'approval', id, approvalId: q.id, action: option ? 'selected' : 'submitted', value: option ?? text });
       return { ok: true };
     }
-    async function route(raw: string, signal: AbortSignal, startedAt: number) {
+    const timing = new LiveTiming();
+    async function route(raw: string, signal: AbortSignal, startedAt: number, endedAt: number, asrMs: number) {
       const q = question();
       if (startedAt <= boundary || signal.aborted || !current() || cancelled || waiting()) return;
       if (/^[嗯啊呃哦噢唔诶\s\p{P}]+$/u.test(raw)) return;
@@ -112,6 +117,7 @@ export function installCapsule(host: {
       // 按开口时间判断续接，转写排队不消耗窗口。只继承正常完成的同一胶囊任务。
       const elapsed = completedAt === undefined ? Infinity : Math.max(0, startedAt - completedAt);
       const followUp = !wasRunning && elapsed <= 120_000 && host.lookup(id)?.status === 'completed';
+      const judgeStart = Date.now();
       const decision = await host.judge.decide(text, wasRunning, previous, snapshot.status, lifetime.signal, {
         taskId, taskState: wasRunning ? 'running' : followUp ? 'completed' : 'idle',
         currentAction: followUp ? (elapsed <= 30_000 ? snapshot.summary ?? '' : '')
@@ -142,6 +148,7 @@ export function installCapsule(host: {
         default: return paint();
       }
       try {
+        timing.submission(endedAt, asrMs, Date.now() - judgeStart);
         host.send({ type: 'user_message', id });
         main.webContents.send('capsule:submitted', { taskId: id, text, running: activeNow });
         host.send({ type: 'run', capsuleVoice: true, id, sessionId: task.sessionId, prompt: text, attachments: [], clientId: entry.clientId,
@@ -156,14 +163,18 @@ export function installCapsule(host: {
       } catch { speech.mute(); error = '发送结果未知，请展开核对'; }
       paint();
     }
-    const speech = new CapsuleSpeech((text, _generation, startedAt) => {
+    const speech = new CapsuleSpeech((text, _generation, startedAt, endedAt, asrMs) => {
       const { signal } = gate;
-      queue = queue.then(() => route(text, signal, startedAt)).catch(() => {
+      queue = queue.then(() => route(text, signal, startedAt, endedAt, asrMs)).catch(() => {
         if (!closed && phase === 'ready') modelFailed();
       });
     }, (label, message, listening) => {
       if (!listening && !message.startsWith('已暂停收音') && !message.startsWith('积压转写完成')) resetJudge();
       caption = label; error = message; mic = listening; paint();
+    }, startedAt => {
+      if (startedAt > boundary && current() && !cancelled && mic && phase === 'ready' && !question() && host.lookup(id)?.status === 'running') {
+        host.send({ type: 'live_hold', id });
+      }
     });
     const timeout = setTimeout(() => close(), 8000);
     function close(restore = true) {
@@ -199,7 +210,6 @@ export function installCapsule(host: {
       const completed = snapshot.running && !next.running;
       snapshot = next;
       if (completed && !cancelled && previous && host.lookup(id)?.status === 'completed') completedAt = Date.now();
-      if (waiting()) speech.mute();
       if (!running()) cancelled = false;
       if (completed && next.summary && caption.startsWith('已提交')) caption = '';
       paint();
@@ -255,15 +265,17 @@ export function installCapsule(host: {
           host.judge.check();
           resetJudge();
           return { ok: true, generation: speech.open(host.voice.resolve()) };
+        case 'prefix':
+          if (!mic || cancelled || question() || host.lookup(id)?.status !== 'running') return { ok: true };
+          return { ok: speech.accept(value, typeof value.startedAt !== 'number' || value.startedAt <= boundary) };
         case 'speech': case 'segment':
-          return { ok: ready && mic && !cancelled && !waiting() && speech.accept(value) };
+          return { ok: ready && mic && !cancelled && speech.accept(value, waiting() || (typeof value.startedAt === 'number' && value.startedAt <= boundary)) };
         default: return { ok: false };
       }
       return { ok: true };
     }
-    return { win, close, update, action, get taskId() { return id; }, refresh() {
+    return { win, close, update, action, timing, get taskId() { return id; }, refresh() {
       if (!current()) return close();
-      if (waiting()) speech.mute();
       paint();
     } };
   }
@@ -289,5 +301,6 @@ export function installCapsule(host: {
     catch (cause) { return { ok: false, error: cause instanceof Error ? cause.message : '胶囊操作失败' }; }
   });
   app.on('will-quit', () => active?.close(false));
-  return { bound: (id: string) => active?.taskId === id, mute: () => active?.action({ type: 'mute' }), visible: () => !!active, refresh: () => active?.refresh() };
+  return { observe(id: string, event: string) { if (active?.taskId === id) active.timing.observe(event); },
+    bound: (id: string) => active?.taskId === id, mute: () => active?.action({ type: 'mute' }), visible: () => !!active, refresh: () => active?.refresh() };
 }

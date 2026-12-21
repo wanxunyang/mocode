@@ -448,12 +448,16 @@ async function toAttachment(path: string, m?: ComputerMetric): Promise<Frame & {
   t = Date.now();
   const { img } = downscale(png, maxEdge());
   if (m) m.scaleMs += Date.now() - t;
+  return encodeAttachment(img, m);
+}
+
+function encodeAttachment(img: PngImage, m: ComputerMetric | undefined): Frame & { img: PngImage } {
   const prev = lastFrame;
   let diff: number | undefined;
   if (prev && prev.width === img.width && prev.height === img.height) {
     diff = diffRatio(prev, img);
   }
-  t = Date.now();
+  const t = Date.now();
   const buf = encodePng(img);
   if (m) m.encodeMs += Date.now() - t;
   return {
@@ -554,6 +558,9 @@ async function actOnElement(
 }
 
 import { currentComputerBatch } from '../../runtime/computer-batch.js';
+import { isLiveVoice, liveCache } from '../../agent/live-scope.js';
+import { liveElementWait, liveObservation } from '../live-observation.js';
+import { liveScroll } from '../live-scroll.js';
 
 export function captureInspectFrame<T>(
   hwnd: number | undefined,
@@ -674,13 +681,31 @@ async function executeAction(
     }
     case 'scroll': {
       const [x, y] = toPhys(args.coordinate as [number, number]);
-      await injector.moveTo(x, y);
       const amount = (args.scroll_amount as number | undefined) ?? 3;
+      // Live 的分次滚动沿用现有 window 和 scroll_amount 参数，普通滚动不变。
+      if (isLiveVoice() && args.window !== undefined && amount > 1 && !isTraceSuspended()) {
+        const epoch = computerEpoch();
+        const target = await resolveWindow(args, screen, signal);
+        return liveScroll(
+          injector,
+          target,
+          () => getUiaService().windows(signal),
+          () => epoch === computerEpoch() && !isComputerGuide() && currentComputerBatch()?.canContinue() !== false,
+          x,
+          y,
+          args.scroll_direction as 'up' | 'down' | 'left' | 'right',
+          amount,
+          100,
+          signal,
+        );
+      }
+      await injector.moveTo(x, y);
       await injector.scroll(args.scroll_direction as 'up' | 'down' | 'left' | 'right', amount);
       return `scrolled ${args.scroll_direction} by ${amount} at (${x}, ${y})`;
     }
     case 'wait': {
-      await new Promise((r) => setTimeout(r, args.duration_ms as number));
+      if (isLiveVoice()) await sleepWithSignal(args.duration_ms as number, signal);
+      else await new Promise((r) => setTimeout(r, args.duration_ms as number));
       return `waited ${args.duration_ms}ms`;
     }
     case 'cursor_position': {
@@ -1281,12 +1306,19 @@ const computerToolBase: Tool = {
         const cond = parsed.condition;
         const timeoutMs = (args.timeout_ms as number | undefined) ?? WAIT_UNTIL_DEFAULT_TIMEOUT_MS;
 
+        const live = isLiveVoice() && !isTraceSuspended();
+        const cache = live ? liveCache() : undefined;
+        const frames = cache && liveObservation<{ img: PngImage; shot: ScreenState }>(cache);
+        const events = live && process.platform === 'win32' && 'target' in cond ? liveElementWait() : undefined;
         const grab = async (): Promise<PngImage> => {
           const t0 = Date.now();
           const shot = await capturePrimary(ctx?.signal);
-          m.captureMs += Date.now() - t0;
+          const capturedAt = Date.now();
+          m.captureMs += capturedAt - t0;
           try {
-            return downscale(decodePng(await readFile(shot.path)), maxEdge()).img;
+            const img = downscale(decodePng(await readFile(shot.path)), maxEdge()).img;
+            frames?.remember({ img, shot }, capturedAt);
+            return img;
           } finally {
             await rm(shot.path, { force: true }).catch(() => undefined);
           }
@@ -1314,7 +1346,9 @@ const computerToolBase: Tool = {
           elementExists,
           baseline: lastFrame,
           signal: ctx?.signal,
-        });
+          sleep: events?.sleep,
+        }).finally(() => events?.close());
+        const lastPoll = frames?.take();
         if (res.outcome === 'aborted') {
           return { status: 'aborted', code: 'ABORTED', retryable: false, output: 'wait_until aborted' };
         }
@@ -1328,11 +1362,18 @@ const computerToolBase: Tool = {
         const wantShot = timedOut || cond.kind === 'stable' || cond.kind === 'changed';
         let attachments: ToolOutcome['modelAttachments'];
         if (wantShot) {
-          const t2 = Date.now();
-          const shot = await capturePrimary(ctx?.signal);
-          m.captureMs += Date.now() - t2;
-          syncGeometry(shot);
-          const att = await toAttachment(shot.path, m);
+          if (live && epoch !== computerEpoch()) return guideChangedResult();
+          let att: Frame & { img: PngImage };
+          if (lastPoll) {
+            syncGeometry(lastPoll.shot);
+            att = encodeAttachment(lastPoll.img, m);
+          } else {
+            const t2 = Date.now();
+            const shot = await capturePrimary(ctx?.signal);
+            m.captureMs += Date.now() - t2;
+            syncGeometry(shot);
+            att = await toAttachment(shot.path, m);
+          }
           commitFrame(att.img);
           m.bytes = att.bytes;
           m.diff = att.diff;

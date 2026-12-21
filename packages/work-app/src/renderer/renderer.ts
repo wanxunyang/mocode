@@ -4091,47 +4091,19 @@ function scheduleFollowBottom(): void {
   requestFollowBottom();
 }
 
-/**
- * 切换任务后的贴底窗口。
- *
- * 同步渲染结束只是「大部分」布局定了：输入卡按草稿重算高度、字体就绪、图片解码、
- * mermaid 在 md 渲染之后异步画图，都会在贴底之后继续把内容撑高。只补微任务 + 一帧
- * 覆盖不到这些迟到增高，于是正在运行的会话会停在半截（首屏之后还在长，但已经没人再跟）。
- *
- * 窗口内每帧检查一次，一旦用户自己滚了（userScrolled）或窗口到期立刻退出，不留常驻 rAF。
- */
-const TASK_SWITCH_PIN_MS = 1000;
-let switchPinGeneration = 0;
-function scheduleTaskSwitchScroll(): void {
-  const generation = ++switchPinGeneration;
-  const until = Date.now() + TASK_SWITCH_PIN_MS;
-  const tick = (): void => {
-    if (generation !== switchPinGeneration || userScrolled || Date.now() > until) return;
-    if (!isAtBottom()) pinToBottom();
-    requestAnimationFrame(tick);
-  };
-  queueMicrotask(tick);
-}
-
-// 用户主动滚动:离开底部超过阈值,直到再次回到底之前都不再跟。
-// 高亮重算要遍历每条用户消息的 offsetTop —— 滚动事件每秒几十次，必须并到一帧一次。
+// 只有滚动事件可以判定用户离开底部。消息增高、窗口重排也会请求刷新，
+// 此时离底距离可能很大，但不能因此关闭跟随。
 const requestScrollSync = frameThrottle(() => {
-  // 位置还停在我们自己刚写入的贴底点上 = 这次是回声：内容刚长高时旧位置也会短暂停在这里，
-  // 据此判成「用户在看历史」会直接关掉后续跟随。
-  const atBottom = isAtBottom();
-  if (!isAutoScrollEcho()) userScrolled = !atBottom;
-  // 回声里也可能夹着用户自己滚回底部的那一下：流式跟随每帧都把自己写到贴底点，
-  // 用户翻上去再滚回来时落点恰好与那条记录重合，整段状态更新会被当成回声吞掉，
-  // 「回到最新」就吊在已经是底部的位置上不走。几何已贴底就必须收掉胶囊、恢复跟随。
-  else if (atBottom) userScrolled = false;
+  if (userScrolled && isAtBottom()) userScrolled = false;
   jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
-// scroll 状态要到下一帧才同步，贴底回调可能先执行。上滚时立即作废本次切换的贴底任务。
-conversation.addEventListener('wheel', (event) => {
-  if (event.deltaY < 0 && !event.ctrlKey) switchPinGeneration++;
+conversation.addEventListener('scroll', () => {
+  // 在同帧的 ResizeObserver 补贴底之前记录用户上滚；轨道高亮仍合并到下一帧。
+  if (!isAutoScrollEcho()) userScrolled = !isAtBottom();
+  requestScrollSync();
+  hideChangeHover();
 }, { passive: true });
-conversation.addEventListener('scroll', () => { requestScrollSync(); hideChangeHover(); }, { passive: true });
 jumpToLatest.addEventListener('click', () => {
   smartScrollToBottom(true);
   userScrolled = false;
@@ -4583,15 +4555,24 @@ const userMessageResize = new ResizeObserver((entries) => {
     ellipsis.hidden = !overflow;
   }
 });
+// Mermaid、图片可在任意时刻撑高消息，滚动容器本身却不变高。
+// 观察直接子节点，整批布局变化只在绘制前补一次贴底。
+const messageResize = new ResizeObserver(() => {
+  if (!userScrolled) pinToBottom();
+});
 new MutationObserver((records) => {
   for (const record of records) {
     record.removedNodes.forEach((node) => {
-      const text = node instanceof HTMLElement ? userMessageViews.get(node) : undefined;
-      if (text && !conversation.contains(node)) userMessageResize.unobserve(text);
+      if (!(node instanceof HTMLElement) || node.parentElement === conversation) return;
+      messageResize.unobserve(node);
+      const text = userMessageViews.get(node);
+      if (text) userMessageResize.unobserve(text);
     });
     record.addedNodes.forEach((node) => {
-      const text = node instanceof HTMLElement ? userMessageViews.get(node) : undefined;
-      if (text && conversation.contains(node)) userMessageResize.observe(text);
+      if (!(node instanceof HTMLElement) || node.parentElement !== conversation) return;
+      messageResize.observe(node);
+      const text = userMessageViews.get(node);
+      if (text) userMessageResize.observe(text);
     });
   }
   scheduleConvRail(); requestScrollSync();
@@ -6183,9 +6164,8 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   setEmptyStateVisible(conversation.querySelector('.message, .thread-notice') === null);
   setRunning(isRunning(taskId));
   promptInput.focus();
-  // syncComposerTo 可能改变输入卡高度，第一次贴底时布局还未稳定；在微任务和下一帧各补一次，
-  // 确保正在运行任务的最新输出与状态行落在真正的底部。
-  scheduleTaskSwitchScroll();
+  // 草稿和候选块就绪后收尾；后续异步增高由 messageResize 跟随。
+  scheduleFollowBottom();
 }
 
 function openInspector(tab: InspectorTab): void {
