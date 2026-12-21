@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { CapsuleSpeech } from './voice/capsule-speech.js';
 
 type Snapshot = { taskId: string; running: boolean; approval: boolean; status: string; summary?: string; history?: { role: string; text: string }[] };
-type Entry = { clientId: string; preferences: { mode: string; autoApprove: boolean } };
+type Entry = { projectId?: string; taskId?: string; clientId: string; preferences: { mode: string; autoApprove: boolean } };
 type Task = { id: string; sessionId?: string; status: string };
 const renderer = fileURLToPath(new URL('./renderer/', import.meta.url));
 function owns(event: IpcMainEvent | IpcMainInvokeEvent, win?: BrowserWindow | null): boolean {
@@ -13,7 +13,7 @@ function owns(event: IpcMainEvent | IpcMainInvokeEvent, win?: BrowserWindow | nu
 
 export function installCapsule(host: {
   main(): BrowserWindow | null | undefined;
-  bind(fresh: boolean): Task;
+  bind(projectId?: string, taskId?: string): Task | undefined;
   lookup(id: string): Task | undefined;
   question(id: string): { id: string; title: string; options: string[] } | undefined;
   send(value: Record<string, unknown>): void;
@@ -22,7 +22,7 @@ export function installCapsule(host: {
   judge: import('./voice/judge.js').VoiceJudge;
 }) {
   let active: ReturnType<typeof create> | undefined;
-  function create(main: BrowserWindow, entry: Entry) {
+  function create(main: BrowserWindow, entry: Entry, initial: Task) {
     const { workArea } = screen.getDisplayMatching(main.getBounds());
     const width = Math.min(workArea.width, 440);
     const win = new BrowserWindow({
@@ -34,7 +34,7 @@ export function installCapsule(host: {
     const { webContents: contents } = win;
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', e => e.preventDefault());
-    let id = host.bind(false).id;
+    let id = initial.id;
     let ready = false, cancelled = false, closed = false;
     let snapshot: Snapshot = { taskId: id, approval: false, running: false, status: 'MoCode Live' };
     let mic = false, caption = '', error = '', showHistory = false;
@@ -64,6 +64,12 @@ export function installCapsule(host: {
     let previous = '', goal = '', pending = '', pendingUntil = 0;
     let lastAt: number | undefined;
     let recent: string[] = [];
+    let completedAt: number | undefined;
+    function clearInteraction() {
+      previous = goal = '';
+      recent = [];
+      lastAt = completedAt = undefined;
+    }
     let phase: 'loading' | 'ready' | 'failed' = 'loading';
     const lifetime = new AbortController();
     function modelFailed() {
@@ -103,15 +109,22 @@ export function installCapsule(host: {
       pending = '';
       const wasRunning = running();
       const taskId = id;
+      // 按开口时间判断续接，转写排队不消耗窗口。只继承正常完成的同一胶囊任务。
+      const elapsed = completedAt === undefined ? Infinity : Math.max(0, startedAt - completedAt);
+      const followUp = !wasRunning && elapsed <= 120_000 && host.lookup(id)?.status === 'completed';
       const decision = await host.judge.decide(text, wasRunning, previous, snapshot.status, lifetime.signal, {
-        taskId, taskState: wasRunning ? 'running' : 'idle',
-        currentAction: (snapshot.summary || snapshot.status).slice(0,160),
+        taskId, taskState: wasRunning ? 'running' : followUp ? 'completed' : 'idle',
+        currentAction: followUp ? (elapsed <= 30_000 ? snapshot.summary ?? '' : '')
+          : (snapshot.summary || snapshot.status).slice(0,160),
         pendingQuestion: q && [q.title, ...q.options].join(' · ').slice(0, 480),
         currentGoal: goal, lastAcceptedInstruction: previous.slice(-160),
         recentAcceptedMessages: recent.slice(), lastInteractionAt: lastAt,
       });
       const task = host.lookup(id);
-      if (startedAt <= boundary || q !== question() || signal.aborted || closed || !task || task.id !== taskId || cancelled || waiting() || wasRunning !== running()) return;
+      if (startedAt <= boundary || q !== question() || signal.aborted || closed || !task || task.id !== taskId || cancelled || waiting()) return;
+      const activeNow = running();
+      // 判断期间上一轮自然完成：只允许已放行的引导续接为新一轮，不重放停止指令。
+      if (wasRunning !== activeNow && !(wasRunning && decision === '2' && task.status === 'completed' && completedAt !== undefined)) return;
       if (decision === '0') return;
       caption = '';
       if (q && (decision === '1' || decision === '2')) { answer(q, text); return; }
@@ -119,7 +132,7 @@ export function installCapsule(host: {
         case '1':
           if (wasRunning || running()) { caption = '当前任务进行中，新任务未提交'; return paint(); }
           break;
-        case '2': if (!wasRunning || !running()) return paint(); break;
+        case '2': if (!wasRunning) return paint(); break;
         case '3': caption = snapshot.status || (running() ? '执行中' : '当前没有任务'); return paint();
         case '4': if (wasRunning && running()) action({ type: 'stop' }); return paint();
         case '5': caption = '在'; return paint();
@@ -130,10 +143,12 @@ export function installCapsule(host: {
       }
       try {
         host.send({ type: 'user_message', id });
-        main.webContents.send('capsule:submitted', { taskId: id, text, running: wasRunning });
+        main.webContents.send('capsule:submitted', { taskId: id, text, running: activeNow });
         host.send({ type: 'run', capsuleVoice: true, id, sessionId: task.sessionId, prompt: text, attachments: [], clientId: entry.clientId,
           mode: entry.preferences.mode, autoApprove: entry.preferences.autoApprove });
-        if (!wasRunning) { goal = text.slice(0, 240); recent = []; }
+        if (!wasRunning && !followUp) clearInteraction();
+        completedAt = undefined;
+        if (!activeNow) goal = text.slice(0, 240);
         recent = [...recent.slice(-2), text.slice(-160)];
         lastAt = Date.now();
         previous = text;
@@ -183,6 +198,7 @@ export function installCapsule(host: {
       if (next.taskId !== id) return;
       const completed = snapshot.running && !next.running;
       snapshot = next;
+      if (completed && !cancelled && previous && host.lookup(id)?.status === 'completed') completedAt = Date.now();
       if (waiting()) speech.mute();
       if (!running()) cancelled = false;
       if (completed && next.summary && caption.startsWith('已提交')) caption = '';
@@ -217,9 +233,10 @@ export function installCapsule(host: {
         case 'fresh':
           if (running() || cancelled) return { ok: false, error: '请先停止当前胶囊任务' };
           speech.mute();
-          previous = goal = '';
-          recent = []; lastAt = undefined;
-          id = host.bind(true).id;
+          clearInteraction();
+          const next = host.bind(entry.projectId);
+          if (!next) return { ok: false, error: '工作空间已不可用' };
+          id = next.id;
           snapshot = { taskId: id, running: false, approval: false, status: '新胶囊会话' };
           main.webContents.send('capsule:bound', { taskId: id });
           paint(); break;
@@ -228,6 +245,7 @@ export function installCapsule(host: {
           speech.mute();
           if (!cancelled && running()) {
             cancelled = true;
+            clearInteraction();
             host.send({ type: 'cancel', id });
             paint();
           }
@@ -252,7 +270,9 @@ export function installCapsule(host: {
   ipcMain.handle('capsule:enter', async (event, entry: Entry) => {
     const main = host.main();
     if (!main || !owns(event, main) || active || !entry?.preferences) return { ok: false };
-    const instance = create(main, entry);
+    const initial = host.bind(entry.projectId, entry.taskId);
+    if (!initial) return { ok: false, error: '工作空间或会话已不可用' };
+    const instance = create(main, entry, initial);
     active = instance;
     try {
       main.webContents.send('capsule:bound', { taskId: instance.taskId });
@@ -269,5 +289,5 @@ export function installCapsule(host: {
     catch (cause) { return { ok: false, error: cause instanceof Error ? cause.message : '胶囊操作失败' }; }
   });
   app.on('will-quit', () => active?.close(false));
-  return { mute: () => active?.action({ type: 'mute' }), visible: () => !!active, refresh: () => active?.refresh() };
+  return { bound: (id: string) => active?.taskId === id, mute: () => active?.action({ type: 'mute' }), visible: () => !!active, refresh: () => active?.refresh() };
 }

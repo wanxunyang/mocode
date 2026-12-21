@@ -399,7 +399,7 @@ declare global {
       voiceTranscribe: (payload: { samples: Float32Array; sampleRate: number; selected: string }) => Promise<{ ok: boolean; text?: string; message?: string }>;
       voiceCapabilities?: () => Promise<Array<{ name: string; enabled: boolean }>>;
       voiceMark?: (name: string, enabled: boolean) => Promise<{ ok: boolean; message?: string }>;
-      enterCapsule: (value: { preferences: ComposerPreferences; clientId: string }) => Promise<{ ok: boolean; error?: string; taskId?: string }>;
+      enterCapsule: (value: { preferences: ComposerPreferences; clientId: string; projectId?: string; taskId?: string }) => Promise<{ ok: boolean; error?: string; taskId?: string }>;
       onCapsuleBound: (callback: (value: { taskId: string }) => void) => void;
       onCapsuleExpand: (callback: (value: { taskId: string }) => void) => void;
       updateCapsule: (value: CapsuleUpdate) => void;
@@ -1996,9 +1996,11 @@ function renderTasks(): void {
   const supervisorTasks = current.tasks.filter((task) => executionModeOf(task) === 'supervisor').sort(byUpdatedDesc);
   const plainTasks = current.tasks.filter((task) => executionModeOf(task) !== 'supervisor');
   const recent = splitRecentTasks(plainTasks);
-  const spaces = current.projects.map((project) => ({
+  // Scratch 保留空 projectId 和历史路径，只在展示层作为内置空间分组。
+  const defaultSpace: Project = { id: '__scratch__', name: 'MoCode Default', root: '', branch: '' };
+  const spaces = [defaultSpace, ...current.projects].map((project) => ({
     project,
-    tasks: plainTasks.filter((task) => task.projectId === project.id).sort(byUpdatedDesc),
+    tasks: plainTasks.filter((task) => (task.projectId || '__scratch__') === project.id).sort(byUpdatedDesc),
   }));
   // 空间内联区与「更多」展开区 = 任务 + 终端会话按时间混排（规则见 space-entries.ts）。
   // 会话池 = 批量快照（每空间最近 20 条）+ 展开「更多」时从磁盘取回的全量。
@@ -2161,7 +2163,7 @@ function renderTasks(): void {
     <span class="project-group-name" title="${escapeHtml(project.root)}">${escapeHtml(project.name)}</span>
     <span class="project-group-wait"${(waitingByProject.get(project.id) ?? 0) ? '' : ' hidden'}>${icon('warn')}${waitingByProject.get(project.id) ?? 0}</span>
     <span class="project-group-chevron">${icon(isCollapsed ? 'chevron-right' : 'chevron-down')}</span>
-    ${project.id === '__live__' ? '' : `<span class="project-group-actions"><button class="project-menu-btn icon-button-square" data-new-task-project="${projectId}" title="${t('sidebar.newTaskInSpace')}" aria-label="${t('sidebar.newTaskInProject', { name: escapeHtml(project.name) })}">${icon('plus')}</button><button class="project-menu-btn icon-button-square" data-project-menu="${projectId}" title="${t('sidebar.moreActions')}" aria-label="${t('sidebar.moreActionsFor', { name: escapeHtml(project.name) })}">${icon('more')}</button></span>`}
+    ${project.id === '__live__' ? '' : project.id === '__scratch__' ? `<span class="project-group-actions"><button class="project-menu-btn icon-button-square" data-group-action="new-task" title="${t('sidebar.newTaskNoSpace')}" aria-label="${t('sidebar.newTaskNoSpace')}">${icon('plus')}</button></span>` : `<span class="project-group-actions"><button class="project-menu-btn icon-button-square" data-new-task-project="${projectId}" title="${t('sidebar.newTaskInSpace')}" aria-label="${t('sidebar.newTaskInProject', { name: escapeHtml(project.name) })}">${icon('plus')}</button><button class="project-menu-btn icon-button-square" data-project-menu="${projectId}" title="${t('sidebar.moreActions')}" aria-label="${t('sidebar.moreActionsFor', { name: escapeHtml(project.name) })}">${icon('more')}</button></span>`}
   </div>
   <div class="project-group-tasks">${(() => {
     const view = spaceViews.get(project.id)!;
@@ -11679,6 +11681,45 @@ function releaseCapsule(): void {
   capsuleButton.disabled = false;
 }
 
+function chooseCapsuleTarget(): Promise<{ projectId: string; taskId?: string } | undefined> {
+  const zh = getLang().startsWith('zh');
+  const dialog = document.createElement('dialog');
+  dialog.className = 'capsule-target';
+  dialog.setAttribute('aria-label', 'MoCode Live');
+  dialog.innerHTML = `<form method="dialog">
+    <strong>MoCode Live</strong>
+    <label>${zh ? '工作空间' : 'Workspace'}<select name="workspace"></select></label>
+    <label>${zh ? '会话' : 'Conversation'}<select name="conversation"></select></label>
+    <footer><button value="cancel" type="button">${zh ? '取消' : 'Cancel'}</button>
+    <button value="open" type="submit">${zh ? '进入 Live' : 'Open Live'}</button></footer></form>`;
+  const workspace = dialog.querySelector<HTMLSelectElement>('[name=workspace]')!;
+  const conversation = dialog.querySelector<HTMLSelectElement>('[name=conversation]')!;
+  workspace.add(new Option(zh ? '不选空间 · MoCode Live' : 'No workspace · MoCode Live', '__live__'));
+  workspace.add(new Option('MoCode Default', '__scratch__'));
+  for (const project of state?.projects ?? []) {
+    if (project.id !== '__live__') workspace.add(new Option(`${project.name} · ${project.root}`, project.id));
+  }
+  const updateTasks = () => {
+    conversation.replaceChildren(new Option(zh ? '新建会话' : 'New conversation', ''));
+    const tasks = (state?.tasks ?? []).filter(task => executionModeOf(task) !== 'supervisor'
+      && (task.projectId || '__scratch__') === workspace.value);
+    for (const task of tasks) {
+      conversation.add(new Option(`${taskTitle(task)} · ${new Date(task.updatedAt).toLocaleString()}`, task.id));
+    }
+  };
+  workspace.onchange = updateTasks;
+  updateTasks();
+  dialog.querySelector('button')!.onclick = () => dialog.close('cancel');
+  return new Promise(resolve => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'open' ? { projectId: workspace.value, taskId: conversation.value || undefined } : undefined);
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 capsuleButton.addEventListener('click', async () => {
   if (capsuleButton.disabled) return;
   if (openingVoice || voiceBusy) {
@@ -11686,8 +11727,10 @@ capsuleButton.addEventListener('click', async () => {
   }
   capsuleButton.disabled = true;
   try {
+    const target = await chooseCapsuleTarget();
+    if (!target) { capsuleButton.disabled = false; return; }
     if (voiceRecorder) await stopVoiceRecording();
-    const result = await window.mocode.enterCapsule({ clientId: CLIENT_ID, preferences: composerPreferencesFor('') });
+    const result = await window.mocode.enterCapsule({ ...target, clientId: CLIENT_ID, preferences: composerPreferencesFor(target.taskId ?? '') });
     if (!result.ok) throw new Error(result.error || '无法打开胶囊');
     if (result.taskId && !capsuleBinding && capsuleButton.disabled) bindCapsule(result.taskId);
   } catch (error) {

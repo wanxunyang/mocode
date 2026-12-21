@@ -1125,7 +1125,7 @@ function discardEmptyDrafts(keepId?: string): boolean {
   // 这期间用户从定时任务页跳到别的任务就会触发一次清理 —— 结果把正在启动的定时任务连同
   // 它的 host 与恢复日志一起删掉，run_completed 再也到不了，定时任务页那次运行永远停在
   // 「运行中」。它们由 scheduledTaskRuns 显式登记，不属于可丢弃的空壳。
-  const ids = discardableDraftIds(state.tasks.filter((task) => !scheduledTaskRuns.has(task.id) && !task.id.startsWith('capsule-')), keepId);
+  const ids = discardableDraftIds(state.tasks.filter((task) => !scheduledTaskRuns.has(task.id) && !capsule?.bound(task.id) && !task.id.startsWith('capsule-')), keepId);
   if (!ids.length) return false;
   for (const id of ids) {
     const agent = agents.get(id);
@@ -1675,7 +1675,7 @@ function updateTaskFromAgent(envelope: HostEnvelope): void {
   if (event === 'run_started') { task.status = 'running'; if (typeof payload.sessionId === 'string') task.sessionId = payload.sessionId; }
   if (event === 'approval_requested') {
     task.status = 'waiting';
-    if (task.id.startsWith('capsule-')) {
+    if (task.executionMode !== 'supervisor') {
       capsuleQuestions.delete(task.id);
       if (payload.kind === 'ask_human' && payload.allowCustom === true && typeof payload.approvalId === 'string' && payload.approvalId && typeof payload.title === 'string') {
         capsuleQuestions.set(task.id, { id: payload.approvalId, title: payload.title, options: Array.isArray(payload.options) ? payload.options.map(String) : [] });
@@ -2839,7 +2839,8 @@ function providerHostOf(raw: string): string {
  * 统一指令入口：桌面渲染层与手机网页端共用（run/cancel/approval/排队/撤回）。
  * 从 ipcMain.on('work:agent-send') 原样抽出，语义不变。
  */
-async function handleAgentSend(value: Record<string, unknown>): Promise<void> {
+async function handleAgentSend(value: Record<string, unknown>, fromCapsule = false): Promise<void> {
+  if (!fromCapsule && value.capsuleVoice) value = { ...value, capsuleVoice: false };
   const id = typeof value.id === 'string' ? value.id : randomUUID();
   const task = taskById(id);
   if (!task) { reportTaskError(id, tMain('main.task.notExist')); return; }
@@ -3150,13 +3151,16 @@ function ensureLiveProject(): void {
 }
 
 // 不能调用 createTaskRecord，它会切换主窗并清理草稿。
-function capsuleTask(fresh: boolean): TaskRecord {
-  const previous = state.tasks.filter(task => task.id.startsWith('capsule-') && task.projectId === LIVE_PROJECT_ID)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-  if (previous && !fresh) return previous;
+function capsuleTask(space = LIVE_PROJECT_ID, taskId?: string): TaskRecord | undefined {
+  const projectId = space === '__scratch__' ? '' : space || LIVE_PROJECT_ID;
+  if (projectId && !state.projects.some(project => project.id === projectId)) return undefined;
+  if (taskId) {
+    const task = taskById(taskId);
+    return task && task.projectId === projectId && task.executionMode !== 'supervisor' ? task : undefined;
+  }
   const now = new Date().toISOString();
   const task: TaskRecord = {
-    id: `capsule-${randomUUID()}`, projectId: LIVE_PROJECT_ID, title: 'MoCode Live', status: 'queued',
+    id: `capsule-${randomUUID()}`, projectId, title: 'MoCode Live', status: 'queued',
     createdAt: now, updatedAt: now, changedFiles: [],
   };
   state.tasks.unshift(task);
@@ -3173,8 +3177,8 @@ function installIpc(): void {
     voice,
     main: () => windowRef, bind: capsuleTask, lookup: id => {
       const task = taskById(id);
-      return task && task.projectId === LIVE_PROJECT_ID && id.startsWith('capsule-') ? task : undefined;
-    }, send: handleAgentSend, question: id => capsuleQuestions.get(id),
+      return task && task.executionMode !== 'supervisor' && workspaceForTask(task) ? task : undefined;
+    }, send: value => handleAgentSend(value, true), question: id => capsuleQuestions.get(id),
     hideActivity: () => { activityBar?.destroy(); activityBar = undefined; },
   });
   ipcMain.handle('work:get-state', () => state);
@@ -3307,7 +3311,7 @@ function installIpc(): void {
   ipcMain.handle('work:set-task-project', async (_event, taskId: string, projectId: string) => {
     const task = taskById(taskId);
     if (!task || typeof projectId !== 'string') return { ok: false, message: tMain('main.task.projectNotExist') };
-    if (task.projectId === LIVE_PROJECT_ID || projectId === LIVE_PROJECT_ID || task.sessionId || task.status === 'running' || task.status === 'waiting') {
+    if (capsule?.bound(task.id) || task.projectId === LIVE_PROJECT_ID || projectId === LIVE_PROJECT_ID || task.sessionId || task.status === 'running' || task.status === 'waiting') {
       return { ok: false, message: tMain('main.task.cannotChangeSpace') };
     }
     const target = projectId && state.projects.some((item) => item.id === projectId) ? projectId : '';

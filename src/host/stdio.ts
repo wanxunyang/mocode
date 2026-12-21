@@ -596,7 +596,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       return;
     }
     activeRun.pending.push(inputForRun(command));
-    activeRun.pendingVoice = command.capsuleVoice === true && command.id.startsWith('capsule-');
+    activeRun.pendingVoice = command.capsuleVoice === true;
     queryHistory.push(command.prompt);
     // 立即打断正在跑的工具批次：这批工具是为旧要求跑的，用户刚改了方向就该让路。
     // 被打断的工具以 ABORTED 终态回灌（配对不破，本轮不取消），下一步开头取走这条补充。
@@ -647,7 +647,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       memoryEnabled && isTurnRecallEnabled()
         ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
-    let capsuleVoice = command.capsuleVoice === true && command.id.startsWith('capsule-');
+    let capsuleVoice = command.capsuleVoice === true;
     let livePrompt: string | undefined;
     let liveSource: ChatMessage | undefined;
     const executeTurn = () =>
