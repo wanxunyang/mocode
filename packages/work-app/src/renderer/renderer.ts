@@ -2495,10 +2495,7 @@ function clearWorkspace(): void {
   closeDocView();
   hideContextUsageDetails();
   closeConvSearch();
-  // 切走会话：贴底点的残影不能带到下一条会话（新会话内容初始为 0，恰好与旧值相同时会把
-  // 用户第一次滚动当成回声吞掉）。
-  autoScrollTop = -1;
-  autoScrollAt = 0;
+  resumeFollowing();
   conversation.innerHTML = '';
   userTurnIndex = 0;
   setEmptyStateVisible(true);
@@ -2690,7 +2687,10 @@ function userMessageBody(message: HTMLElement, text: string): HTMLElement {
   toggle.addEventListener('click', () => {
     const expanded = toggle.getAttribute('aria-expanded') !== 'true';
     setUserMessageExpanded(toggle, expanded);
-    if (!expanded) toggle.scrollIntoView({ block: 'nearest' });
+    if (!expanded) {
+      beginReadingGesture();
+      toggle.scrollIntoView({ block: 'nearest' });
+    }
   });
   userMessageViews.set(message, fullText);
   return body;
@@ -2746,9 +2746,8 @@ function addMessage(kind: 'user' | 'assistant', text = '', images: Attachment[] 
     // 非 force 版本只在离底 < 96px 时跟随,而 append 一条多行/带图消息本身就撑高过 96px,
     // 于是新气泡落在视口下方、MutationObserver 再判定 userScrolled=true 弹出「回到最新」
     // —— 用户发完消息却停在原地。用户消息一律强制贴底。
-    userScrolled = false;
+    resumeFollowing();
     smartScrollToBottom(true);
-    jumpToLatest.classList.add('hidden');
   } else {
     // 助手气泡仍按旧口径:你往上翻看历史时不把你拽下来。
     smartScrollToBottom();
@@ -3989,30 +3988,38 @@ function isAtBottom(): boolean {
   return distance < AT_BOTTOM_THRESHOLD;
 }
 
-/**
- * 上一次**程序**贴底写入的位置（= 写入后的实际 scrollTop）与时刻。
- *
- * 必须记：`scrollTop` 赋值同样会派发 scroll 事件，而 scroll 监听器会把「不在底部」读成
- * 「用户翻上去了」。切到正在运行的会话时，贴底之后内容立刻继续长高 —— 跟随时读到的
- * `isAtBottom()` 已是 false，于是自动跟随当帧就被自己关掉，表现为「切过去停在半截」。
- * 带时刻是因为内容增长时 scrollTop 会暂时与我们写入的位置相同：只看位置会把「用户恰好
- * 停在那一点」也吞掉。窗口取一帧级的短时长，足够盖住自己触发的那次 scroll 回调。
- */
-let autoScrollTop = -1;
-let autoScrollAt = 0;
-const AUTO_SCROLL_ECHO_MS = 250;
-
-/** 这次 scroll 是不是我们自己贴底触发的回声。 */
-function isAutoScrollEcho(): boolean {
-  return Date.now() - autoScrollAt < AUTO_SCROLL_ECHO_MS && Math.abs(conversation.scrollTop - autoScrollTop) < 1;
+// 只有明确的阅读操作能暂停跟随。scroll 本身不区分程序、布局和用户。
+// 在原生滚动真正发生前暂缓贴底；嵌套滚动区吃掉操作时不改变阅读状态。
+let readingStart: number | null = null;
+let readingFrame = 0;
+let scrollbarHeld = false;
+function endReadingGesture(): void {
+  scrollbarHeld = false;
+  cancelAnimationFrame(readingFrame);
+  readingStart = null;
 }
-
-/** 程序贴底：写入并记下（写入后的实际值），供 scroll 监听器认出「这次是我自己滚的」。 */
+function resumeFollowing(): void {
+  endReadingGesture();
+  userScrolled = false;
+  jumpToLatest.classList.add('hidden');
+}
+function beginReadingGesture(): void {
+  if (readingStart !== null) return;
+  readingStart = conversation.scrollTop;
+  // Chromium 的平滑定位可能在第二帧之后才产生首个 scroll。
+  // 只为未移动的操作清理标记；产生移动后由 scrollend 收尾。
+  let frames = 4;
+  const check = (): void => {
+    if (scrollbarHeld || readingStart !== conversation.scrollTop) return;
+    if (--frames > 0) { readingFrame = requestAnimationFrame(check); return; }
+    endReadingGesture();
+    if (!userScrolled && !isAtBottom()) pinToBottom();
+  };
+  readingFrame = requestAnimationFrame(check);
+}
 function pinToBottom(): void {
+  if (readingStart !== null) return;
   conversation.scrollTop = conversation.scrollHeight - conversation.clientHeight;
-  // 回读而不是用目标值：内容比视口矮时浏览器会夹到 0，记目标值会让监听器误判成用户滚动。
-  autoScrollTop = conversation.scrollTop;
-  autoScrollAt = Date.now();
 }
 
 /**
@@ -4091,23 +4098,52 @@ function scheduleFollowBottom(): void {
   requestFollowBottom();
 }
 
-// 只有滚动事件可以判定用户离开底部。消息增高、窗口重排也会请求刷新，
-// 此时离底距离可能很大，但不能因此关闭跟随。
+// 位置变化只能恢复跟随，不能单独关闭跟随。
 const requestScrollSync = frameThrottle(() => {
   if (userScrolled && isAtBottom()) userScrolled = false;
   jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
+conversation.addEventListener('wheel', (event) => {
+  if (!event.ctrlKey && event.deltaY < 0 && !event.defaultPrevented) beginReadingGesture();
+}, { passive: true });
+conversation.addEventListener('touchmove', beginReadingGesture, { passive: true });
+conversation.addEventListener('keydown', (event) => {
+  if (!event.defaultPrevented && (['ArrowUp', 'PageUp', 'Home'].includes(event.key)
+    || (event.shiftKey && event.key === ' '))) beginReadingGesture();
+});
+conversation.addEventListener('pointerdown', (event) => {
+  const x = event.clientX - conversation.getBoundingClientRect().left;
+  if (x >= conversation.clientLeft + conversation.clientWidth) scrollbarHeld = true;
+  if (event.button === 1 || scrollbarHeld) beginReadingGesture();
+});
+function releaseScrollbar(): void {
+  if (!scrollbarHeld) return;
+  userScrolled = !isAtBottom();
+  endReadingGesture();
+  requestScrollSync();
+}
+window.addEventListener('pointerup', releaseScrollbar);
+window.addEventListener('pointercancel', releaseScrollbar);
+window.addEventListener('blur', releaseScrollbar);
+conversation.addEventListener('pointermove', (event) => {
+  if (event.buttons && (event.buttons & 4 || window.getSelection()?.type === 'Range')) beginReadingGesture();
+});
+conversation.addEventListener('scrollend', () => {
+  if (!scrollbarHeld) endReadingGesture();
+});
 conversation.addEventListener('scroll', () => {
-  // 在同帧的 ResizeObserver 补贴底之前记录用户上滚；轨道高亮仍合并到下一帧。
-  if (!isAutoScrollEcho()) userScrolled = !isAtBottom();
+  if (readingStart !== null) {
+    userScrolled = !isAtBottom();
+  } else if (!userScrolled && !isAtBottom()) {
+    scheduleFollowBottom();
+  }
   requestScrollSync();
   hideChangeHover();
 }, { passive: true });
 jumpToLatest.addEventListener('click', () => {
+  resumeFollowing();
   smartScrollToBottom(true);
-  userScrolled = false;
-  jumpToLatest.classList.add('hidden');
   // 焦点交给输入框,不能给 #conversation:后者只是 tabindex="-1" 的 <section>,
   // 不可编辑。Chromium 会把"焦点在不可编辑元素上"报成空光标矩形,输入法候选框
   // 于是贴到窗口左上角,按键落进一个没有文字目标的 composition —— 表现就是
@@ -4329,6 +4365,7 @@ function jumpToRailMessage(messageIndex: number): void {
   const message = conversation.querySelectorAll<HTMLElement>('.message.user')[messageIndex];
   if (!message) return;
   // 手写滚动而不是 scrollIntoView:要控制"停在顶部往下一点"。
+  beginReadingGesture();
   conversation.scrollTo({ top: Math.max(0, message.offsetTop - RAIL_ANCHOR_OFFSET), behavior: 'smooth' });
 }
 
@@ -4423,6 +4460,7 @@ function pressRailToY(clientY: number): void {
   const first = railDotCenters[0]!;
   const last = railDotCenters[railDotCenters.length - 1]!;
   const ratio = Math.max(0, Math.min(1, (pointerY - first) / Math.max(1, last - first)));
+  beginReadingGesture();
   conversation.scrollTop = ratio * maxScroll;
   syncConvRailActive();
 }
@@ -5267,6 +5305,7 @@ function openConvSearch(): void {
       const toggle = preview.parentElement?.querySelector<HTMLButtonElement>('.user-message-toggle');
       if (toggle) setUserMessageExpanded(toggle, true);
     }
+    beginReadingGesture();
     current.scrollIntoView({ block: 'center', behavior: 'smooth' });
     status.textContent = `${cursor + 1} / ${hits.length}`;
   }
@@ -6069,10 +6108,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   closeConvSearch();
   // 滚动位置属于当前视图，不应把上一个任务手动上翻的状态带进来。
   // 否则后面的状态行 / 流式输出会被 smartScrollToBottom 视为「用户正在看历史」而留在视口下面。
-  userScrolled = false;
-  jumpToLatest.classList.add('hidden');
-  autoScrollTop = -1;
-  autoScrollAt = 0;
+  resumeFollowing();
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
