@@ -51,7 +51,7 @@ export function installCapsule(host: {
       const approval = waiting();
       if (q !== lastQuestion || approval !== lastApproval) {
         lastApproval = approval;
-        boundary = Date.now(); pending = ''; lastQuestion = q;
+        boundary = Date.now(); lastQuestion = q;
       }
       const history = showHistory && phase === 'ready' ? snapshot.history ?? [] : undefined;
       const height = (q && phase === 'ready' ? 212 : 76) + (history ? 284 : 0);
@@ -65,7 +65,7 @@ export function installCapsule(host: {
     contents.session.setPermissionRequestHandler((wc, permission, callback, details) => {
       callback(!closed && mic && wc === contents && permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio');
     });
-    let previous = '', goal = '', pending = '', pendingUntil = 0;
+    let previous = '', goal = '';
     let lastAt: number | undefined;
     let recent: string[] = [];
     let completedAt: number | undefined;
@@ -95,7 +95,6 @@ export function installCapsule(host: {
     function resetJudge() {
       gate.abort();
       gate = new AbortController();
-      pending = '';
     }
     function answer(q: NonNullable<ReturnType<typeof question>>, text: string) {
       if (q !== question() || cancelled || phase !== 'ready') return { ok: false };
@@ -110,8 +109,12 @@ export function installCapsule(host: {
       const q = question();
       if (startedAt <= boundary || signal.aborted || !current() || cancelled || waiting()) return;
       if (/^[嗯啊呃哦噢唔诶\s\p{P}]+$/u.test(raw)) return;
-      const text = pending && Date.now() < pendingUntil ? `${pending} ${raw}` : raw;
-      pending = '';
+      const text = raw.trim();
+      const history: { user: string; assistant?: string }[] = [];
+      for (const item of snapshot.history ?? []) {
+        if (item.role === 'user') history.push({ user: item.text.slice(-240) });
+        if (item.role === 'text' && history.length) history[history.length - 1].assistant = item.text.slice(-320);
+      }
       const wasRunning = running();
       const taskId = id;
       // 按开口时间判断续接，转写排队不消耗窗口。只继承正常完成的同一胶囊任务。
@@ -119,34 +122,27 @@ export function installCapsule(host: {
       const followUp = !wasRunning && elapsed <= 120_000 && host.lookup(id)?.status === 'completed';
       const judgeStart = Date.now();
       const decision = await host.judge.decide(text, wasRunning, previous, snapshot.status, lifetime.signal, {
-        taskId, taskState: wasRunning ? 'running' : followUp ? 'completed' : 'idle',
+        taskId, taskState: wasRunning ? 'running' : followUp || (history.length && taskId === id && host.lookup(id)?.status === 'completed') ? 'completed' : 'idle',
         currentAction: followUp ? (elapsed <= 30_000 ? snapshot.summary ?? '' : '')
           : (snapshot.summary || snapshot.status).slice(0,160),
-        pendingQuestion: q && [q.title, ...q.options].join(' · ').slice(0, 480),
+        pendingQuestion: q?.title, pendingOptions: q?.options,
+        history: history.length ? history.slice(-3) : undefined,
         currentGoal: goal, lastAcceptedInstruction: previous.slice(-160),
         recentAcceptedMessages: recent.slice(), lastInteractionAt: lastAt,
       });
       const task = host.lookup(id);
       if (startedAt <= boundary || q !== question() || signal.aborted || closed || !task || task.id !== taskId || cancelled || waiting()) return;
       const activeNow = running();
-      // 判断期间上一轮自然完成：只允许已放行的引导续接为新一轮，不重放停止指令。
-      if (wasRunning !== activeNow && !(wasRunning && decision === '2' && task.status === 'completed' && completedAt !== undefined)) return;
-      if (decision === '0') return;
-      caption = '';
-      if (q && (decision === '1' || decision === '2')) { answer(q, text); return; }
-      switch (decision) {
-        case '1':
-          if (wasRunning || running()) { caption = '当前任务进行中，新任务未提交'; return paint(); }
-          break;
-        case '2': if (!wasRunning) return paint(); break;
-        case '3': caption = snapshot.status || (running() ? '执行中' : '当前没有任务'); return paint();
-        case '4': if (wasRunning && running()) action({ type: 'stop' }); return paint();
-        case '5': caption = '在'; return paint();
-        case '6': caption = '仅提问，未执行。请展开聊天提问'; return paint();
-        case '7': pending = text.slice(-300); pendingUntil = Date.now() + 4000; caption = '请继续说…'; return paint();
-        case '8': case '9': caption = '暂不支持语音暂停或恢复'; return paint();
-        default: return paint();
+      if (decision !== 'EXECUTE') return;
+      const stop = /^(?:停|停下|停一下|停止|停止执行|取消任务|取消当前任务|别继续了|不要再执行了)[。！!]*$/u.test(text);
+      if (stop) {
+        if (wasRunning && activeNow) action({ type: 'stop' });
+        return;
       }
+      if (wasRunning !== activeNow && !(wasRunning && task.status === 'completed' && completedAt !== undefined)) return;
+      caption = '';
+      if (q) { answer(q, text); return; }
+
       try {
         timing.submission(endedAt, asrMs, Date.now() - judgeStart);
         host.send({ type: 'user_message', id });

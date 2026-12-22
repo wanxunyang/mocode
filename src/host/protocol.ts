@@ -134,6 +134,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       type: 'run',
       prompt: input.prompt,
       ...(input.capsuleVoice === true ? { capsuleVoice: true } : {}),
+      ...(typeof input.backgroundReviewId === 'string' ? { backgroundReviewId: input.backgroundReviewId } : {}),
       sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
       attachments: parseAttachments(input.attachments),
       ...(mode ? { mode } : {}),

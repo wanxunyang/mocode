@@ -71,6 +71,13 @@ export const devServerTool: Tool = {
         type: 'string',
         description: 'Wait until server output matches this case-insensitive regex, e.g. "ready in|listening on"',
       },
+      review_on_exit: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 2000,
+        description:
+          'Desktop start only. Set explicit acceptance criteria to wake this session once on natural success or failure, even while busy. Not on manual stop, shutdown or failed startup. No new permissions. Omit for ongoing services.',
+      },
       timeoutMs: { type: 'integer', description: 'Readiness wait budget in ms (default 30000, max 180000)' },
       shell: { type: 'string', enum: ['cmd', 'powershell', 'bash'], description: shellParamDescription() },
       offset: { type: 'integer', description: 'Byte offset for action=logs (default: tail)' },
@@ -91,6 +98,10 @@ export const devServerTool: Tool = {
   },
   async execute(args, ctx): Promise<ToolOutcome> {
     const action = String(args.action);
+    const reviewOnExit = optionalString(args, 'review_on_exit');
+    if (args.review_on_exit !== undefined && (action !== 'start' || !reviewOnExit)) {
+      return invalid('review_on_exit requires action=start and non-empty acceptance criteria.');
+    }
     try {
       if (action === 'start') {
         const command = optionalString(args, 'command');
@@ -104,6 +115,7 @@ export const devServerTool: Tool = {
         }
         const started = await startDevServer({
           command,
+          reviewOnExit,
           cwd: optionalString(args, 'cwd'),
           readyUrl: optionalString(args, 'readyUrl'),
           readyPattern: optionalString(args, 'readyPattern'),

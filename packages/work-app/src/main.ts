@@ -357,17 +357,16 @@ function reapAgent(taskId: string): void {
 function reapIdleAgents(): void {
   const selected = state?.selectedTaskId;
   const now = Date.now();
-  const idle = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(
-    (id) => id !== selected && !agents.get(id)?.isBusy && !superAgents.get(id)?.isBusy,
-  );
+  // 后台进程不属于前台轮次，但两种自动回收都不能切断其宿主。
+  const reclaimable = (id: string) => id !== selected && !agents.get(id)?.isBusy
+    && !agents.get(id)?.hasBackgroundWork && !superAgents.get(id)?.isBusy;
+  const idle = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(reclaimable);
   // 先按空闲超时收，再按常驻上限从最久未用开始收。
   for (const id of idle) {
     const used = agentLastUsed.get(id) ?? 0;
     if (now - used >= AGENT_IDLE_TIMEOUT_MS) reapAgent(id);
   }
-  const live = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(
-    (id) => id !== selected && !agents.get(id)?.isBusy && !superAgents.get(id)?.isBusy,
-  );
+  const live = [...new Set([...agents.keys(), ...superAgents.keys()])].filter(reclaimable);
   if (live.length <= AGENT_MAX_LIVE) return;
   live.sort((a, b) => (agentLastUsed.get(a) ?? 0) - (agentLastUsed.get(b) ?? 0));
   for (const id of live.slice(0, live.length - AGENT_MAX_LIVE)) reapAgent(id);
@@ -833,7 +832,7 @@ function restartAllAgents(): void {
     const task = taskById(id);
     // runActive 是 host 那一侧的真实忙碌态；task.status 另有涵义（等审批时是 waiting，
     // 而 run 刚发出时主进程已先把状态置成 running，所以两者取或才不漏。
-    const busy = agent.isBusy || (!!task && (task.status === 'running' || task.status === 'waiting'));
+    const busy = agent.isBusy || agent.hasBackgroundWork || (!!task && (task.status === 'running' || task.status === 'waiting'));
     if (busy) {
       agent.deferRestart();
       continue;
@@ -1802,6 +1801,12 @@ class LocalAgent {
   private errorSeq = 0;
   /** 配置类变更（切模型 / 开关 / MCP）在任务运行中被推迟到下一轮重启（见 deferRestart）。 */
   private pendingRestart = false;
+  private backgroundCount = 0;
+  private readonly backgroundReviews = new Set<string>();
+  private reviewSending = 0;
+  get hasBackgroundWork(): boolean {
+    return this.backgroundCount > 0 || this.reviewSending > 0;
+  }
   /** 本实例是否有一轮在跑（run 已发出、还没收到终态事件）。推迟的重启必须等它结束。 */
   private runActive = false;
   private compacting = false;
@@ -1817,6 +1822,8 @@ class LocalAgent {
     );
     this.client.onExit(({ code, expected }) => {
       desktopActivity.receive(this, 'host_exit');
+      this.backgroundCount = 0;
+      this.backgroundReviews.clear();
       // 进程都没了就不存在「还在跑的一轮」：不清这一位，被推迟的配置重启会永远等不到下一次
       // run 前那次换代（applyPendingRestart 依赖它）。
       this.runActive = false;
@@ -2102,7 +2109,7 @@ class LocalAgent {
 
   /** 消费推迟的重启：下一次 run 发出前换代，新 host 才会读到新 env/config。 */
   private applyPendingRestart(): void {
-    if (!this.pendingRestart) return;
+    if (!this.pendingRestart || this.hasBackgroundWork) return;
     this.restart();
   }
 
@@ -2131,6 +2138,36 @@ class LocalAgent {
   }
 
   private receive(envelope: HostEnvelope): void {
+    if (envelope.type === 'event' && (envelope.event === 'background_status' || envelope.event === 'background_review')) {
+      if (this.stopped || agents.get(this.taskId) !== this) return;
+      if (envelope.event === 'background_status') {
+        const count = envelope.payload?.count;
+        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return;
+        if (this.backgroundCount > 0 && count === 0) agentLastUsed.set(this.taskId, Date.now());
+        this.backgroundCount = count;
+      } else {
+        const { serverId, prompt, sessionId } = envelope.payload ?? {};
+        const task = taskById(this.taskId);
+        if (!task || !this.client.isRunning || task.executionMode === 'supervisor'
+          || typeof sessionId !== 'string' || !sessionId || task.sessionId !== sessionId
+          || typeof serverId !== 'string' || !serverId || this.backgroundReviews.has(serverId)
+          || typeof prompt !== 'string' || !prompt.trim()) return;
+        // 仅投递给产生事件的原宿主；不调用 handleAgentSend（会覆盖等待审批状态及手动发送选项）。
+        this.backgroundReviews.add(serverId);
+        this.reviewSending++;
+        agentLastUsed.set(this.taskId, Date.now());
+        const review = { type: 'run' as const, id: this.taskId, sessionId, prompt, backgroundReviewId: serverId,
+          autoApprove: false, memorySemantic: memoryEmbedding().enabled };
+        void this.client.send(review).then(() => {
+          if (this.stopped || agents.get(this.taskId) !== this || taskById(this.taskId)?.sessionId !== sessionId) return;
+          taskRecovery(this.taskId).user(prompt, []);
+          broadcastUserPrompt(this.taskId, review, prompt, []);
+        }).catch((cause) => {
+          if (!this.stopped) recordCrash('background-review', `task ${this.taskId} · ${serverId} · ${String(cause)}`);
+        }).finally(() => { this.reviewSending--; });
+      }
+      return;
+    }
     if (envelope.type === 'event') desktopActivity.receive(this, envelope.event, envelope.payload ?? {});
     if (envelope.event === 'memory_semantic_query') {
       if (envelope.requestId) void this.respondToMemorySemantic(envelope.requestId, envelope.payload);
@@ -2141,6 +2178,7 @@ class LocalAgent {
       this.supportsComposerCatalog = envelope.payload?.supportsComposerCatalog === true;
     }
     if (envelope.event === 'compact_done') this.compacting = false;
+    if (envelope.event === 'run_started' && envelope.requestId === this.taskId) this.runActive = true;
     if (envelope.requestId && (envelope.type === 'error' || envelope.event === 'commit_message_report')) {
       pendingCommitMessages.delete(envelope.requestId);
     }
@@ -2912,7 +2950,7 @@ async function handleAgentSend(value: Record<string, unknown>, fromCapsule = fal
   // run / compact 就地补实例（懒启动 host）；只有 approval 必须打到原来那个 host 上。
   const agent = agents.get(id) ?? (value.type === 'approval' ? null : ensureAgent(task));
   if (!agent) { reportTaskError(id, tMain('main.task.notRunning')); return; }
-  const { regenerate: _regenerate, userIndex: _userIndex, ...rest } = value;
+  const { regenerate: _regenerate, userIndex: _userIndex, backgroundReviewId: _reviewId, ...rest } = value;
   const command: Record<string, unknown> = { ...rest, id };
   const question = capsuleQuestions.get(id);
   if (value.type === 'approval' && question && question.id === value.approvalId) {

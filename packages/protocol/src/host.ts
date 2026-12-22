@@ -104,6 +104,7 @@ export type HostCommand =
       type: 'run';
       /** 仅来自桌面胶囊的语音消息，普通聊天不设置。 */
       capsuleVoice?: boolean;
+      backgroundReviewId?: string;
       prompt: string;
       sessionId?: string;
       attachments?: HostAttachment[];

@@ -12,6 +12,8 @@
 
 import type { Browser, BrowserContext, ConsoleMessage, Page } from 'playwright';
 import { randomBytes } from 'node:crypto';
+import { liveMediaShadow } from '../agent/live-scope.js';
+import type { MediaEvidence } from '../tools/live-media-shadow.js';
 import { getSandboxRoot } from '../sandbox/root.js';
 import {
   createDiagnostics,
@@ -463,10 +465,81 @@ export async function navigate(opts: { sessionId?: string; url: string; timeoutM
   return finish(session, 'navigate');
 }
 
+// 仅观察普通工具调用，页面可伪造 DOM，绝不把页面提供的标识转换为输入指令。
+async function observeMedia(page: Page, selector: string): Promise<MediaEvidence | undefined> {
+  if (sessions.size !== 1 || selector.length > 256) return;
+  try {
+    const proof = await page.evaluate((css: string) => {
+      type Node = {
+        id: string;
+        currentSrc: string;
+        matches(s: string): boolean;
+        getClientRects(): { length: number };
+        getAttribute(s: string): string | null;
+      };
+      const { document } = globalThis as unknown as {
+        document: {
+          hasFocus(): boolean;
+          hidden: boolean;
+          querySelector(s: string): Node | null;
+          querySelectorAll(s: string): Node[];
+        };
+      };
+      if (!document.hasFocus() || document.hidden || document.querySelector('dialog[open],[aria-modal="true"]')) return;
+      const controls = document.querySelectorAll(css);
+      const players = document.querySelectorAll('video,audio');
+      if (controls.length !== 1 || players.length !== 1) return;
+      const player = players[0];
+      const button = controls[0];
+      if (
+        !player.id ||
+        !player.currentSrc ||
+        !button.id ||
+        !button.matches('button:enabled,[role="button"]') ||
+        !button.getClientRects().length ||
+        button.getAttribute('aria-disabled') === 'true'
+      )
+        return;
+      const label = button.getAttribute('aria-label')?.trim() ?? '';
+      const verb = /^(下一首|下一个视频|下一条|next track|next video)$/i.test(label)
+        ? ('next' as const)
+        : /^(上一首|上一个视频|上一条|previous track|previous video)$/i.test(label)
+          ? ('previous' as const)
+          : undefined;
+      const active = document.querySelectorAll(
+        '[aria-current="true"][aria-posinset],[aria-selected="true"][aria-posinset]',
+      );
+      if (!verb || active.length !== 1) return;
+      const index = Number(active[0].getAttribute('aria-posinset'));
+      if (!Number.isSafeInteger(index) || index < 1) return;
+      return {
+        documentId: performance.timeOrigin,
+        player: player.id,
+        control: button.id,
+        verb,
+        index,
+        item: player.currentSrc,
+      };
+    }, selector);
+    return proof && { ...proof, page };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function click(opts: { sessionId?: string; selector: string; timeoutMs?: number }): Promise<ActionResult> {
   const session = requireSession(opts.sessionId);
+  const shadow = liveMediaShadow();
   try {
-    await withViewport(session, () => session.page.click(opts.selector, { timeout: resolveTimeout(opts.timeoutMs) }));
+    await withViewport(session, async () => {
+      const before = shadow && (await observeMedia(session.page, opts.selector));
+      if (shadow && shadow !== liveMediaShadow()) throw new Error('Voice input superseded');
+      await session.page.click(opts.selector, { timeout: resolveTimeout(opts.timeoutMs) });
+      if (shadow && shadow === liveMediaShadow()) {
+        const after = before && (await observeMedia(session.page, opts.selector));
+        if (shadow.observe(before, after)) console.error('[live-media] shadow hit');
+      }
+    });
   } catch (error) {
     wrapActionError(error);
   }

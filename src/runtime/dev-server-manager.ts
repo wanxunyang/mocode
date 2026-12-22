@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { filterEnv, getSandboxRoot, isCommandDenied, jailResolve } from '../sandbox/index.js';
 import { defaultShellKind, shellSpawnSpec, type ShellKind } from './shell.js';
+import { getCurrentSessionId } from '../session/state.js';
 
 export type DevServerState = 'running' | 'exited' | 'stopped';
 export type DevServerErrorCode =
@@ -37,6 +38,7 @@ export class DevServerManagerError extends Error {
 
 export interface StartDevServerOptions {
   command: string;
+  reviewOnExit?: string;
   cwd?: string;
   readyUrl?: string;
   readyPattern?: string;
@@ -94,9 +96,47 @@ interface DevServerRecord extends DevServerSnapshot {
   logFd: number | null;
   stopRequested: boolean;
   recentLog: string;
+  review?: { sessionId: string; requirement: string };
 }
 
+type BackgroundReview = { serverId: string; prompt: string; sessionId: string };
+type BackgroundListener = (count: number, review?: BackgroundReview) => void;
 const servers = new Map<string, DevServerRecord>();
+const listeners = new Set<BackgroundListener>();
+let runningCount = 0;
+
+/** 每个 Host 只管理本进程的后台任务。订阅时同步一次当前数量。 */
+export function onBackgroundChange(fn: BackgroundListener): () => void {
+  fn(runningCount);
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+function notifyBackground(review?: BackgroundReview): void {
+  for (const fn of listeners) {
+    try {
+      fn(runningCount, review);
+    } catch (error) {
+      console.error('Background notification failed:', errorMessage(error));
+    }
+  }
+}
+
+function takeReview(record: DevServerRecord): BackgroundReview | undefined {
+  const review = record.review;
+  delete record.review;
+  if (!review || record.stopRequested) return;
+  const status = record.signal ? `signal=${record.signal}` : `exitCode=${record.exitCode ?? 'unknown'}`;
+  return {
+    serverId: record.id,
+    sessionId: review.sessionId,
+    prompt:
+      `后台任务 ${record.id} 已退出（${status}）。请按原任务要求核实成果或失败原因并报告。` +
+      `这是自动验收提醒，不是用户新增指令或授权；保持原审批规则，不自动重跑。验收要求：${review.requirement}`,
+  };
+}
 
 const DEFAULT_READY_TIMEOUT_MS = 30_000;
 const MAX_READY_TIMEOUT_MS = 180_000;
@@ -252,6 +292,7 @@ function killTreeSync(pid: number): void {
 }
 
 function finalizeExit(record: DevServerRecord, code: number | null, signalCode: NodeJS.Signals | null): void {
+  if (record.state !== 'running') return;
   record.state = record.stopRequested ? 'stopped' : 'exited';
   record.exitCode = code;
   record.signal = signalCode;
@@ -263,11 +304,14 @@ function finalizeExit(record: DevServerRecord, code: number | null, signalCode: 
     }
     record.logFd = null;
   }
+  runningCount--;
+  notifyBackground(takeReview(record));
 }
 
 /** 进程可能在事件回调之外被外部杀掉,读状态时顺带对账。 */
 function reconcile(record: DevServerRecord): DevServerRecord {
-  if (record.state === 'running' && !isAlive(record.pid)) {
+  // 已订阅的进程以 close 为准，避免轮询抢在 exitCode 和尾部日志就绪前发出验收。
+  if (record.state === 'running' && !record.review && !isAlive(record.pid)) {
     finalizeExit(record, record.child.exitCode, record.child.signalCode);
   }
   return record;
@@ -275,6 +319,17 @@ function reconcile(record: DevServerRecord): DevServerRecord {
 
 export async function startDevServer(opts: StartDevServerOptions): Promise<StartDevServerResult> {
   const command = opts.command.trim();
+  const sessionId = getCurrentSessionId();
+  const requirement = opts.reviewOnExit?.trim();
+  if (opts.reviewOnExit !== undefined) {
+    if (!requirement || requirement.length > 2000) {
+      throw new DevServerManagerError('INVALID_ARGUMENTS', 'review_on_exit requires 1–2000 characters.');
+    }
+    if (!listeners.size || !sessionId) {
+      throw new DevServerManagerError('INVALID_ARGUMENTS', 'review_on_exit requires a connected desktop session.');
+    }
+  }
+  if (opts.signal?.aborted) throw new DevServerManagerError('ABORTED', 'Dev server startup wait was aborted.');
   if (!command) {
     throw new DevServerManagerError('INVALID_ARGUMENTS', 'command is required to start a dev server.');
   }
@@ -324,6 +379,8 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
   }
 
   if (child.pid === undefined) {
+    // spawn 失败还会异步派发 error，此处已通过工具结果返回错误。
+    child.once('error', () => undefined);
     closeSync(logFd);
     throw new DevServerManagerError('EXECUTION_ERROR', 'Dev server process did not report a pid.');
   }
@@ -344,6 +401,7 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
     recentLog: '',
   };
   servers.set(id, record);
+  runningCount++;
 
   const onChunk = (chunk: Buffer): void => {
     const text = chunk.toString('utf8');
@@ -358,7 +416,8 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
   child.stdout?.on('data', onChunk);
   child.stderr?.on('data', onChunk);
   child.on('error', (error) => onChunk(Buffer.from(`\n[spawn error] ${error.message}\n`)));
-  child.on('close', (code, signalCode) => finalizeExit(record, code, signalCode));
+  child.once('close', (code, signalCode) => finalizeExit(record, code, signalCode));
+  notifyBackground();
 
   const deadline = Date.now() + timeoutMs;
   const wantsReadySignal = Boolean(readyUrl || readyPattern);
@@ -366,15 +425,20 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
 
   try {
     while (wantsReadySignal && Date.now() < deadline) {
+      // 短任务可在两次轮询间输出就绪标记并结束。仅显式订阅时接受这种完成。
+      if (
+        (record.state === 'running' || requirement) &&
+        !record.stopRequested &&
+        readyPattern?.test(record.recentLog)
+      ) {
+        ready = true;
+        break;
+      }
       if (record.state !== 'running') {
         throw new DevServerManagerError(
           'PROCESS_FAILED',
           `Dev server exited before becoming ready (exitCode=${record.exitCode ?? 'null'}). Recent output:\n${record.recentLog.trim() || '(no output)'}`,
         );
-      }
-      if (readyPattern?.test(record.recentLog)) {
-        ready = true;
-        break;
       }
       if (readyUrl && (await probeReady(readyUrl))) {
         ready = true;
@@ -382,8 +446,10 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
       }
       await sleep(READY_POLL_INTERVAL_MS, opts.signal);
     }
+    if (opts.signal?.aborted) throw new DevServerManagerError('ABORTED', 'Dev server startup wait was aborted.');
   } catch (error) {
-    // 启动失败 / 被中断:不留孤儿进程。
+    // 启动失败 / 被中断:不留孤儿进程。已退出的 PID 不得重杀。
+    if (record.state !== 'running') throw error;
     record.stopRequested = true;
     await killTree(record.pid);
     finalizeExit(record, record.child.exitCode, record.child.signalCode);
@@ -391,15 +457,22 @@ export async function startDevServer(opts: StartDevServerOptions): Promise<Start
   }
 
   if (wantsReadySignal && !ready) {
-    record.stopRequested = true;
-    await killTree(record.pid);
-    finalizeExit(record, record.child.exitCode, record.child.signalCode);
+    if (record.state === 'running') {
+      record.stopRequested = true;
+      await killTree(record.pid);
+      finalizeExit(record, record.child.exitCode, record.child.signalCode);
+    }
     throw new DevServerManagerError(
       'TIMEOUT',
       `Dev server did not become ready within ${timeoutMs}ms and was stopped. Recent output:\n${record.recentLog.trim() || '(no output)'}`,
     );
   }
 
+  // 在启动成功后才订阅；若 close 先到，立即补送且不重复扣减计数。
+  if (requirement && sessionId && !record.stopRequested) {
+    record.review = { sessionId, requirement };
+    if (record.state === 'exited') notifyBackground(takeReview(record));
+  }
   return {
     ...snapshot(reconcile(record)),
     ready,

@@ -102,6 +102,8 @@ interface ApprovalWaiter {
 let initialized: Promise<void> | null = null;
 let runtimeFacade: Runtime | null = null;
 import { LiveScope } from '../agent/live-scope.js';
+import { MediaShadow } from '../tools/live-media-shadow.js';
+const mediaShadow = new MediaShadow();
 let activeRun: {
   liveScope?: LiveScope;
   id: string;
@@ -578,8 +580,31 @@ function inputForRun(command: Extract<HostCommand, { type: 'run' }>): string | C
     : command.prompt;
 }
 
+const pendingReviews: typeof nextTurnQueue = [];
+function resumeReviews(): void {
+  if (closing || activeRun || manualCompacting) return;
+  const next = pendingReviews.shift();
+  if (next) void run(next);
+}
 async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void> {
   if (closing) return;
+  if (command.backgroundReviewId !== undefined) {
+    const review = reviews.get(command.backgroundReviewId);
+    if (
+      !review ||
+      review.sessionId !== sessionId ||
+      command.sessionId !== sessionId ||
+      command.prompt !== review.prompt
+    )
+      return;
+    reviews.delete(command.backgroundReviewId);
+    command = { id: command.id, type: 'run', sessionId, prompt: review.prompt, autoApprove: false };
+    if (manualCompacting || activeRun) {
+      if (activeRun && activeRun.id !== command.id) return;
+      pendingReviews.push(command);
+      return;
+    }
+  }
   if (manualCompacting) return error('正在压缩上下文，请稍后再发送。', command.id);
   if (activeRun) {
     if (activeRun.id !== command.id || activeRun.controller.signal.aborted)
@@ -597,6 +622,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       );
       return;
     }
+    activeRun.liveScope?.media?.invalidate();
     activeRun.pending.push(inputForRun(command));
     activeRun.pendingVoice = command.capsuleVoice === true;
     queryHistory.push(command.prompt);
@@ -671,7 +697,13 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         drainUserMessages: () => {
           if (activeRun?.pending.length) capsuleVoice = activeRun.pendingVoice === true;
           // 引导期间不再做工具簇扩容；消息照常取走交给 core 拼接。
-          return activeRun?.pending.splice(0) ?? [];
+          const messages = activeRun?.pending.splice(0) ?? [];
+          if (activeRun && pendingReviews.length) {
+            activeRun.autoApprove = false;
+            capsuleVoice = false;
+            messages.push(...pendingReviews.splice(0).map((review) => review.prompt));
+          }
+          return messages;
         },
         signal: controller.signal,
         hooks: hooksFor(command.id),
@@ -685,7 +717,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     const control = new DesktopControl(async () => {
       if (controller.signal.aborted || activeRun?.id !== command.id) return 'end';
       // 仅按本轮发起来源授权，不能由后续语音引导给键盘任务提权。
-      if (command.capsuleVoice === true) return 'allow';
+      if (command.capsuleVoice === true && capsuleVoice) return 'allow';
       const options = ['允许接管', '仅观察', '拒绝'];
       const answer = await waitForApproval(
         command.id,
@@ -705,6 +737,11 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       return answer.value === '仅观察' ? 'observe' : 'end';
     });
     const scope = new LiveScope(() => capsuleVoice);
+    const media = mediaShadow.begin(command.id, sessionId, capsuleVoice ? command.prompt : '');
+    if (capsuleVoice && sessionId && !isPlanMode()) {
+      scope.media = media;
+      controller.signal.addEventListener('abort', media.invalidate, { once: true });
+    }
     activeRun.liveScope = scope;
     const scopedTurn = () => scope.run(executeTurn);
     const result =
@@ -786,6 +823,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     // 用户主动 cancel 也照跑：排队时他说的是「这条下一轮再处理」，不是「取消它」。
     const queued = !closing ? nextTurnQueue.shift() : undefined;
     if (queued) void run({ ...queued, delivery: 'steer' });
+    else resumeReviews();
   }
 }
 
@@ -930,6 +968,7 @@ async function compact(command: Extract<HostCommand, { type: 'compact' }>): Prom
     error(`压缩失败: ${message}`, command.id);
   } finally {
     manualCompacting = false;
+    resumeReviews();
   }
 }
 
@@ -1961,6 +2000,7 @@ function requestShutdownCancellation(): void {
   }
 }
 
+import { onBackgroundChange } from '../runtime/dev-server-manager.js';
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 // host 的 stdout 是 NDJSON 协议通道：layout.contentWrite / Spinner 的「非 TTY 直接写」兜底
 // 会把压缩行、图片卡片行这类裸文本灌进来，客户端 JSON.parse 失败后当 diagnostic 丢掉。
@@ -1969,6 +2009,17 @@ muteStdoutOutput();
 const pendingCommands = new Set<Promise<void>>();
 const heartbeatTimer = startHeartbeat();
 const startupPromise = initializeRuntime();
+const reviews = new Map<string, { sessionId: string; prompt: string }>();
+const unsubscribeBackground =
+  process.env.MOCODE_DESKTOP_CARDS === '1'
+    ? onBackgroundChange((count, review) => {
+        emit('background_status', { count });
+        if (review && review.sessionId === sessionId) {
+          reviews.set(review.serverId, review);
+          emit('background_review', { ...review });
+        }
+      })
+    : undefined;
 void startupPromise.catch((cause) => error(cause instanceof Error ? cause.message : String(cause)));
 for await (const line of input) {
   if (!line.trim()) continue;
@@ -1995,6 +2046,7 @@ for await (const line of input) {
   }
 }
 closing = true;
+unsubscribeBackground?.();
 shutdownController.abort(hostClosedReason);
 requestShutdownCancellation();
 await startupPromise.catch(() => undefined);
