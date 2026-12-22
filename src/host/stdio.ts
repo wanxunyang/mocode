@@ -648,7 +648,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     cancelSuggestions();
     // 上一批候选到这里结算:这条用户输入就是它的判决依据(采纳与否)。
     // 桌面端没有点击埋点,采纳率全靠这里算出来,所以必须在新的 kickoff 覆盖批次之前。
-    resolveSuggestionAdoption(command.prompt);
+    resolveSuggestionAdoption(command.prompt, undefined, sessionId);
     const controller = new AbortController();
     activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
     queryHistory.push(command.prompt);
@@ -896,6 +896,7 @@ function offerHostSuggestions(
     emitSuggestions(runId, outcome.items, outcome.tier);
   });
   void kickoffSuggestions({
+    sessionId,
     history,
     activeTools: contextState.activeTools,
     finalText,

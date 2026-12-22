@@ -1,7 +1,7 @@
 // 「下一步」候选的采纳统计。
 //
 // 只做一件事:把 offered / clicked / adopted 三种事件按行追加到
-// `<workspace>/.mocode/suggestions.jsonl`。不做聚合、不看板、不上报。
+// `<workspace>/.mocode/suggestions.jsonl`。只在工作区内聚合近期类型，不上报。
 //
 // 为什么 adoption 不靠客户端上报:下一条用户输入到达时,只要它包含候选原文,
 // 就证明用户确实把这条建议发出去了。TUI 与桌面端都在「下一轮开始」时把 prompt
@@ -17,6 +17,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { observeInput, recentLines, weight } from './habits.js';
 
 /** 产生候选的界面:'tui' = 终端 REPL;'app' = 桌面端(host 进程)。 */
 export type SuggestionSurface = 'tui' | 'app';
@@ -72,6 +73,7 @@ export function appendSuggestionStat(line: SuggestionStatLine, cwd?: string): vo
 }
 
 interface OfferedBatch {
+  file: string | null;
   surface: SuggestionSurface;
   sessionId?: string;
   texts: string[];
@@ -82,9 +84,11 @@ interface OfferedBatch {
  * 多留反而会把「点了旧的又用新的」记到错的批次上。
  */
 let lastOffered: OfferedBatch | null = null;
+let unmatched: { batch: OfferedBatch; sent: string } | null = null;
 
 export function __resetSuggestionTelemetryForTests(): void {
   lastOffered = null;
+  unmatched = null;
 }
 
 export function recordSuggestionOffered(params: {
@@ -96,7 +100,7 @@ export function recordSuggestionOffered(params: {
 }): void {
   if (params.texts.length === 0) return;
   const texts = [...params.texts];
-  lastOffered = { surface: params.surface, sessionId: params.sessionId, texts };
+  lastOffered = { surface: params.surface, sessionId: params.sessionId, texts, file: suggestionStatsPath(params.cwd) };
   appendSuggestionStat(
     {
       ts: new Date().toISOString(),
@@ -153,14 +157,19 @@ function matches(sent: string, target: string): boolean {
  * 无论命中与否都清空批次 —— 一次「点了但没发」或「重新打了别的」之后,
  * 旧候选不该再有机会被算成采纳。
  */
-export function resolveSuggestionAdoption(userText: string, cwd?: string): void {
+export function resolveSuggestionAdoption(userText: string, cwd?: string, session?: string): void {
+  observeInput(suggestionStatsPath(cwd), session, userText);
+  unmatched = null;
   const batch = lastOffered;
-  if (!batch) return;
   lastOffered = null;
+  if (!batch || batch.file !== suggestionStatsPath(cwd) || (session && session !== batch.sessionId)) return;
   const sent = normalize(userText);
   if (!sent) return;
   const index = batch.texts.findIndex((text) => matches(sent, normalize(text)));
-  if (index < 0) return;
+  if (index < 0) {
+    if (batch.file && sent.length <= 300) unmatched = { batch, sent };
+    return;
+  }
   const text = batch.texts[index]!;
   appendSuggestionStat(
     {
@@ -174,4 +183,69 @@ export function resolveSuggestionAdoption(userText: string, cwd?: string): void 
     },
     cwd,
   );
+}
+
+/** 仅用当前轮对照改写，不记录用户输入。 */
+export function takeSuggestionComparison(userText: string) {
+  const pending = unmatched;
+  unmatched = null;
+  if (!pending || pending.sent !== normalize(userText) || pending.batch.file !== suggestionStatsPath()) return;
+  const { batch } = pending;
+  return {
+    texts: batch.texts.map((text) => text.slice(0, 120)),
+    accept(index: unknown) {
+      if (typeof index !== 'number' || !Number.isInteger(index) || batch.file !== suggestionStatsPath()) return;
+      const text = batch.texts[index];
+      if (!text || text.length > 120) return;
+      appendSuggestionStat({
+        ts: new Date().toISOString(),
+        surface: batch.surface,
+        sessionId: batch.sessionId,
+        event: 'adopted',
+        index,
+        text,
+        verbatim: false,
+      });
+    },
+  };
+}
+
+function kind(text: string): string {
+  if (/验证|测试|实测|怎么证明|效果|test\b|verify/i.test(text)) return '验证';
+  if (/方案|对比|比较|取舍|区别|compare/i.test(text)) return '权衡';
+  if (/[?？]|为什么|怎么|是否|解释|讲讲|^(why|how|what)\b/i.test(text)) return '追问';
+  if (/实现|修改|修复|提交|打包|执行|改吧|\b(fix|implement|commit|build)\b/i.test(text)) return '执行';
+  return '其他';
+}
+
+/** 限读最近 64 KiB；只输出类型计数，不把其他会话的推荐原文带进上下文。 */
+export function suggestionPreferences(): string {
+  const file = suggestionStatsPath();
+  if (!file) return '';
+  const now = Date.now();
+  const counts = new Map<string, { offered: number; adopted: number }>();
+  for (const line of recentLines(file)) {
+    if (!line) continue;
+    let row: SuggestionStatLine;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const texts = row?.event === 'offered' ? row.texts : row?.event === 'adopted' ? [row.text] : [];
+    if (!Array.isArray(texts)) continue;
+    for (const text of texts) {
+      if (typeof text !== 'string') continue;
+      const type = kind(text);
+      const count = counts.get(type) ?? { offered: 0, adopted: 0 };
+      const score = weight(Date.parse(row.ts), now);
+      if (row.event === 'offered') count.offered += score;
+      else count.adopted += score;
+      counts.set(type, count);
+    }
+  }
+  return [...counts]
+    .filter(([, c]) => c.offered >= 2.5)
+    .map(([type, c]) => `${type} ${Math.round(Math.min(c.adopted, c.offered))}/${Math.round(c.offered)}`)
+    .join('，');
 }

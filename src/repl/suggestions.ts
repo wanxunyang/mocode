@@ -49,7 +49,7 @@ let statSessionId: string | undefined;
  */
 export function beginTurnSuggestions(userText = '', sessionId?: string): void {
   // 结算必须在 resetSuggestionBlock 之前:点击记录依赖的批次还在。
-  resolveSuggestionAdoption(userText);
+  resolveSuggestionAdoption(userText, undefined, sessionId);
   statSessionId = sessionId;
   resetFailedCommands();
   resetSuggestionBlock();
@@ -101,6 +101,7 @@ function installListenerOnce(): void {
 export function offerNextSteps(userText: string, history: ChatMessage[], facts: TurnSuggestionFacts): void {
   installListenerOnce();
   void kickoffSuggestions({
+    sessionId: statSessionId,
     history,
     activeTools: contextState.activeTools,
     finalText: facts.finalText,

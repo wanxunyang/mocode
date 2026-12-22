@@ -14,7 +14,7 @@ import { recordToolOutcome, drainFailedCommands, resetFailedCommands } from '../
 
 const sys = (): ChatMessage => ({ role: 'system', content: 'system' });
 
-test('提示词围绕用户目标续接，固定 3 条短指令，不要求机械补测试', () => {
+test('提示词围绕用户目标续接，按需输出 0～3 条消息，不要求机械补测试', () => {
   const out = buildSuggestionRequest({
     history: [sys(), { role: 'user', content: '做一个旅行规划' }, { role: 'assistant', content: '已完成初稿' }],
     finalText: '已完成初稿',
@@ -23,7 +23,11 @@ test('提示词围绕用户目标续接，固定 3 条短指令，不要求机�
   });
   const prompt = String(out.messages.at(-1)!.content);
   assert.match(prompt, /用户真正想完成的事/);
-  assert.match(prompt, /固定输出 3 条/);
+  assert.match(prompt, /输出 0～3 条/);
+  assert.match(prompt, /当前会话 > 工作区习惯 > 全局画像/);
+  for (const items of [[], ['怎么验证？'], ['怎么验证？', '先对比两版'], ['A', 'B', 'C']]) {
+    assert.deepEqual(parseSuggestions(JSON.stringify({ items })), items);
+  }
   assert.match(prompt, /不超过 20 字/);
   assert.match(prompt, /不得因为改过文件就默认推荐补测试/);
   assert.doesNotMatch(prompt, /0-2 条/);
@@ -163,4 +167,27 @@ test('失败命令记录:只收 run_command 的非成功 outcome,去重,取走�
   const drained = drainFailedCommands();
   assert.deepEqual(drained, [{ command: 'npm test', code: 'EXIT_1' }]);
   assert.deepEqual(drainFailedCommands(), [], '取走即清空');
+});
+
+test('长上下文保留画像、用户口吻和工作区偏好', () => {
+  const built = buildSuggestionRequest(
+    {
+      history: [
+        { role: 'system', content: '## About you(长期用户画像)\n- 偏好实测\n## Index\n' + '内容'.repeat(30000) },
+        { role: 'user', content: '这得多久啊？' },
+      ],
+      userText: '这得多久啊？',
+      finalText: '还没测',
+      terminationReason: 'completed',
+    },
+    '追问 2/5',
+    ['耗时多少？'],
+  );
+  assert.equal(built.tier, 'tail');
+  const input = String(built.messages[1]!.content);
+  assert.match(input, /偏好实测/);
+  assert.match(input, /近期用户说法.*这得多久啊/);
+  assert.match(input, /追问 2\/5/);
+  assert.match(input, /耗时多少/);
+  assert.doesNotMatch(input, /## Index/);
 });

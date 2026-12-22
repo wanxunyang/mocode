@@ -11,6 +11,8 @@ import {
   recordSuggestionOffered,
   resolveSuggestionAdoption,
   suggestionStatsPath,
+  suggestionPreferences,
+  takeSuggestionComparison,
   type SuggestionStatLine,
 } from '../../src/agent/suggestions/telemetry.js';
 
@@ -124,3 +126,39 @@ test('统计可整体关闭，且空候选不产生 offered', () => {
     assert.deepEqual(readLines(file), []);
   });
 });
+
+test('改写只对照一次，跨会话仅复用类型计数', () =>
+  withTempStats((file) => {
+    assert.equal(suggestionPreferences(), '');
+    recordSuggestionOffered({ surface: 'app', tier: 'tail', texts: ['为什么卡？', '怎么分？', '要多久？'] });
+    resolveSuggestionAdoption('那这个耗时多少');
+    const comparison = takeSuggestionComparison('那这个耗时多少');
+    assert.ok(comparison);
+    assert.equal(takeSuggestionComparison('那这个耗时多少'), undefined);
+    comparison.accept(-1);
+    comparison.accept(2);
+    __resetSuggestionTelemetryForTests();
+    assert.equal(suggestionPreferences(), '追问 1/3');
+    assert.ok(!readFileSync(file, 'utf8').includes('那这个耗时多少'));
+  }));
+
+import { rememberScene, sceneOf } from '../../src/agent/suggestions/habits.js';
+
+test('无推荐也会学习；项目、场景、相邻会话隔离，旧样本衰减', () =>
+  withTempStats((file) => {
+    const scene = sceneOf({ terminationReason: 'completed', editedFiles: ['a.ts'], finalText: null });
+    for (const id of ['a', 'b']) {
+      rememberScene(file, id, scene);
+      resolveSuggestionAdoption('打包内部项目', undefined, id);
+      rememberScene(file, id, scene);
+      resolveSuggestionAdoption('提交代码', undefined, 'other');
+    }
+    const hints = rememberScene(file, 'c', scene);
+    assert.match(hints, /打包/);
+    assert.doesNotMatch(hints, /提交/);
+    assert.doesNotMatch(readFileSync(path.join(path.dirname(file), 'suggestion-habits.jsonl'), 'utf8'), /内部项目/);
+    assert.equal(rememberScene(file, 'c', '方案讨论'), '');
+    assert.equal(rememberScene(path.join(file, 'other'), 'c', scene), '');
+    assert.equal(rememberScene(file, 'c', scene, Date.now() + 31 * 86400000), '');
+    rememberScene(null, undefined, scene);
+  }));
