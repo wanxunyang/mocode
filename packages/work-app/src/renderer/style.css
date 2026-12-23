@@ -1319,10 +1319,27 @@ textarea::placeholder { color: var(--text-subtle); }
  * 结构：一条卡片 = 一行标题（本轮改动 · N 个文件 + 全部改动）+ 一串长条。
  * 单条长条的信息优先级：文件名 > 目录 > +N/-N —— 用户扫的是「动了哪个文件」，
  * 目录只用弱化色跟在后面区分同名文件，不抢先占注意力。 */
-/* 卡片是 .message-content 的最后一个子节点（正文 / 工具行之后、操作按钮之前）：
-   宽度随正文列（= .conversation 内容盒 = 与 .composer 同宽），不需要自己再算 gutter。
-   不放进 grid 第 2 行 —— 那一行在没改文件的轮次里是空的，但空行仍会吃两次 row-gap。 */
-.message-changes { margin-top: var(--space-sm); }
+/* 工具箱下方按轮切换；右侧检查器打开时让位。 */
+.turn-changes-dock { position: absolute; top: calc(var(--space-md) + 38px); right: var(--space-md); width: clamp(160px, calc(var(--gutter-x) - var(--space-md) - 8px), 210px); z-index: var(--z-raised); }
+/* 窄窗下右边距不足时，给小窗留出最小宽度和 8px 间隔。 */
+.workspace:has(.turn-changes-dock:not(:empty)):not(:has(.inspector:not(.hidden))) .conversation {
+  padding-right: calc(max(var(--gutter-x), 168px + var(--space-md)) - var(--scrollbar-w));
+}
+.turn-changes-dock .changes-bar-head { display: grid; grid-template-columns: 1fr auto; gap: 0; padding: 2px 5px; }
+.turn-changes-dock .change-round-nav { grid-area: 2 / 1; }
+.turn-changes-dock .changes-bar-head > .change-dock-control { grid-area: 1 / 2; justify-self: end; }
+.turn-changes-dock .changes-bar-all { grid-area: 2 / 2; padding-inline: 2px; }
+.turn-changes-dock .changes-bar-row { gap: 4px; padding-inline: 4px; }
+.turn-changes-dock .changes-bar-dir, .turn-changes-dock .changes-bar-mark { display: none; }
+.change-round-nav { display: inline-flex; align-items: center; font-size: var(--text-2xs); font-variant-numeric: tabular-nums; color: var(--color-muted); }
+.change-dock-control { flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; color: var(--color-ink-soft); border-radius: var(--radius-sm); font-size: 16px; }
+.change-dock-control:hover:not(:disabled) { background: var(--surface-hover); }
+.change-dock-control:disabled { opacity: .3; cursor: default; }
+.turn-changes-dock:empty, .workspace:has(.inspector:not(.hidden)) .turn-changes-dock,
+.workspace-actions.hidden + .turn-changes-dock, .workspace-actions:has(.tools-menu:not(.hidden)) + .turn-changes-dock { display: none; }
+.turn-changes-dock .changes-bar-list { max-height: min(26vh, 216px); }
+.turn-changes-dock .changes-bar-go { display: none; }
+.turn-changes-dock .changes-bar-name { flex: 1 1 auto; }
 /* ── 本轮「下一步」候选 ─────────────────────────────────────
  * 跟着那一轮助手消息走，且排在操作按钮**下面**（.message 的 grid 第 3 行）：
  * 属于这一轮回答的收尾，不在「复制 / 重新生成 / 分叉」那一行之上插队。
@@ -1336,8 +1353,6 @@ textarea::placeholder { color: var(--text-subtle); }
 .suggestion-chip:hover { background: var(--surface-sunken); border-color: var(--border-default); }
 .suggestion-chip:focus-visible { outline-offset: 1px; }
 .changes-bar-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
-/* 入场动画只在卡片第一次出现时播：容器带 is-entering，折叠 / 展开的重画不该再闪一次。 */
-.message-changes.is-entering .changes-bar-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
 .changes-bar-head { display: flex; align-items: center; gap: var(--space-xs); padding: 2px var(--space-xs) 2px var(--space-sm); border-bottom: var(--rule-soft); }
 /* 标题行整行就是折叠开关（与计划面板同构）：caret 指方向，右侧「全部改动」独立成按钮。 */
 .changes-bar-toggle { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: var(--space-2xs); padding: 4px 2px; border-radius: var(--radius-sm); text-align: left; transition: color var(--dur-micro) var(--ease-out); }

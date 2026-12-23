@@ -1163,78 +1163,97 @@ function completedAssistantTurn(): HTMLElement | null {
   return null;
 }
 
-/**
- * 画一张「本轮改动」卡片。
- *
- * `expanded` 存在容器自己的 dataset 上而不是模块级单例：每轮各一张卡片，收起 A 轮
- * 不该影响 B 轮（早先那条全局长条只有一个开关，是因为那时只显示最新一轮）。
- * 重画而非只切 class —— 开合状态同时决定 caret 方向与 aria-expanded。
- */
-/** 每张「本轮改动」卡片的完整数据（含这一轮 diff）：WeakMap 避免把 diff 串写进 DOM dataset。 */
-const turnChangeFiles = new WeakMap<HTMLElement, ChangeSnapshotFile[]>();
-/** 右侧面板当前正在看的那一轮改动；null = 看整任务的累计改动（旧的「全部改动」入口）。 */
+const changeDock = document.createElement('aside');
+changeDock.className = 'turn-changes-dock';
+document.querySelector('.workspace-actions')!.after(changeDock);
 let roundChanges: { taskId: string; files: ChangeSnapshotFile[] } | null = null;
+let dockSnapshot: { taskId: string; snapshot: ChangeSnapshot } | null = null;
+const closedChangeDocks = new Set<string>();
+const reopenChanges = document.createElement('button');
+reopenChanges.type = 'button';
+reopenChanges.className = 'hidden';
+reopenChanges.innerHTML = '<span data-icon="edit"></span>';
+document.querySelector('.workspace-actions')!.prepend(reopenChanges);
+mountIcons(reopenChanges);
+reopenChanges.onclick = () => {
+  if (!dockSnapshot) return;
+  closedChangeDocks.delete(dockSnapshot.taskId);
+  changeDock.dataset.expanded = '1';
+  relabelTurnChanges();
+};
 
-function paintTurnChanges(container: HTMLElement, taskId: string, files: ChangeSnapshotFile[]): void {
-  const expanded = container.dataset.expanded !== '0';
-  container.innerHTML = changesBarHtml(files, expanded, changesBarLabels());
-  mountIcons(container);
-  container.querySelectorAll<HTMLButtonElement>('[data-change-path]').forEach((row) => {
-    const path = row.dataset.changePath ?? '';
-    const file = files.find((item) => item.path === path);
-    row.addEventListener('click', () => {
-      hideChangeHover();
-      openRoundChanges(taskId, files, path);
-    });
-    // 悬停长条：在该文件行旁边弹出这一轮的 diff，可在弹窗里上下滚动查看。
-    row.addEventListener('mouseenter', (event) => { if (file?.diff) showChangeHover(row, file, event); });
-    row.addEventListener('mouseleave', scheduleHideChangeHover);
-    row.addEventListener('focus', () => { if (file?.diff) showChangeHover(row, file); });
-    row.addEventListener('blur', scheduleHideChangeHover);
-  });
-  container.querySelector('[data-changes-all]')?.addEventListener('click', () => openInspector('changes'));
-  // 标题行整行都是折叠开关（「全部改动」在它右边，不共用点击区）。
-  container.querySelector('[data-changes-toggle]')?.addEventListener('click', () => {
-    container.dataset.expanded = expanded ? '0' : '1';
-    paintTurnChanges(container, taskId, files);
-  });
+function clearChangeDock(): void {
+  dockSnapshot = null;
+  reopenChanges.classList.add('hidden');
+  changeDock.replaceChildren();
 }
 
-/** 把改动清单挂到某条助手消息尾部；同一轮再次到来时原地重画，不叠第二张。 */
-function attachTurnChanges(turn: HTMLElement | null, taskId: string, files: ChangeSnapshotFile[]): void {
-  if (!turn || !files.length) return;
-  // 挂在正文容器里（正文 / 工具行之后）：它是这一轮回答的收尾，不是独立的一段消息。
-  // 落到 .message 上会被 grid 摆到操作按钮那一行，还得为「没改文件的轮次」多留一个空行。
-  const host = turn.querySelector<HTMLElement>('.message-content') ?? turn;
-  let container = host.querySelector<HTMLElement>('.message-changes');
-  if (!container) {
-    container = document.createElement('div');
-    container.className = 'message-changes is-entering';
-    host.append(container);
-    // 入场动画只播一次：折叠 / 展开与本轮重画都走 paintTurnChanges，不该再闪一遍。
-    container.addEventListener('animationend', () => container!.classList.remove('is-entering'), { once: true });
-  }
-  // 数据留在 WeakMap 里：切语言要按新文案重画，而那次重画没有事件可用。
-  container.dataset.taskId = taskId;
-  turnChangeFiles.set(container, files);
-  paintTurnChanges(container, taskId, files);
+function changeRounds(taskId: string): ChangeSnapshot[] {
+  return streams.get(taskId)?.items.filter((item): item is ChangeSnapshot => item.kind === 'changes' && item.files.length > 0) ?? [];
 }
 
-function renderChangeSnapshot(taskId: string, snapshot: ChangeSnapshot): void {
-  const turn = completedAssistantTurn();
-  if (!turn) return;
-  if (snapshot.snapshotId) turn.dataset.changeSnapshotId = snapshot.snapshotId;
-  attachTurnChanges(turn, taskId, snapshot.files);
+function showLatestChanges(taskId: string): void {
+  const snapshot = changeRounds(taskId).at(-1);
+  if (!snapshot) return clearChangeDock();
+  dockSnapshot = { taskId, snapshot };
+  relabelTurnChanges();
 }
 
-/** 切语言：卡片文案是生成时写死的，就地按新语言重画每一张（文件清单从 WeakMap 里取回来）。 */
 function relabelTurnChanges(): void {
-  for (const container of Array.from(conversation.querySelectorAll<HTMLElement>('.message-changes'))) {
-    const files = turnChangeFiles.get(container);
-    if (!files) continue;
-    paintTurnChanges(container, container.dataset.taskId ?? '', files);
+  if (!dockSnapshot) return;
+  const { taskId, snapshot: { files } } = dockSnapshot;
+  const zh = getLang().startsWith('zh');
+  const closed = closedChangeDocks.has(taskId);
+  reopenChanges.title = zh ? '显示文件改动' : 'Show file changes';
+  reopenChanges.setAttribute('aria-label', reopenChanges.title);
+  reopenChanges.classList.toggle('hidden', !closed);
+  if (closed || !files.length) { changeDock.replaceChildren(); return; }
+  const expanded = changeDock.dataset.expanded !== '0';
+  const rounds = changeRounds(taskId);
+  const index = rounds.indexOf(dockSnapshot.snapshot);
+  changeDock.innerHTML = changesBarHtml(files, expanded, { ...changesBarLabels(), title: n => zh ? `改动 · ${n}` : `Changes · ${n}` });
+  const head = changeDock.querySelector('.changes-bar-head')!;
+  const control = (label: string, symbol: string, action: () => void) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'change-dock-control';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.textContent = symbol;
+    button.onclick = action;
+    return button;
+  };
+  if (rounds.length > 1 && index >= 0) {
+    const step = (delta: number, label: string) => {
+      const target = rounds[index + delta];
+      const button = control(label, delta < 0 ? '↑' : '↓', () => {
+        if (!target) return;
+        dockSnapshot = { taskId, snapshot: target };
+        relabelTurnChanges();
+      });
+      button.disabled = !target;
+      return button;
+    };
+    const nav = document.createElement('span');
+    nav.className = 'change-round-nav';
+    nav.append(step(-1, zh ? '上一轮改动' : 'Previous changes'), `${index + 1}/${rounds.length}`, step(1, zh ? '下一轮改动' : 'Next changes'));
+    head.querySelector('[data-changes-all]')?.before(nav);
   }
+  head.append(control(zh ? '关闭文件改动' : 'Close file changes', '×', () => {
+    closedChangeDocks.add(taskId);
+    relabelTurnChanges();
+  }));
+  mountIcons(changeDock);
+  changeDock.querySelectorAll<HTMLButtonElement>('[data-change-path]').forEach(row => {
+    row.addEventListener('click', () => openRoundChanges(taskId, files, row.dataset.changePath));
+  });
+  changeDock.querySelector('[data-changes-all]')?.addEventListener('click', () => openInspector('changes'));
+  changeDock.querySelector('[data-changes-toggle]')?.addEventListener('click', () => {
+    changeDock.dataset.expanded = expanded ? '0' : '1';
+    relabelTurnChanges();
+  });
 }
+
 
 /** 打开右侧面板看某一轮（仅该轮）的改动；`focusPath` 有值时直接展开该文件的这一轮 diff。 */
 function openRoundChanges(taskId: string, files: ChangeSnapshotFile[], focusPath?: string): void {
@@ -1293,62 +1312,8 @@ function showRoundChangeDiff(path: string): void {
     + (file.diffTruncated ? `<p class="inspector-empty">${t('changes.diffTruncated')}</p>` : '');
 }
 
-/* ── 悬停在「本轮改动」文件条上：浮出这一轮的 diff 弹窗（可上下滚）── */
-let changeHoverEl: HTMLElement | null = null;
-let changeHoverTimer = 0;
-
-function ensureChangeHover(): HTMLElement {
-  if (changeHoverEl) return changeHoverEl;
-  const pop = document.createElement('section');
-  pop.className = 'change-hover-pop hidden';
-  pop.setAttribute('role', 'tooltip');
-  pop.innerHTML = '<div class="change-hover-head"></div><div class="change-hover-body"></div>';
-  pop.addEventListener('mouseenter', () => { if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; } });
-  pop.addEventListener('mouseleave', scheduleHideChangeHover);
-  document.body.append(pop);
-  changeHoverEl = pop;
-  return pop;
-}
-
-function hideChangeHover(): void {
-  if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; }
-  if (!changeHoverEl) return;
-  changeHoverEl.classList.add('hidden');
-  changeHoverEl.querySelector('.change-hover-body')!.innerHTML = '';
-}
-
-function scheduleHideChangeHover(): void {
-  if (changeHoverTimer) clearTimeout(changeHoverTimer);
-  changeHoverTimer = window.setTimeout(() => { changeHoverTimer = 0; hideChangeHover(); }, 180);
-}
-
 function renderRoundDiff(text: string): string | null {
   return renderUnifiedDiff(text, { hideFileHeaders: true, moreLines: (n) => t('tool.moreLines', { n }) });
-}
-
-function showChangeHover(anchor: HTMLElement, file: ChangeSnapshotFile, pointer?: Pick<MouseEvent, 'clientX' | 'clientY'>): void {
-  if (!file.diff) return;
-  if (changeHoverTimer) { clearTimeout(changeHoverTimer); changeHoverTimer = 0; }
-  const pop = ensureChangeHover();
-  (pop.querySelector('.change-hover-head') as HTMLElement).textContent = file.path;
-  const rendered = renderRoundDiff(file.diff);
-  (pop.querySelector('.change-hover-body') as HTMLElement).innerHTML = rendered ?? `<pre class="file-preview diff-preview">${escapeHtml(file.diff)}</pre>`;
-  pop.classList.remove('hidden');
-  const row = anchor.getBoundingClientRect();
-  const margin = 12;
-  const gap = 8;
-  // 先扣除整行和间距，再限制弹窗高度，避免贴边时把弹窗推回鼠标所在行。
-  const above = row.top - gap - margin;
-  const below = window.innerHeight - row.bottom - gap - margin;
-  const available = Math.floor(Math.max(above, below));
-  if (available <= 0) { hideChangeHover(); return; }
-  pop.style.maxHeight = `min(70vh, 540px, ${available}px)`;
-  const rect = pop.getBoundingClientRect();
-  const top = above >= rect.height ? row.top - gap - rect.height : row.bottom + gap;
-  const x = pointer?.clientX ?? (row.left + row.right) / 2;
-  const left = Math.max(margin, Math.min(x - rect.width / 2, window.innerWidth - rect.width - margin));
-  pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${top}px`;
 }
 
 
@@ -1484,8 +1449,7 @@ function showTurnError(message: string): void {
 /**
  * 系统提示行（「上下文已压缩」这类）。
  *
- * 与 showTurnError 的区别：它不是某一轮的失败，而是**会话里发生过的一件事**——所以不挂进
- * 助手消息，直接追加到会话流；也不属于任何 turn，finalizeTurn 收口时不会把它带走。
+ * 自动压缩属于当前运行过程，手动压缩作为独立会话事件展示。
  * 文案按结构现算（notice 只存数据），切语言时和恢复日志重放都能得到当前语言的句子。
  */
 function noticeText(notice: StreamNotice): string {
@@ -1547,18 +1511,15 @@ function sealTurn(): HTMLElement | null {
 function addNotice(notice: StreamNotice): void {
   const text = noticeText(notice);
   if (!text) return;
-  // 提示行是会话流的兄弟节点,而后续文字 / 工具仍会写进上面那条 assistant 消息内部 ——
-  // 不封口的话它们被追加到提示行**上面**,提示行于是永远吊在整轮输出的最底部(用户报的就是这个)。
-  // 封口后 resumableTurn 不再认领这条消息,后半轮另起一条,顺序变成「前半轮 → 提示行 → 后半轮」。
-  sealTurn();
+  // 只有独立的手动压缩需要封口；自动压缩不能把同一次运行切成两条消息。
+  if (notice.manual) sealTurn();
   const block = document.createElement('div');
   block.className = 'thread-notice';
   block.dataset.notice = JSON.stringify(notice);
   block.textContent = text;
   setEmptyStateVisible(false);
-  // 自动压缩属于当前回复：续段先显示署名，再显示提示和后续输出。
-  // 手动压缩可以发生在两轮之间，仍作为独立会话事件展示。
-  const target = notice.manual ? conversation : startAssistantTurn().querySelector<HTMLElement>('.message-content')!;
+  if (!notice.manual) block.classList.add('run-notice');
+  const target = notice.manual ? conversation : (currentTurn() ?? startAssistantTurn()).querySelector<HTMLElement>('.message-content')!;
   target.appendChild(block);
   if (!userScrolled) smartScrollToBottom(true);
 }
@@ -2496,6 +2457,7 @@ function clearWorkspace(): void {
   hideContextUsageDetails();
   closeConvSearch();
   resumeFollowing();
+  clearChangeDock();
   conversation.innerHTML = '';
   userTurnIndex = 0;
   setEmptyStateVisible(true);
@@ -2625,11 +2587,6 @@ function ensureTextBlock(): HTMLElement {
   const block = document.createElement('div');
   block.className = 'message-body text-block';
   (content ?? current).append(block);
-  // 这一轮已有「本轮改动」卡片时把它挪回末尾：卡片是回答的收尾，新文字必须接在它上面
-  // （上下文压缩切断后继续写的那半轮会走到这里 —— 不挪就会在卡片下方再长出一段正文）。
-  // 候选块不在 content 里（它是 .message 的第 3 行），不受这里影响。
-  const card = content?.querySelector('.message-changes');
-  if (card) content!.append(card);
   activeTextBlock = block;
   // 文字打断工具集合:之后到来的工具另起一个新集合。
   activeToolGroup = null;
@@ -2866,9 +2823,17 @@ function runCommandOf(args: string): string {
 }
 
 let activeToolGroup: HTMLElement | null = null;
-/** 有效的当前工具组:必须在文档里,且仍是消息内容区的最后一个 block(被文字打断后即失效)。 */
+/** 工具到达时前一段文字已结束。按 finalizeTurn 的规则清掉纯空白，避免拆分连续工具。 */
 function currentToolGroup(content: HTMLElement): HTMLElement | null {
-  return activeToolGroup?.isConnected && content.lastElementChild === activeToolGroup ? activeToolGroup : null;
+  let tail = content.lastElementChild;
+  while (tail instanceof HTMLElement && tail.classList.contains('text-block')) {
+    // 流式 Markdown 可能尚未渲染，不能只看 DOM 文本。
+    if ((textBlockRaw.get(tail) ?? tail.textContent ?? '').trim()) return null;
+    pendingMdBlocks.delete(tail);
+    tail.remove();
+    tail = content.lastElementChild;
+  }
+  return tail instanceof HTMLElement && tail.classList.contains('tool-group') && !tail.classList.contains('message-process') ? tail : null;
 }
 /**
  * 连续的工具调用折叠成两级集合:
@@ -2876,8 +2841,9 @@ function currentToolGroup(content: HTMLElement): HTMLElement | null {
  * 智能体输出文字会把集合打断 —— 文字之后的新工具另起一个集合。
  */
 function ensureToolGroup(content: HTMLElement): HTMLElement {
-  const existing = currentToolGroup(content);
-  if (existing) return existing;
+  if (activeToolGroup && content.lastElementChild === activeToolGroup) return activeToolGroup;
+  activeToolGroup = currentToolGroup(content);
+  if (activeToolGroup) return activeToolGroup;
   const group = document.createElement('details');
   group.className = 'tool-group';
   group.innerHTML = '<summary></summary><div class="tool-group-body"></div>';
@@ -3192,8 +3158,7 @@ function mountToolInTurn(content: HTMLElement, entry: HTMLDetailsElement, name: 
   // 这一轮可能已经收口折过（见 finalizeTurn / sealTurn）：补进来的行属于过程，必须先拆开。
   unfoldProcess(content);
   if (!cleanRunMode && STANDALONE_TOOLS.has(name)) { content.append(entry); return; }
-  const tail = content.lastElementChild;
-  const existingGroup = tail instanceof HTMLElement && tail.classList.contains('tool-group') ? tail : null;
+  const existingGroup = currentToolGroup(content);
   const group = existingGroup ?? document.createElement('details');
   if (!existingGroup) {
     group.className = 'tool-group';
@@ -3355,6 +3320,7 @@ function appendSteerText(sink: SteerSink, text: string): void {
 }
 function renderHistory(history: HistoryItem[]): void {
   hideExtensionsView();
+  clearChangeDock();
   conversation.innerHTML = ''; activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
   if (!history.length) { setEmptyStateVisible(true); return; }
   // 一条 user 消息之后的所有 assistant / tool 片段归为同一轮,按原始顺序铺成 block 流。
@@ -3998,9 +3964,16 @@ function endReadingGesture(): void {
   cancelAnimationFrame(readingFrame);
   readingStart = null;
 }
+// 仅翻阅历史时让 Chromium 锚定可见正文，补偿上方图片、图表的异步增高。
+// 自动跟随时恢复样式表的 overflow-anchor: none，避免和程序贴底竞争。
+function setReadingHistory(reading: boolean): void {
+  if (reading === userScrolled) return;
+  userScrolled = reading;
+  conversation.style.overflowAnchor = reading ? 'auto' : '';
+}
 function resumeFollowing(): void {
   endReadingGesture();
-  userScrolled = false;
+  setReadingHistory(false);
   jumpToLatest.classList.add('hidden');
 }
 function beginReadingGesture(): void {
@@ -4100,7 +4073,7 @@ function scheduleFollowBottom(): void {
 
 // 位置变化只能恢复跟随，不能单独关闭跟随。
 const requestScrollSync = frameThrottle(() => {
-  if (userScrolled && isAtBottom()) userScrolled = false;
+  if (userScrolled && isAtBottom()) setReadingHistory(false);
   jumpToLatest.classList.toggle('hidden', !userScrolled);
   syncConvRailActive();
 });
@@ -4119,7 +4092,7 @@ conversation.addEventListener('pointerdown', (event) => {
 });
 function releaseScrollbar(): void {
   if (!scrollbarHeld) return;
-  userScrolled = !isAtBottom();
+  setReadingHistory(!isAtBottom());
   endReadingGesture();
   requestScrollSync();
 }
@@ -4134,12 +4107,11 @@ conversation.addEventListener('scrollend', () => {
 });
 conversation.addEventListener('scroll', () => {
   if (readingStart !== null) {
-    userScrolled = !isAtBottom();
+    setReadingHistory(!isAtBottom());
   } else if (!userScrolled && !isAtBottom()) {
     scheduleFollowBottom();
   }
   requestScrollSync();
-  hideChangeHover();
 }, { passive: true });
 jumpToLatest.addEventListener('click', () => {
   resumeFollowing();
@@ -5915,8 +5887,11 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       if (typeof id !== 'string') break;
       const snapshot = updateChangeSnapshot(stream.items, id, changeFilesFrom(payload.files));
       if (!snapshot || !viewing) break;
-      const turn = conversation.querySelector<HTMLElement>(`.message.assistant[data-change-snapshot-id="${CSS.escape(id)}"]`);
-      attachTurnChanges(turn, taskId, snapshot.files);
+      if (dockSnapshot?.taskId === taskId && dockSnapshot.snapshot.snapshotId === id && snapshot.files.length) {
+        dockSnapshot.snapshot = snapshot;
+        relabelTurnChanges();
+      } else if (!dockSnapshot || !changeRounds(taskId).includes(dockSnapshot.snapshot)) showLatestChanges(taskId);
+      else relabelTurnChanges();
       break;
     }
     case 'run_completed': {
@@ -5942,7 +5917,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
           ? Date.now() - stream.startedAt : null;
         finish();
         completedTurnElapsedMs = null;
-        if (snapshot) renderChangeSnapshot(taskId, snapshot);
+        if (snapshot?.files.length) showLatestChanges(taskId);
       }
       else notifyBackground(taskId, t('status.completed'));
       break;
@@ -6109,6 +6084,7 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
   // 滚动位置属于当前视图，不应把上一个任务手动上翻的状态带进来。
   // 否则后面的状态行 / 流式输出会被 smartScrollToBottom 视为「用户正在看历史」而留在视口下面。
   resumeFollowing();
+  clearChangeDock();
   conversation.innerHTML = '';
   userTurnIndex = 0;
   activeAssistant = null; activeTextBlock = null; activeToolGroup = null;
@@ -6154,11 +6130,10 @@ function switchToTask(taskId: string, history?: HistoryItem[], recovery?: Recove
         } else if (item.kind === 'notice') {
           // 与实时事件共用同一展示顺序。
           addNotice(item.notice);
-        } else if (item.kind === 'changes') {
-          renderChangeSnapshot(taskId, item);
         }
       }
     });
+    showLatestChanges(taskId);
     if (!stream.running) finish();
     else {
       setRunning(true);

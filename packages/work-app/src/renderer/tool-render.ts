@@ -309,7 +309,7 @@ export interface FoldProcessOptions {
 
 /**
  * 收口时折叠过程：留最后一条正文在外面；纯工具轮整轮折成一行。
- * 改动卡片 / 错误行 / 系统提示行不参与折叠 —— 它们是「结果」而不是「过程」。
+ * 自动压缩提示随过程折叠，改动卡片、错误行和独立系统提示留在外面。
  */
 export function foldRunProcess(message: HTMLElement, opts: FoldProcessOptions): HTMLElement | null {
   unfoldProcess(message);
@@ -326,7 +326,8 @@ export function foldRunProcess(message: HTMLElement, opts: FoldProcessOptions): 
   const isUiPreview = (node: HTMLElement): boolean =>
     node.classList.contains('tool-entry') && node.dataset.toolName === 'render_ui';
   const isProcess = (node: HTMLElement): boolean =>
-    !isUiPreview(node) && (node.classList.contains('text-block') || node.classList.contains('tool-group') || node.classList.contains('tool-entry'));
+    !isUiPreview(node) && (node.classList.contains('text-block') || node.classList.contains('tool-group')
+      || node.classList.contains('tool-entry') || node.classList.contains('run-notice'));
   const end = lastText < 0 ? children.length : lastText;
   const foldable = children.slice(0, end).filter(isProcess);
   if (foldable.length < 2) return null;

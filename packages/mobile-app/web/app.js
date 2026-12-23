@@ -291,14 +291,14 @@ async function openTask(taskId) {
     state.pendingApproval = null;
     conv.clear();
     const recovery = data.recovery;
+    const running = Boolean(recovery?.running) || data.task.status === 'running' || data.task.status === 'waiting';
     if (recovery && Array.isArray(recovery.items) && recovery.items.length) {
       // 恢复日志已含本应用内的完整轮次；磁盘历史与其重叠时以恢复日志为准。
-      conv.loadRecovery(recovery.items);
+      conv.loadRecovery(recovery.items, running);
       state.pendingApproval = recovery.pendingApproval || null;
     } else {
-      conv.loadHistory(data.history || []);
+      conv.loadHistory(data.history || [], running);
     }
-    state.running = Boolean(recovery?.running) || data.task.status === 'running' || data.task.status === 'waiting';
     composer.classList.remove('hidden');
     renderChatHeader();
     renderApproval();
@@ -366,10 +366,6 @@ function applyAgentEvent(envelope) {
       renderApproval();
       break;
     case 'run_completed':
-      if (Array.isArray(payload.editedFiles) && payload.editedFiles.length) {
-        conv.addNotice(`本轮改动 ${payload.editedFiles.length} 个文件`);
-      }
-      // fall through
     case 'run_aborted':
     case 'run_failed':
       state.running = false;

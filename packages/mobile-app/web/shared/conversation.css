@@ -352,17 +352,21 @@
 
 @keyframes plan-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
-/* ── 本轮改动清单（挂在每条助手消息尾部）──────────────────────
- * 「这一轮 agent 改了哪些文件」属于那条回答本身：跟着消息走，往回翻聊天记录就能看到
- * 每轮各自的手笔（早年只留最新一轮的全局卡片，问到第二轮时第一轮就查不到了）。
- *
- * 结构：一条卡片 = 一行标题（本轮改动 · N 个文件 + 全部改动）+ 一串长条。
- * 单条长条的信息优先级：文件名 > 目录 > +N/-N —— 用户扫的是「动了哪个文件」，
- * 目录只用弱化色跟在后面区分同名文件，不抢先占注意力。 */
-/* 卡片是 .message-content 的最后一个子节点（正文 / 工具行之后、操作按钮之前）：
-   宽度随正文列（= .conversation 内容盒 = 与 .composer 同宽），不需要自己再算 gutter。
-   不放进 grid 第 2 行 —— 那一行在没改文件的轮次里是空的，但空行仍会吃两次 row-gap。 */
-.message-changes { margin-top: var(--space-sm); }
+.turn-changes-dock .changes-bar-head { display: grid; grid-template-columns: 1fr auto; gap: 0; padding: 2px 5px; }
+
+.turn-changes-dock .changes-bar-head > .change-dock-control { grid-area: 1 / 2; justify-self: end; }
+
+.turn-changes-dock .changes-bar-all { grid-area: 2 / 2; padding-inline: 2px; }
+
+.turn-changes-dock .changes-bar-row { gap: 4px; padding-inline: 4px; }
+
+.turn-changes-dock .changes-bar-dir, .turn-changes-dock .changes-bar-mark { display: none; }
+
+.turn-changes-dock .changes-bar-list { max-height: min(26vh, 216px); }
+
+.turn-changes-dock .changes-bar-go { display: none; }
+
+.turn-changes-dock .changes-bar-name { flex: 1 1 auto; }
 
 /* ── 本轮「下一步」候选 ─────────────────────────────────────
  * 跟着那一轮助手消息走，且排在操作按钮**下面**（.message 的 grid 第 3 行）：
@@ -376,9 +380,6 @@
 .message-suggestions.is-entering { animation: plan-in var(--dur-short) var(--ease-out) both; }
 
 .changes-bar-card { border: var(--rule-hair); border-radius: var(--radius-md); background: var(--surface-raised); box-shadow: var(--shadow-soft); overflow: hidden; }
-
-/* 入场动画只在卡片第一次出现时播：容器带 is-entering，折叠 / 展开的重画不该再闪一次。 */
-.message-changes.is-entering .changes-bar-card { animation: plan-in var(--dur-short) var(--ease-out) both; }
 
 .changes-bar-head { display: flex; align-items: center; gap: var(--space-xs); padding: 2px var(--space-xs) 2px var(--space-sm); border-bottom: var(--rule-soft); }
 

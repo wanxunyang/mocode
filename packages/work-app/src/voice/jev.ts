@@ -7,11 +7,11 @@ export const jevId = ':local-joyfox-jev:';
 const python = process.env.MOCODE_JEV_PYTHON || 'D:/miniconda/envs/llm_ft/python.exe';
 const home = process.env.MOCODE_JEV_HOME || 'F:/mocode/.mocode';
 const weights = path.join(home, 'models/joyfox/Qwen3.5-0.8B-JEV');
-const head = process.env.MOCODE_JEV_HEAD || path.join(home, 'jev-train', 'best.safetensors');
+const head = process.env.MOCODE_JEV_HEAD || path.join(home, 'jev-train', 'binary', 'best.safetensors');
 const libs = path.join(home, 'jev-train/libs');
 
 // 复用本地 Query/Key 投影，直接比较两个候选，不对旧三分类分数做合并。
-// 此为现有权重的临时二选一模板；新权重上线前须与训练模板逐字核对。
+// V3：问题、选项顺序及取向量位置与 jev-train/binary/train.py 保持一致。
 const worker = String.raw`
 import sys, json, torch
 from transformers import AutoTokenizer,Qwen3_5TextModel,Qwen3_5TextConfig

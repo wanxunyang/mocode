@@ -195,7 +195,7 @@ export class Conversation {
   }
 
   /** 桌面历史（HistoryItem[]）回放：user 一条、assistant 正文一段、tool 一行。 */
-  loadHistory(history: Array<{ role: string; text?: string; name?: string; arguments?: string }>): void {
+  loadHistory(history: Array<{ role: string; text?: string; name?: string; arguments?: string }>, running = false): void {
     for (const item of history) {
       if (item.role === 'summary') { this.addNotice('上下文已压缩（历史摘要）'); continue; }
       if (item.role === 'user') {
@@ -215,11 +215,11 @@ export class Conversation {
         this.addTool({ name: item.name ?? 'tool', arguments: item.arguments ?? '', output: item.text ?? '' }, true);
       }
     }
-    this.finalize();
+    if (!running) this.finalize();
   }
 
   /** 恢复日志（RecoveryStreamItem[]）回放：本应用内的完整轮次。 */
-  loadRecovery(items: Array<Record<string, unknown>>): void {
+  loadRecovery(items: Array<Record<string, unknown>>, running = false): void {
     for (const raw of items) {
       const kind = String(raw.kind ?? '');
       if (kind === 'user') { this.addUser(String(raw.text ?? ''), Array.isArray(raw.attachments) ? raw.attachments as MobileAttachment[] : []); continue; }
@@ -240,12 +240,9 @@ export class Conversation {
       }
       if (kind === 'error') { this.addError(String(raw.message ?? '运行失败')); continue; }
       if (kind === 'notice') { this.addNotice('上下文已压缩'); continue; }
-      if (kind === 'changes' || Array.isArray(raw.files)) {
-        const files = Array.isArray(raw.files) ? raw.files.length : 0;
-        this.addNotice(`本轮改动 ${files} 个文件`);
-      }
     }
-    this.finalize();
+    // 打开执行中的会话时，后续实时事件仍属于回放的最后一轮。
+    if (!running) this.finalize();
   }
 
   /**
