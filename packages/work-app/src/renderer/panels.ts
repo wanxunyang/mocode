@@ -1297,32 +1297,16 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     return (name && text.startsWith(name) ? text.slice(name.length).replace(/^[\s:：—-]+/, '') : text) || name || text;
   };
   const noteRow = (note: Note) => {
-    const file = str(note.seededFrom);
-    const session = str(note.fromSession);
-    return `<details class="kb-note"><summary><span>${esc(excerpt(note))}</span></summary>
-      <div class="kb-meta">${esc(dateLabel(note))} · ${esc(memoryTypeLabel(str(note.type)))} · ${esc(memoryScopeLabel(str(note.scope)))}
-      ${file ? `<div>${api.t('memory.fileRef')} · ${esc(file)}</div>` : ''}
-      ${session ? `<div>${api.t('memory.sessionRef')} · ${esc(session)}</div>` : ''}
-      ${!file && !session ? `<div>${api.t('memory.noRef')}</div>` : ''}</div></details>`;
+    const related = Array.isArray(note.related) ? note.related.map(str) : [];
+    return `<details class="kb-note" data-note="${esc(str(note.id))}"><summary>${esc(excerpt(note))}${note.snippet ? `<div class="kb-meta">${esc(str(note.snippet))}</div>` : ''}</summary>
+      <div class="kb-meta">${esc(dateLabel(note))} · ${esc(memoryTypeLabel(str(note.type)))}
+      ${related.map(t => `<button class="btn-ghost" data-related="${esc(t)}">${esc(t)} →</button>`).join('')}</div>
+      <div class="kb-body"></div></details>`;
   };
-  // 只按已加载记录的重复标题前缀聚合，不把显示分组写回记忆库。
   const renderLibrary = (notes: Note[], timeline: boolean, filter: string) => {
-    const prefixes = notes.map(note => str(note.name).split(/[-_:：/\s]+/).filter(Boolean));
-    const counts = new Map<string, number>();
-    const prefix = (parts: string[], n: number) => parts.slice(0, n).join('-').toLowerCase();
-    for (const parts of prefixes) {
-      for (let n = 1; n <= Math.min(3, parts.length); n++) {
-        const key = prefix(parts, n);
-        counts.set(key, (counts.get(key) ?? 0) + 1);
-      }
-    }
     const groups = new Map<string, Note[]>();
-    notes.forEach((note, i) => {
-      if (!`${str(note.name)} ${str(note.summary)}`.toLowerCase().includes(filter.trim().toLowerCase())) return;
-      const parts = prefixes[i];
-      let n = Math.min(3, parts.length);
-      while (n && (counts.get(prefix(parts, n)) ?? 0) < 2) n--;
-      const label = timeline ? dateLabel(note) : n && parts[0] !== 'm' ? prefix(parts, n).replaceAll('-', ' ') : api.t('memory.other');
+    notes.forEach(note => {
+      const label = timeline ? dateLabel(note) : str(note.topic) || api.t('memory.other');
       if (!groups.has(label)) groups.set(label, []);
       groups.get(label)!.push(note);
     });
@@ -1341,7 +1325,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
   const draw = async (tab: MemoryTab, query = ''): Promise<void> => {
     container.innerHTML = loading();
     const reading = tab === 'topics' || tab === 'timeline';
-    const env = await request({ type: 'memory', action: reading ? 'overview' : tab, limit: 200 });
+    const env = await request({ type: 'memory', action: reading ? 'library' : tab, limit: 200 });
     const failure = errorOf(env);
     const payload = payloadOf(env);
     const enabled = payload.enabled !== false;
@@ -1350,7 +1334,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       <button class="btn-ghost" data-tab="overview">${api.t('memory.manage')}</button></div>
       <nav class="panel-tabs">${(['topics', 'timeline', 'profile'] as const).map(key => `<button class="${key === tab ? 'active' : ''}" aria-pressed="${tab === key}" data-tab="${key}">${api.t(`memory.${key}`)}</button>`).join('')}
       <button id="panel-memory-graph">${api.t('memory.openGraph')}</button></nav>
-      ${reading ? `<input class="field-input" type="search" id="kb-filter" aria-label="${api.t('memory.filterNotes')}" placeholder="${api.t('memory.filterNotes')}">` : ''}</header>` :
+      ${reading ? `<form class="panel-search"><input maxlength="200" class="field-input" type="search" id="kb-filter" aria-label="${api.t('memory.filterNotes')}" placeholder="${api.t('memory.filterNotes')}"><button class="btn-ghost">${api.t('memory.search')}</button></form>` : ''}</header>` :
       shell(
         api.t('memory.title'),
         api.t('memory.hint'),
@@ -1431,7 +1415,91 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     const results = container.querySelector<HTMLElement>('.kb-results');
     if (filter && results) {
       filter.disabled = !enabled;
-      filter.oninput = () => { results.innerHTML = renderLibrary(notes, tab === 'timeline', filter.value); };
+      const list = (value: unknown): Note[] => Array.isArray(value) ? value : [];
+      const source = (session: string, ref = '') => `<details data-session="${esc(session)}" data-ref="${esc(ref)}"><summary>${api.t('memory.sessionStart')}</summary><div class="kb-context"></div></details>`;
+      const context = async (row: HTMLElement, radius: number) => {
+        const target = row.querySelector<HTMLElement>('.kb-context')!;
+        const response = await request({type: 'memory', action: 'context', entryId: row.dataset.session, query: row.dataset.ref || undefined, limit: radius});
+        const data = payloadOf(response);
+        if (!target.isConnected) return;
+        if (errorOf(response) || data.missing) { target.innerHTML = errorBlock(errorOf(response) || api.t('memory.unavailable')); return; }
+        target.innerHTML = list(data.messages).map(m => `<article class="kb-message" ${m.matched ? 'data-match' : ''}><b>${esc(str(m.role))}</b><div>${esc(str(m.text))}</div></article>`).join('');
+        if (data.more && radius < 100) {
+          const more = document.createElement('button');
+          more.className = 'btn-ghost';
+          more.textContent = api.t('memory.moreContext');
+          more.onclick = () => { more.disabled = true; void context(row, Math.min(100, radius * 3)); };
+          target.append(more);
+        }
+        target.querySelector('[data-match]')?.scrollIntoView({block:'nearest'});
+      };
+      results.addEventListener('toggle', async event => {
+        const row = event.target;
+        if (!(row instanceof HTMLDetailsElement) || !row.open) return;
+        if (row.dataset.session) { await context(row, 2); return; }
+        if (!row.dataset.note) return;
+        const body = row.querySelector<HTMLElement>('.kb-body')!;
+        body.innerHTML = loading();
+        const response = await request({type:'memory', action:'note', entryId:row.dataset.note});
+        const data = payloadOf(response);
+        if (errorOf(response) || data.missing) { body.innerHTML = errorBlock(errorOf(response) || api.t('memory.unavailable')); return; }
+        body.innerHTML = `<article class="kb-message">${esc(str(data.body))}</article>` +
+          (data.seededFrom ? `<div>${api.t('memory.fileRef')} · ${esc(str(data.seededFrom))}</div>` : '') +
+          (data.fromSession ? source(str(data.fromSession)) : !data.seededFrom ? api.t('memory.noRef') : '');
+      }, true);
+      let generation = 0;
+      const search = async () => {
+        const query = filter.value.trim();
+        const epoch = ++generation;
+        if (!enabled) return;
+        if (!query) { results.innerHTML = renderLibrary(notes, tab === 'timeline', ''); return; }
+        results.innerHTML = loading();
+        const response = await request({type:'memory', action:'library', query});
+        if (!results.isConnected || generation !== epoch) return;
+        const data = payloadOf(response);
+        const matches = list(data.entries).sort((a,b) => noteTime(b)-noteTime(a));
+        const facts = list(data.facts);
+        results.innerHTML = errorOf(response) ? errorBlock(errorOf(response)!) : (matches.length ? renderLibrary(matches, tab === 'timeline', query) : '') +
+          (facts.length ? `<h3>${api.t('memory.facts')}</h3>` + facts.map(f => `<article class="kb-message">${esc(str(f.text))}${f.fromSession ? source(str(f.fromSession)) : ''}</article>`).join('') : '');
+        const history = document.createElement('section');
+        history.className = 'kb-day';
+        history.innerHTML = `<h3>${api.t('memory.history')}</h3>`;
+        results.append(history);
+        const status = document.createElement('div');
+        history.append(status);
+        let partial = false;
+        const scan = async (cursor?: string): Promise<void> => {
+          status.innerHTML = loading();
+          const page = await request({type:'memory', action:'history_search', query, entryId:cursor});
+          if (!history.isConnected || generation !== epoch) return;
+          const report = payloadOf(page);
+          partial ||= !!report.partial;
+          const hits = list(report.hits);
+          status.insertAdjacentHTML('beforebegin', hits.map(h => `<details data-session="${esc(str(h.session))}" data-ref="${esc(str(h.ref))}"><summary><small>${esc(whenText(str(h.at)))} · ${esc(str(h.role))}</small><div>${esc(str(h.text))}</div></summary><div class="kb-context"></div></details>`).join(''));
+          const next = str(report.next);
+          if (next && !history.querySelector('details')) return scan(next);
+          status.innerHTML = errorOf(page) ? errorBlock(errorOf(page)!) : partial ? esc(api.t('memory.partial')) : !history.querySelector('details') ? emptyBlock(api.t('memory.noHits')) : '';
+          if (next || errorOf(page)) {
+            const more = document.createElement('button');
+            more.className = 'btn-ghost';
+            more.textContent = api.t('memory.moreHits');
+            more.onclick = () => void scan(next || cursor);
+            status.append(more);
+          }
+        };
+        await scan();
+      };
+      filter.form!.onsubmit = e => { e.preventDefault(); void search(); };
+      filter.oninput = () => { generation++; if (!filter.value.trim()) void search(); else results.innerHTML = renderLibrary(notes.filter(n => [n.name,n.summary,n.topic].some(v => str(v).toLowerCase().includes(filter.value.trim().toLowerCase()))), tab === 'timeline', filter.value); };
+      results.onclick = e => {
+        const button = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-related]');
+        if (button) { filter.value = button.dataset.related!; void search(); }
+      };
+      results.onkeydown = e => {
+        if (e.key !== 'Escape') return;
+        const open = (e.target as HTMLElement).closest<HTMLDetailsElement>('details[open]');
+        if (open) { open.open = false; open.querySelector('summary')?.focus(); e.stopPropagation(); }
+      };
     }
     const applyComponent = async (button: HTMLButtonElement, item: Record<string, unknown>, confirmation: string): Promise<void> => {
       if (!window.confirm(confirmation)) return;

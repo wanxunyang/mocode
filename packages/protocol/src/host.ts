@@ -74,6 +74,7 @@ export type HostSessionScope = 'current' | 'all';
  * graph 是纯加法：老 host 不认识它会 fail-closed 拒绝，老客户端不会发它。
  */
 export type HostMemoryAction =
+  | 'library' | 'note' | 'history_search' | 'context'
   | 'overview'
   | 'health'
   | 'anchor_detail'

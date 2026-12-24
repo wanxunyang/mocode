@@ -1539,6 +1539,21 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
     return error('该操作会修改记忆库，需要客户端二次确认后再带 confirm:true 重发。', command.id);
   }
   try {
+    const { action, entryId, query, limit } = command;
+    if (action === 'library' || action === 'note' || action === 'history_search' || action === 'context') {
+      const enabled = isMemoryEnabled();
+      const result = !enabled
+        ? { missing: true }
+        : action === 'library'
+          ? await (await import('./knowledge-library.js')).readLibrary(query)
+          : action === 'note'
+            ? await (await import('./knowledge-library.js')).readNote(entryId ?? '')
+            : action === 'history_search'
+              ? await (await import('./knowledge-sessions.js')).searchSessions(query ?? '', entryId)
+              : await (await import('./knowledge-sessions.js')).readContext(entryId ?? '', query, limit);
+      emit('memory_report', { action, enabled, paused: isMemoryWritesPaused(), ...result }, command.id);
+      return;
+    }
     if (command.action === 'overview') {
       const all = loadAll();
       const active = all.filter((entry) => entry.status === 'active');

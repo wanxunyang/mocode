@@ -50,6 +50,10 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | nul
 const SESSION_ACTIONS: readonly HostSessionAction[] = ['list', 'search', 'resume', 'fork', 'workspaces'];
 const SESSION_SCOPES: readonly HostSessionScope[] = ['current', 'all'];
 const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
+  'library',
+  'note',
+  'history_search',
+  'context',
   'overview',
   'health',
   'anchor_detail',
