@@ -299,6 +299,25 @@ export function parseCommand(value: unknown): HostCommand | null {
       confirm: input.confirm === true,
     };
   }
+  if (input.type === 'review') {
+    const root = optionalString(input.root, 32_768);
+    const scope = oneOf(input.scope, ['all', 'staged'] as const);
+    const action = oneOf(input.action, ['preview', 'start'] as const);
+    if (!root || !scope || !action) return null;
+    return {
+      id,
+      type: 'review',
+      root,
+      scope,
+      action,
+      fingerprint: typeof input.fingerprint === 'string' ? input.fingerprint : undefined,
+      language: input.language === 'en-US' ? 'en-US' : 'zh-CN',
+    };
+  }
+  if (input.type === 'cancel_review') {
+    const targetId = optionalString(input.targetId, 200);
+    return targetId ? { id, type: 'cancel_review', targetId } : null;
+  }
   if (input.type === 'commit_message') {
     const diff = optionalString(input.diff, 120_000);
     const stat = optionalString(input.stat, 24_000);

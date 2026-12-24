@@ -117,7 +117,7 @@ import {
   type HostEnvelope,
 } from '@mocode/runtime/host';
 import { isUserConfigEnvKey } from '@mocode/protocol';
-import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, invalidateRepoDiscovery, listRepoFiles, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
+import { TREE_SKIP_DIRECTORIES, commitStaged, discardFiles, filterIgnoredPaths, gitCommitFile, gitCommitFiles, gitDiff, gitFileDiff, gitFileStats, gitLog, gitRepos, gitStatus, invalidateRepoDiscovery, listRepoFiles, reviewRepos, stageFiles, stagedDiff, unstageFiles, validateRepoRoot } from './git.js';
 import { buildCheckGroups, parsePackage, workspaceDirs } from './checks.js';
 import { compareProjectFilePaths, isToolPath } from './file-priority.js';
 import { readGlobalUsage, summarizeGlobalUsage, summarizeSessionUsage } from './usage.js';
@@ -379,6 +379,30 @@ interface PendingCommitMessage {
   sent?: Promise<boolean>;
 }
 const pendingCommitMessages = new Map<string, PendingCommitMessage>();
+
+interface PendingReview extends PendingCommitMessage {
+  key: string;
+  resolve: (result: Record<string, unknown>) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const pendingReviews = new Map<string, PendingReview>();
+function finishReview(id: string, result: Record<string, unknown>, cancel = false): void {
+  const pending = pendingReviews.get(id);
+  if (!pending) return;
+  pendingReviews.delete(id);
+  clearTimeout(pending.timer);
+  pending.resolve(result);
+  const agent = pending.agent;
+  if (cancel && agent && pending.sent) {
+    void pending.sent.then(sent => sent && agent.isRunning && !agent.isStopped
+      ? agent.send({ type: 'cancel_review', id: `${id}-cancel`, targetId: id }) : false).catch(() => false);
+  }
+}
+function failReviews(agent: LocalAgent): void {
+  for (const [id, pending] of pendingReviews) {
+    if (pending.agent === agent) finishReview(id, { ok: false, message: tMain('main.host.commFailed') });
+  }
+}
 /**
  * 正在等待 host 回执的「复制会话」请求（work:fork-task）。
  *
@@ -1832,6 +1856,7 @@ class LocalAgent {
       for (const [id, pending] of pendingCommitMessages) {
         if (pending.agent === this) pendingCommitMessages.delete(id);
       }
+      failReviews(this);
       failPendingForks(this, tMain('main.fork.hostGone'));
       // 预期内的退出全是**我们自己**发起的（stop / 切模型重启 / 被新一次 start 打断）：
       // 这时任务要么马上会被重新拉起（重启后紧接着的那条 send），要么调用方已经自己收敛了状态
@@ -2070,6 +2095,7 @@ class LocalAgent {
     for (const [id, pending] of pendingCommitMessages) {
       if (pending.agent === this) pendingCommitMessages.delete(id);
     }
+    failReviews(this);
     failPendingForks(this, tMain('main.fork.hostGone'));
     return this.client.stop();
   }
@@ -2115,7 +2141,7 @@ class LocalAgent {
 
   /** 本实例是否有一轮在跑（切模型等配置变更要据此推迟重启）。 */
   get isBusy(): boolean {
-    return this.runActive || this.compacting;
+    return this.runActive || this.compacting || [...pendingReviews.values()].some(pending => pending.agent === this);
   }
 
   private async respondToMemorySemantic(id: string, payload: HostEnvelope['payload']): Promise<void> {
@@ -2165,6 +2191,15 @@ class LocalAgent {
         }).catch((cause) => {
           if (!this.stopped) recordCrash('background-review', `task ${this.taskId} · ${serverId} · ${String(cause)}`);
         }).finally(() => { this.reviewSending--; });
+      }
+      return;
+    }
+    // 包括取消后的迟到结果和错误，都不能进入聊天、任务恢复记录或普通面板事件流。
+    if (envelope.requestId?.startsWith('inspector-review-') || envelope.event === 'review_report') {
+      const id = envelope.requestId;
+      if (id && pendingReviews.get(id)?.agent === this) {
+        if (envelope.type === 'error') finishReview(id, { ok: false, message: envelope.error });
+        else if (envelope.event === 'review_report') finishReview(id, envelope.payload ?? { ok: false });
       }
       return;
     }
@@ -3678,6 +3713,9 @@ function installIpc(): void {
     for (const [id, pending] of pendingCommitMessages) {
       if (pending.projectId === projectId) cancelPendingCommitMessage(id);
     }
+    for (const [id, pending] of pendingReviews) {
+      if (pending.projectId === projectId) finishReview(id, { ok: false, message: tMain('main.task.projectNotExist') }, true);
+    }
     const projectAgent = agents.get(`workspace:${projectId}`);
     if (projectAgent) { projectAgent.stop(); agents.delete(`workspace:${projectId}`); }
     // 清理该项目的任务与其 agent 实例(直接杀,理由同 delete-task)
@@ -4422,6 +4460,42 @@ function installIpc(): void {
     if (payload?.force === true) invalidateRepoDiscovery();
     return gitRepos(project.root);
   });
+  ipcMain.handle('work:review-repos', (_event, input: Record<string, unknown>) => {
+    const project = gitWorkspace(input);
+    if (!project || project.id !== input.projectId) return { ok: false, repos: [], message: tMain('main.task.projectNotExist') };
+    return reviewRepos(project.root);
+  });
+  ipcMain.handle('work:review', (event, input: Record<string, unknown>) => {
+    const project = gitWorkspace(input);
+    const invalid = { ok: false, message: tMain('main.task.projectNotExist') };
+    if (!project || project.id !== input.projectId || typeof input.id !== 'string' || !input.id) return invalid;
+    const key = JSON.stringify([event.sender.id, project.id, input.id]);
+    const existing = [...pendingReviews].find(([, pending]) => pending.key === key);
+    const { action, scope } = input;
+    if (action === 'cancel') {
+      if (existing) finishReview(existing[0], { ok: false, message: 'Cancelled' }, true);
+      return { ok: true };
+    }
+    if (existing || (action !== 'start' && action !== 'preview') || (scope !== 'all' && scope !== 'staged')) return invalid;
+    const id = `inspector-review-${randomUUID()}`;
+    const failure = { ok: false, message: tMain('main.host.commFailed') };
+    // 在异步仓库校验之前登记；取消或删除工作空间后不再唤醒 host。
+    return new Promise<Record<string, unknown>>((resolve) => {
+      const timer = setTimeout(() => finishReview(id, { ok: false, message: 'Review timed out' }, true),
+        action === 'preview' ? 60_000 : 900_000);
+      const pending: PendingReview = { projectId: project.id, key, agent: null, resolve, timer };
+      pendingReviews.set(id, pending);
+      void repoFor(project, { repoRoot: input.repo }).then(async root => {
+        if (!pendingReviews.has(id)) return;
+        if (!root || gitWorkspace(input)?.root !== project.root) return finishReview(id, invalid);
+        pending.agent = ensureProjectAgent(project, true);
+        pending.sent = pending.agent.send({ id, type: 'review', action, scope, root,
+          fingerprint: typeof input.fingerprint === 'string' ? input.fingerprint : undefined,
+          language: input.language === 'en-US' ? 'en-US' : 'zh-CN' });
+        if (!await pending.sent) finishReview(id, failure);
+      }).catch(() => finishReview(id, failure));
+    });
+  });
   ipcMain.handle('work:git-status', async (_event, payload: Record<string, unknown>) => {
     const project = gitWorkspace(payload);
     if (!project) return { ok: false, message: tMain('main.task.projectNotExist') };
@@ -4573,6 +4647,7 @@ function installIpc(): void {
   ipcMain.handle('work:panel', async (_event, value: Record<string, unknown>) => {
     const id = typeof value.id === 'string' && value.id ? value.id : randomUUID();
     const type = typeof value.type === 'string' ? value.type : '';
+    if (type === 'review' || type === 'cancel_review') return { ok: false, id };
     if (type === 'memory' && (value.action === 'owner_graph' || value.action === 'owner_graph_search')) {
       const query = value.action === 'owner_graph_search' && typeof value.query === 'string' ? value.query.slice(0, 300) : undefined;
       try {

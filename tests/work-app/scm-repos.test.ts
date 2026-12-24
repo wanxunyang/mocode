@@ -4,7 +4,42 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { gitRepos, gitStatus, parseGitStatus, stagedDiff, validateRepoRoot } from '../../packages/work-app/src/git.js';
+import {
+  gitRepos,
+  gitStatus,
+  invalidateRepoDiscovery,
+  parseGitStatus,
+  reviewRepos,
+  stagedDiff,
+  validateRepoRoot,
+} from '../../packages/work-app/src/git.js';
+
+test('Review discovers and validates repositories without running filters or fsmonitor', async () => {
+  await withTemp(async (root) => {
+    const nested = path.join(root, 'nested');
+    for (const dir of [root, nested]) {
+      initRepo(dir);
+      write(dir, '.gitattributes', '*.txt filter=probe\n');
+      write(dir, 'tracked.txt', 'first\n');
+      commitAll(dir, 'base');
+      git(dir, ['config', 'filter.probe.clean', 'echo hit > filter-hit; cat']);
+      write(dir, 'monitor.sh', '#!/bin/sh\necho hit > monitor-hit\n');
+      fs.chmodSync(path.join(dir, 'monitor.sh'), 0o755);
+      git(dir, ['config', 'core.fsmonitor', './monitor.sh']);
+      write(dir, 'tracked.txt', 'other\n');
+    }
+    const result = await reviewRepos(root);
+    assert.equal(result.ok, true);
+    assert.equal(result.repos.length, 2);
+    invalidateRepoDiscovery();
+    assert.equal(await validateRepoRoot(root, nested), nested);
+    for (const repo of result.repos) {
+      assert.ok(!('status' in repo));
+      assert.ok(!fs.existsSync(path.join(repo.root, 'filter-hit')));
+      assert.ok(!fs.existsSync(path.join(repo.root, 'monitor-hit')));
+    }
+  });
+});
 
 function git(root: string, args: string[]): string {
   return execFileSync('git', args, {

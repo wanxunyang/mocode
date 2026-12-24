@@ -17,6 +17,7 @@ import {
 } from './tool-render.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
+import { showReview, type ReviewRequest, type ReviewReply } from './review.js';
 import { mountIcons, icon } from './icons.js';
 import { renderSchedulesView as renderSchedulesPage, type ScheduleSessionView } from './schedules-view.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand, type WorkspaceRef } from './composer-commands.js';
@@ -319,6 +320,8 @@ declare global {
       readDocumentImage: (documentPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>;
       fileDiff: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
       gitRepos: (target?: SourceControlTarget) => Promise<{ ok: boolean; repos: GitRepoView[]; message?: string }>;
+      reviewRepos: (projectId: string) => Promise<{ ok: boolean; repos: Array<{ root: string; name: string; relative: string }>; message?: string }>;
+      review: (input: ReviewRequest) => Promise<ReviewReply>;
       gitStatus: (target?: SourceControlTarget) => Promise<GitStatusView>;
       gitDiff: (target: SourceControlTarget, path: string, staged: boolean) => Promise<{ ok: boolean; content?: string; truncated?: boolean; message?: string }>;
       gitStage: (target: SourceControlTarget, paths?: string[]) => Promise<{ ok: boolean; message?: string; status?: GitStatusView }>;
@@ -487,7 +490,7 @@ let activeAssistant: HTMLElement | null = null;
 let activeTextBlock: HTMLElement | null = null;
 let attachments: Attachment[] = [];
 /** 检查器视图：一个视图只承载一个工具，由工具箱菜单切换（不再有页签条）。 */
-type InspectorTab = 'files' | 'source' | 'history' | 'browser' | 'terminal' | 'changes' | 'checks' | 'board' | 'file';
+type InspectorTab = 'files' | 'review' | 'source' | 'history' | 'browser' | 'terminal' | 'changes' | 'checks' | 'board' | 'file';
 let activeInspectorTab: InspectorTab = 'files';
 /**
  * 当前预览的文件路径（activeInspectorTab === 'file' 时的事实源）。
@@ -1171,9 +1174,9 @@ let dockSnapshot: { taskId: string; snapshot: ChangeSnapshot } | null = null;
 const closedChangeDocks = new Set<string>();
 const reopenChanges = document.createElement('button');
 reopenChanges.type = 'button';
-reopenChanges.className = 'hidden';
+reopenChanges.className = 'change-dock-reopen hidden';
 reopenChanges.innerHTML = '<span data-icon="edit"></span>';
-document.querySelector('.workspace-actions')!.prepend(reopenChanges);
+document.querySelector('.workspace-actions')!.append(reopenChanges);
 mountIcons(reopenChanges);
 reopenChanges.onclick = () => {
   if (!dockSnapshot) return;
@@ -1239,10 +1242,13 @@ function relabelTurnChanges(): void {
     nav.append(step(-1, zh ? '上一轮改动' : 'Previous changes'), `${index + 1}/${rounds.length}`, step(1, zh ? '下一轮改动' : 'Next changes'));
     head.querySelector('[data-changes-all]')?.before(nav);
   }
-  head.append(control(zh ? '关闭文件改动' : 'Close file changes', '×', () => {
+  const collapse = control(zh ? '收起文件改动' : 'Collapse file changes', '', () => {
     closedChangeDocks.add(taskId);
     relabelTurnChanges();
-  }));
+    reopenChanges.focus({ preventScroll: true });
+  });
+  collapse.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3v6h6M3 15h6v6M15 9l6-6M9 15l-6 6"/></svg>';
+  head.append(collapse);
   mountIcons(changeDock);
   changeDock.querySelectorAll<HTMLButtonElement>('[data-change-path]').forEach(row => {
     row.addEventListener('click', () => openRoundChanges(taskId, files, row.dataset.changePath));
@@ -2428,6 +2434,7 @@ function updateState(next: WorkState): void {
     slashPicker.hide();
     refreshBrowserPanelProject();
     refreshTerminalProject();
+    if (activeInspectorTab === 'review' && !inspector.classList.contains('hidden')) void refreshInspector();
   }
   // ⚠ 只有「面板归属真的变了」才重拉仓库清单：以前是任何一次 state 广播都刷一遍，
   // 而 agent 每跑一步都会广播（run_started / 状态变化 / 计划更新…），每次都是一次
@@ -6329,6 +6336,17 @@ async function refreshInspector(): Promise<void> {
   if (activeInspectorTab !== 'source') closeSourceControl();
   if (activeInspectorTab !== 'history') closeHistory();
   inspectorContent.innerHTML = `<p class="inspector-loading">${t('inspector.loading')}</p>`;
+  if (activeInspectorTab === 'review') {
+    inspectorTitle.textContent = getLang() === 'en-US' ? 'Code review' : '代码审查';
+    const projectId = activeProjectId();
+    if (!projectId) { inspectorContent.textContent = t('inspector.noWorkspace'); return; }
+    const panel = document.createElement('section');
+    inspectorContent.replaceChildren(panel);
+    await showReview(panel, projectId, getLang(), (text) => {
+      if (activeProjectId() === projectId) insertIntoPrompt(text);
+    });
+    return;
+  }
   if (activeInspectorTab === 'source') {
     inspectorTitle.textContent = t('scm.title');
     await refreshSourceControl(inspectorContent);
@@ -7474,7 +7492,7 @@ toolsButton.addEventListener('click', (event) => {
 });
 toolsMenu.addEventListener('click', (event) => event.stopPropagation());
 document.addEventListener('click', hideToolsMenu);
-for (const [selector, tab] of [['#show-files', 'files'], ['#show-source-control', 'source'], ['#show-browser', 'browser'], ['#show-terminal', 'terminal'], ['#show-changes', 'changes'], ['#show-checks', 'checks']] as const) {
+for (const [selector, tab] of [['#show-files', 'files'], ['#show-source-control', 'source'], ['#show-review', 'review'], ['#show-browser', 'browser'], ['#show-terminal', 'terminal'], ['#show-changes', 'changes'], ['#show-checks', 'checks']] as const) {
   $(selector).addEventListener('click', () => {
     hideToolsMenu();
     if (inspector.classList.contains('hidden')) { openInspector(tab); return; }

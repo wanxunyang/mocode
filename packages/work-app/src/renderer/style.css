@@ -1321,6 +1321,10 @@ textarea::placeholder { color: var(--text-subtle); }
  * 目录只用弱化色跟在后面区分同名文件，不抢先占注意力。 */
 /* 工具箱下方按轮切换；右侧检查器打开时让位。 */
 .turn-changes-dock { position: absolute; top: calc(var(--space-md) + 38px); right: var(--space-md); width: clamp(160px, calc(var(--gutter-x) - var(--space-md) - 8px), 210px); z-index: var(--z-raised); }
+.workspace-actions > .change-dock-reopen { position: absolute; right: 0; top: 38px; }
+.workspace-actions > .change-dock-reopen.hidden,
+.workspace-actions:has(.tools-menu:not(.hidden)) > .change-dock-reopen,
+.workspace:has(.inspector:not(.hidden)) .change-dock-reopen { display: none; }
 /* 窄窗下右边距不足时，给小窗留出最小宽度和 8px 间隔。 */
 .workspace:has(.turn-changes-dock:not(:empty)):not(:has(.inspector:not(.hidden))) .conversation {
   padding-right: calc(max(var(--gutter-x), 168px + var(--space-md)) - var(--scrollbar-w));
@@ -2222,6 +2226,20 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .checks-cmd { flex: 1; min-width: 0; overflow: hidden; color: var(--color-subtle); font-family: var(--font-outlier); text-overflow: ellipsis; white-space: nowrap; text-align: right; }
 
 /* ── 源代码管理 ── */
+.review-panel, .review-panel > section, .review-panel article { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-sm); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.review-panel article { padding: var(--space-sm); border: var(--rule-soft); border-radius: var(--radius-md); }
+.review-panel div:not(.udiff) { display: flex; gap: var(--space-2xs); flex-wrap: wrap; }
+.review-panel button, .review-panel select { min-width: 0; padding: 6px 9px; border-radius: var(--radius-sm); background: var(--surface-sunken); color: var(--color-muted); font: inherit; }
+.review-panel button:not(:disabled):hover { background: var(--surface-hover); color: var(--color-ink); }
+.review-panel button[aria-pressed=true], .review-panel .review-start { background: var(--color-ink); color: var(--surface-raised); }
+.review-panel button:disabled { opacity: .5; cursor: default; }
+.review-panel summary { cursor: pointer; }
+.review-panel small { display: block; color: var(--color-muted); font-size: var(--text-2xs); }
+.review-panel p { margin: 0; white-space: pre-wrap; line-height: 1.6; }
+.review-panel details, .review-panel article section { max-height: 280px; overflow: auto; }
+.review-panel .review-line { outline: 2px solid var(--color-warn); outline-offset: -2px; }
+.review-panel .review-warning { color: var(--color-warn); }
+
 /* 一个工作空间可能有多个仓库：每个仓库一块 .scm-repo，页头和提交框互不影响。 */
 .scm-repo { padding-bottom: var(--space-xs); }
 .scm-repo + .scm-repo { margin-top: var(--space-md); padding-top: var(--space-sm); border-top: var(--rule-soft); }

@@ -28,6 +28,7 @@ export type { ReasoningEffort } from './reasoning.js';
 
 /** 单次请求级覆盖(沿 transport → provider 透传)。 */
 export interface LlmRequestOverrides {
+  jsonSchema?: { name: string; schema: Record<string, unknown> };
   reasoningEffort?: ReasoningEffort;
   /**
    * 本次调用的总尝试上限(含首次),夹到 [1, RETRY_MAX_ATTEMPTS],缺省 10。
@@ -1089,6 +1090,9 @@ async function chatOnce(
   const stream = await create(
     {
       model: runtime.getModel(),
+      ...(overrides?.jsonSchema
+        ? { response_format: { type: 'json_schema', json_schema: { ...overrides.jsonSchema, strict: true } } }
+        : {}),
       messages: prepareReasoningContent(
         sanitizeContentParts(sanitizeAssistantContent(normalizeImageDetail(messages))),
         // DeepSeek 官方 thinking 默认开启；带工具时必须回传完整历史思考，auto 也要保留。

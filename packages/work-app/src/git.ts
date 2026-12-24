@@ -82,11 +82,12 @@ const AI_DIFF_LIMIT = 120_000;
 const MAX_PATHS = 2_000;
 const queues = new Map<string, Promise<void>>();
 
-function runGit(root: string, args: string[]): Promise<GitResult> {
+function runGit(root: string, args: string[], metadataOnly = false): Promise<GitResult> {
   return new Promise((resolve) => {
     // UI 传入的是 porcelain 中的确切文件名，不是用户输入的 glob pathspec。
     // 放在 git 与 -c/subcommand 之前，add/reset/rm/diff 共用字面路径语义。
-    execFile('git', ['--literal-pathspecs', ...args], {
+    const flags = metadataOnly ? ['--no-pager', '--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false'] : [];
+    execFile('git', ['--literal-pathspecs', ...flags, ...args], {
       cwd: root,
       windowsHide: true,
       encoding: 'utf8',
@@ -94,7 +95,9 @@ function runGit(root: string, args: string[]): Promise<GitResult> {
       timeout: 20_000,
       // 中文版 Windows 上 git 的本地化报错是 GBK，按 utf8 解码会变乱码把真错误吞掉；
       // 强制 C locale 让 git 只说英文（ASCII），任何解码都不会乱。
-      env: { ...process.env, LC_ALL: 'C' },
+      env: { ...process.env, LC_ALL: 'C', ...(metadataOnly ? {
+        GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '', GIT_TERMINAL_PROMPT: '0', GIT_TRACE: '0',
+      } : {}) },
     }, (error, stdout, stderr) => {
       const code = typeof (error as NodeJS.ErrnoException | null)?.code === 'number'
         ? Number((error as NodeJS.ErrnoException).code)
@@ -220,7 +223,7 @@ async function resolveTopLevel(root: string): Promise<{ root: string | null; mes
   const key = path.resolve(root);
   const cached = topLevelCache.get(key);
   if (cached && Date.now() - cached.at < TOP_LEVEL_TTL_MS) return { root: cached.root, message: cached.message };
-  const top = await runGit(key, ['rev-parse', '--show-toplevel']);
+  const top = await runGit(key, ['rev-parse', '--show-toplevel'], true);
   const value = top.ok && top.stdout.trim()
     ? { root: path.resolve(top.stdout.trim()), message: '' }
     : { root: null, message: errorText(top) };
@@ -392,7 +395,7 @@ async function scanNestedRepos(dir: string, exclude: Set<string>): Promise<strin
 
 /** `git worktree list --porcelain` 的路径列表（含主工作树）。 */
 async function listWorktrees(mainRoot: string): Promise<string[]> {
-  const result = await runGit(mainRoot, ['worktree', 'list', '--porcelain']);
+  const result = await runGit(mainRoot, ['worktree', 'list', '--porcelain'], true);
   if (!result.ok) return [];
   return result.stdout
     .split(/\r?\n/)
@@ -403,7 +406,7 @@ async function listWorktrees(mainRoot: string): Promise<string[]> {
 
 /** 主仓库 index 里的 gitlink（mode 160000）路径，即子模块。 */
 async function listSubmodules(mainRoot: string): Promise<string[]> {
-  const result = await runGit(mainRoot, ['ls-files', '-s', '-z']);
+  const result = await runGit(mainRoot, ['ls-files', '-s', '-z'], true);
   if (!result.ok) return [];
   const paths: string[] = [];
   for (const record of result.stdout.split('\0')) {
@@ -449,8 +452,8 @@ export function invalidateRepoDiscovery(): void {
   topLevelCache.clear();
 }
 
-async function discoverRepos(workspace: string): Promise<{ refs: GitRepoRef[]; mainRoot: string | null }> {
-  const cached = discoveryCache.get(workspace);
+async function discoverRepos(workspace: string, refresh = false): Promise<{ refs: GitRepoRef[]; mainRoot: string | null }> {
+  const cached = !refresh && discoveryCache.get(workspace);
   if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return { refs: cached.refs, mainRoot: cached.mainRoot };
   const mainRoot = await repoTopLevel(workspace);
   const refs: GitRepoRef[] = [];
@@ -488,6 +491,14 @@ async function discoverRepos(workspace: string): Promise<{ refs: GitRepoRef[]; m
   }
   discoveryCache.set(workspace, { refs, mainRoot, at: Date.now() });
   return { refs, mainRoot };
+}
+
+/** Review 只发现仓库，不访问工作区文件状态（status 可能调用 clean 过滤器）。 */
+export async function reviewRepos(workspaceRoot: string) {
+  const workspace = path.resolve(workspaceRoot);
+  topLevelCache.delete(workspace);
+  const { refs } = await discoverRepos(workspace, true);
+  return { ok: refs.length > 0, repos: refs };
 }
 
 /**

@@ -231,7 +231,9 @@ export type HostCommand =
       branch?: string;
     }
   /** 取消指定的独立提交信息请求；与任务 run 的 cancel 完全隔离。 */
-  | { id: string; type: 'cancel_commit_message'; targetId: string };
+  | { id: string; type: 'cancel_commit_message'; targetId: string }
+  | { id: string; type: 'review'; root: string; fingerprint?: string; scope: 'all' | 'staged'; action: 'preview' | 'start'; language: 'zh-CN' | 'en-US' }
+  | { id: string; type: 'cancel_review'; targetId: string };
 
 export interface HostEnvelope {
   type: 'event' | 'error';

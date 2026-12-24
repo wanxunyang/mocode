@@ -3,7 +3,7 @@ import { DesktopControl, currentDesktopControl, isDesktopRead } from '../runtime
 import { computerArgsNeedReview } from '../permissions/index.js';
 import { reviewFlowRun } from '../permissions/flow-review.js';
 import type { HostComposerCatalog, HostMemorySemanticQuery, HostMode } from '@mocode/protocol/host';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { type AgentHooks, type ContentPart } from '../agent/core.js';
@@ -1971,6 +1971,52 @@ async function settingsCommand(command: Extract<HostCommand, { type: 'settings' 
   }
 }
 
+const reviewRequests = new Map<string, AbortController>();
+
+async function reviewCommand(command: Extract<HostCommand, { type: 'review' }>): Promise<void> {
+  if (closing || reviewRequests.has(command.id)) return error('Invalid review request.', command.id);
+  const controller = new AbortController();
+  reviewRequests.set(command.id, controller);
+  try {
+    // Host 也校验真实路径：可选工作空间下的嵌套仓库，或工作空间所属主仓库中的工作树。
+    const workspace = realpathSync(process.cwd());
+    let base = workspace;
+    while (!existsSync(path.join(base, '.git'))) {
+      const parent = path.dirname(base);
+      if (parent === base) {
+        base = workspace;
+        break;
+      }
+      base = parent;
+    }
+    const root = realpathSync(command.root);
+    const rel = path.relative(base, root);
+    if (
+      path.isAbsolute(rel) ||
+      rel === '..' ||
+      rel.startsWith(`..${path.sep}`) ||
+      !existsSync(path.join(root, '.git'))
+    ) {
+      throw new Error('Invalid review repository.');
+    }
+    const { runReview } = await import('./review.js');
+    if (controller.signal.aborted) return;
+    const result = await runReview(
+      root,
+      command.scope,
+      command.action,
+      command.language,
+      controller.signal,
+      command.fingerprint,
+    );
+    if (!controller.signal.aborted) emit('review_report', { ...result }, command.id);
+  } catch (cause) {
+    if (!controller.signal.aborted) error(cause instanceof Error ? cause.message : String(cause), command.id);
+  } finally {
+    reviewRequests.delete(command.id);
+  }
+}
+
 async function commitMessageCommand(command: Extract<HostCommand, { type: 'commit_message' }>): Promise<void> {
   const previous = commitMessageRequests.get(command.id);
   if (previous) return error('Duplicate commit message request id.', command.id);
@@ -2047,6 +2093,11 @@ async function handle(command: HostCommand): Promise<void> {
       return memoryCommand(command);
     case 'settings':
       return settingsCommand(command);
+    case 'review':
+      return reviewCommand(command);
+    case 'cancel_review':
+      reviewRequests.get(command.targetId)?.abort();
+      return;
     case 'commit_message':
       return commitMessageCommand(command);
     case 'cancel_commit_message':
@@ -2076,6 +2127,7 @@ function startHeartbeat(): NodeJS.Timeout | undefined {
 function requestShutdownCancellation(): void {
   for (const finish of semanticRequests.values()) finish([]);
   activeRun?.controller.abort(hostClosedReason);
+  for (const controller of reviewRequests.values()) controller.abort(hostClosedReason);
   for (const controller of commitMessageRequests.values()) controller.abort(hostClosedReason);
   runtimeFacade?.cancel(hostClosedReason);
   for (const [approvalId, waiter] of approvals) {
