@@ -4477,6 +4477,15 @@ function installIpc(): void {
       return { ok: true };
     }
     if (existing || (action !== 'start' && action !== 'preview') || (scope !== 'all' && scope !== 'staged')) return invalid;
+    let followUp: { previousId: string; ignored: number[] } | undefined;
+    if (input.followUp !== undefined) {
+      const badFollowUp = { ok: false, message: input.language === 'en-US' ? 'Invalid follow-up request' : '复核请求无效' };
+      if (action !== 'start' || !input.followUp || typeof input.followUp !== 'object' || Array.isArray(input.followUp)) return badFollowUp;
+      const { previousId, ignored } = input.followUp as Record<string, unknown>;
+      if (typeof previousId !== 'string' || !previousId.trim() || !Array.isArray(ignored) ||
+          !ignored.every(index => Number.isSafeInteger(index) && index >= 0) || new Set(ignored).size !== ignored.length) return badFollowUp;
+      followUp = { previousId, ignored };
+    }
     const id = `inspector-review-${randomUUID()}`;
     const failure = { ok: false, message: tMain('main.host.commFailed') };
     // 在异步仓库校验之前登记；取消或删除工作空间后不再唤醒 host。
@@ -4489,7 +4498,7 @@ function installIpc(): void {
         if (!pendingReviews.has(id)) return;
         if (!root || gitWorkspace(input)?.root !== project.root) return finishReview(id, invalid);
         pending.agent = ensureProjectAgent(project, true);
-        pending.sent = pending.agent.send({ id, type: 'review', action, scope, root,
+        pending.sent = pending.agent.send({ id, type: 'review', action, scope, root, followUp,
           fingerprint: typeof input.fingerprint === 'string' ? input.fingerprint : undefined,
           language: input.language === 'en-US' ? 'en-US' : 'zh-CN' });
         if (!await pending.sent) finishReview(id, failure);

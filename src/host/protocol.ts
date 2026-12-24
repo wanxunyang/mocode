@@ -304,9 +304,25 @@ export function parseCommand(value: unknown): HostCommand | null {
     const scope = oneOf(input.scope, ['all', 'staged'] as const);
     const action = oneOf(input.action, ['preview', 'start'] as const);
     if (!root || !scope || !action) return null;
+    let followUp: { previousId: string; ignored: number[] } | undefined;
+    if (input.followUp !== undefined) {
+      if (action !== 'start' || !input.followUp || typeof input.followUp !== 'object' || Array.isArray(input.followUp))
+        return null;
+      const { previousId, ignored } = input.followUp as Record<string, unknown>;
+      if (
+        typeof previousId !== 'string' ||
+        !previousId.trim() ||
+        !Array.isArray(ignored) ||
+        !ignored.every((index) => Number.isSafeInteger(index) && index >= 0) ||
+        new Set(ignored).size !== ignored.length
+      )
+        return null;
+      followUp = { previousId, ignored };
+    }
     return {
       id,
       type: 'review',
+      ...(followUp && { followUp }),
       root,
       scope,
       action,

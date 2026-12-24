@@ -1,9 +1,10 @@
 import type { ChatTransport } from '../llm/index.js';
 import { changedLines, decodeReport, repairReport, reviewTransport } from './review-result.js';
 import { reviewSnapshot } from './review-snapshot.js';
+import { prepareFollowUp, rememberReview, type FollowUp, type Finding, type Check } from './review-cycle.js';
 
 type Snapshot = Awaited<ReturnType<typeof reviewSnapshot>>;
-type Finding = { side: 'old' | 'new'; path: string; line: number; priority: number; title: string; body: string };
+type Cycle = ReturnType<typeof prepareFollowUp>;
 
 // This embedded procedure is fixed: never load executable skills or chat instructions from the tree.
 const reviewPrompt = `You are MoCode's independent, strictly read-only code reviewer. You have no coding task.
@@ -17,7 +18,8 @@ Review procedure:
 4. Actively try to disprove the failure. Check upstream guards, fallback behavior and intentional changes. For state issues, locate all relevant initializations, writes, cleanup and recovery paths, including cancellation, exceptions and late callbacks. Verify whether any of them prevents the claimed impact in that exact scenario.
 5. If evidence is missing, inspect the relevant snapshot code. Discard any candidate that remains unverified. Never lower priority to express uncertainty. Omit style nits, unrelated existing issues, duplicates and missing tests alone.
 6. Report only discrete, actionable defects introduced by this patch. In each body, connect the trigger to the observed code path and actual consequence, then suggest a concise remedy. Anchor each to a changed line (side "old" and original line number for deletions, side "new" and updated line number for additions). Rank verified defects by impact and urgency: 0 unconditional release blocker, 1 serious common failure, 2 conditional regression, 3 minor proven defect.
-Return only JSON {"findings":[{"path":"relative/path","line":1,"side":"new","priority":2,"title":"short defect","body":"trigger, impact and remedy"}]}. No issues means {"findings":[]}.`;
+`;
+const fullOutput = `Return only JSON {"findings":[{"path":"relative/path","line":1,"side":"new","priority":2,"title":"short defect","body":"trigger, impact and remedy"}]}. No issues means {"findings":[]}.`;
 
 function schema(name: string, description: string, properties: Record<string, unknown>, required: string[]) {
   return {
@@ -41,28 +43,33 @@ const tools = [
   ),
 ];
 
-function parseFindings(raw: string, { files, diff }: Snapshot): Finding[] {
+function parseFindings(
+  raw: string,
+  { files, diff }: Snapshot,
+  cycle?: Cycle,
+): { findings: Finding[]; checks: Check[]; excluded: number } {
   const result = decodeReport(raw);
   const anchors = changedLines(diff, files);
   if (!Array.isArray(result?.findings)) throw new Error('Invalid review result');
-  return result.findings.map((item: Finding) => {
+  const findings: Finding[] = [];
+  for (const item of result.findings as Finding[]) {
     if (
       !item ||
-      (item.side !== 'old' && item.side !== 'new') ||
       !files.includes(item.path) ||
-      !Number.isSafeInteger(item.line) ||
-      item.line < 1 ||
       ![0, 1, 2, 3].includes(item.priority) ||
       typeof item.title !== 'string' ||
       !item.title.trim() ||
       typeof item.body !== 'string' ||
       !item.body.trim()
     )
-      throw new Error('Invalid review finding');
+      continue;
     const { path, line, side, priority, title, body } = item;
-    if (!anchors.has(`${path}:${side}:${line}`)) throw new Error(`Invalid review anchor: ${path}:${side}:${line}`);
-    return { path, line, side, priority, title, body };
-  });
+    if ((side !== 'old' && side !== 'new') || !Number.isSafeInteger(line)) continue;
+    const located = line > 0 && anchors.has(`${path}:${side}:${line}`);
+    findings.push({ path, line, side, priority, title, body, ...(!located ? { unlocated: true } : {}) });
+  }
+  const report = cycle ? cycle.merge(result.checks, findings, anchors) : { findings, checks: [] };
+  return { ...report, excluded: result.findings.length - findings.length };
 }
 
 export async function reviewChanges(
@@ -72,13 +79,27 @@ export async function reviewChanges(
   signal: AbortSignal,
   transport: ChatTransport,
 ) {
-  const chat = reviewTransport(transport);
+  return (await executeReview(snapshot, scope, language, signal, transport)).findings;
+}
+
+async function executeReview(
+  snapshot: Snapshot,
+  scope: string,
+  language: string,
+  signal: AbortSignal,
+  transport: ChatTransport,
+  cycle?: Cycle,
+) {
+  const chat = reviewTransport(transport, !!cycle);
   const messages: Parameters<ChatTransport>[0] = [
     {
       role: 'system',
-      content: `${reviewPrompt}\nWrite titles and bodies in ${language === 'en-US' ? 'English' : 'Simplified Chinese'}.`,
+      content: `${reviewPrompt}${cycle?.instructions ?? fullOutput}\nWrite titles, evidence and bodies in ${language === 'en-US' ? 'English' : 'Simplified Chinese'}.`,
     },
-    { role: 'user', content: `Scope: ${scope}\nFiles: ${JSON.stringify(snapshot.files)}\n${snapshot.diff}` },
+    {
+      role: 'user',
+      content: `Scope: ${scope}\n${cycle ? cycle.context + '\nCURRENT diff against HEAD:\n' : ''}Files: ${JSON.stringify(snapshot.files)}\n${snapshot.diff}`,
+    },
   ];
   let remaining = 32;
   for (let step = 0; step <= 12; step++) {
@@ -90,13 +111,13 @@ export async function reviewChanges(
       const raw = response.content?.trim();
       if (!raw) throw new Error('Empty review response');
       try {
-        return parseFindings(raw, snapshot);
+        return parseFindings(raw, snapshot, cycle);
       } catch (error) {
         if (!(error instanceof SyntaxError) && !(error instanceof Error && error.message === 'Invalid review result'))
           throw error;
-        const repaired = await repairReport(raw, chat, signal);
+        const repaired = await repairReport(raw, chat, signal, !!cycle);
         try {
-          return parseFindings(repaired, snapshot);
+          return parseFindings(repaired, snapshot, cycle);
         } catch {
           throw new Error(
             language === 'en-US' ? 'Invalid review result after repair' : '审查报告格式修复失败，未保存无效结果。',
@@ -141,6 +162,7 @@ export async function runReview(
   signal: AbortSignal,
   expectedFingerprint?: string,
   transport?: ChatTransport,
+  followUp?: FollowUp,
 ) {
   const snapshot = await reviewSnapshot(root, scope, signal);
   const { files, diff, fingerprint } = snapshot;
@@ -157,13 +179,15 @@ export async function runReview(
           : '变更已更新，未发送给模型。请确认新预览后重新开始审查。',
     };
   }
-  if (action !== 'start' || !files.length) throw new Error('No changes to review');
-  const findings = await reviewChanges(
+  if (action !== 'start' || (!files.length && !followUp)) throw new Error('No changes to review');
+  const cycle = followUp ? prepareFollowUp(root, scope, followUp, snapshot, language) : undefined;
+  const { findings, checks, excluded } = await executeReview(
     snapshot,
     scope,
     language,
     signal,
     transport ?? (await import('../llm/index.js')).chat,
+    cycle,
   );
   let stale = true;
   try {
@@ -172,5 +196,11 @@ export async function runReview(
     // Failure to prove freshness must not discard the completed report.
   }
   signal.throwIfAborted();
-  return { ...preview, findings, stale };
+  const round = cycle?.round ?? 1;
+  const reviewId = rememberReview({ root, scope, round, findings, files, diff });
+  const message =
+    language === 'en-US'
+      ? `Excluded ${excluded} invalid or out-of-scope findings.`
+      : `已排除 ${excluded} 条格式无效或不属于本次变更的问题。`;
+  return { ...preview, findings, stale, reviewId, round, checks, ...(excluded ? { message } : {}) };
 }

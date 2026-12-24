@@ -2008,6 +2008,8 @@ async function reviewCommand(command: Extract<HostCommand, { type: 'review' }>):
       command.language,
       controller.signal,
       command.fingerprint,
+      undefined,
+      command.followUp,
     );
     if (!controller.signal.aborted) emit('review_report', { ...result }, command.id);
   } catch (cause) {

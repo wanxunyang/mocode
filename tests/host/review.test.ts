@@ -46,7 +46,7 @@ test('snapshot tool answers reach review only; reject malformed or unrelated fin
     return { content: '{"findings":[]}', toolCalls: [] };
   });
   assert.deepEqual(result, []);
-  for (const content of ['{}', '{"findings":[{"path":"other.ts","line":1,"priority":1,"title":"x","body":"x"}]}']) {
+  for (const content of ['{}', '{"findings":null}']) {
     await assert.rejects(
       reviewChanges(snapshot, 'all', 'en-US', signal, async () => ({ content, toolCalls: [] })),
       /Invalid review/,
@@ -68,9 +68,14 @@ test('review preserves the side of same-number old and new lines', async () => {
     'staged',
     'en-US',
     signal,
-    async () => ({ content: JSON.stringify({ findings }), toolCalls: [] }),
+    async () => ({
+      content: JSON.stringify({
+        findings: [...findings, { ...findings[0], path: 'other.ts' }, { ...findings[1], line: 283 }],
+      }),
+      toolCalls: [],
+    }),
   );
-  assert.deepEqual(result, findings);
+  assert.deepEqual(result, [...findings, { ...findings[1], line: 283, unlocated: true }]);
 });
 
 test('schema fallback tolerates fenced JSON surrounded by prose', async () => {
@@ -111,9 +116,11 @@ test('reject context, wrong side and nonexistent anchors', async () => {
     const content = JSON.stringify({
       findings: [{ line, side, path: 'a.ts', priority: 2, title: 'issue', body: 'example' }],
     });
-    await assert.rejects(
-      reviewChanges({ ...snapshot, diff }, 'all', 'en-US', signal, async () => ({ content, toolCalls: [] })),
-      /Invalid review anchor/,
-    );
+    const result = await reviewChanges({ ...snapshot, diff }, 'all', 'en-US', signal, async () => ({
+      content,
+      toolCalls: [],
+    }));
+    assert.equal(result.length, 1);
+    assert.equal(result[0].unlocated, true);
   }
 });
