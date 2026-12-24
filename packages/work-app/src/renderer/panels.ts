@@ -1273,24 +1273,91 @@ function graphComponentRows(components: Record<string, unknown>[], canWrite: boo
 
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
-  type MemoryTab = 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit';
+  type MemoryTab = 'topics' | 'timeline' | 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit';
+  type Note = Record<string, unknown>;
+  const esc = api.escapeHtml;
+  const profileSections = (edges: Note[]): string => {
+    const groups = new Map<string, Note[]>();
+    for (const edge of edges) {
+      const text = `${str(edge.relation)} ${str(edge.text)}`;
+      const label = /hobby|interest|兴趣|爱好|旅行|摄影/i.test(text) ? api.t('memory.hobbies')
+        : /prefer|习惯|偏好|希望|要求/i.test(text) ? api.t('memory.preferences')
+        : /works_at|occupation|职级|工程师|工作|研发|岗位/i.test(text) ? api.t('memory.career') : api.t('memory.about');
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label)!.push(edge);
+    }
+    return [...groups].map(([label, rows]) => `<section class="kb-profile"><h3>${esc(label)}</h3><ul>${rows.map(edge =>
+      `<li>${esc(str(edge.text).replace(/^用户兴趣之一[：:]\s*/, ''))}</li>`).join('')}</ul></section>`).join('');
+  };
+  const noteTime = (note: Note) => Date.parse(str(note.updatedAt)) || 0;
+  const dateLabel = (note: Note) => noteTime(note) ? new Date(noteTime(note)).toLocaleDateString() : api.t('memory.undated');
+  const excerpt = (note: Note) => {
+    const name = str(note.name);
+    const text = str(note.summary);
+    return (name && text.startsWith(name) ? text.slice(name.length).replace(/^[\s:：—-]+/, '') : text) || name || text;
+  };
+  const noteRow = (note: Note) => {
+    const file = str(note.seededFrom);
+    const session = str(note.fromSession);
+    return `<details class="kb-note"><summary><span>${esc(excerpt(note))}</span></summary>
+      <div class="kb-meta">${esc(dateLabel(note))} · ${esc(memoryTypeLabel(str(note.type)))} · ${esc(memoryScopeLabel(str(note.scope)))}
+      ${file ? `<div>${api.t('memory.fileRef')} · ${esc(file)}</div>` : ''}
+      ${session ? `<div>${api.t('memory.sessionRef')} · ${esc(session)}</div>` : ''}
+      ${!file && !session ? `<div>${api.t('memory.noRef')}</div>` : ''}</div></details>`;
+  };
+  // 只按已加载记录的重复标题前缀聚合，不把显示分组写回记忆库。
+  const renderLibrary = (notes: Note[], timeline: boolean, filter: string) => {
+    const prefixes = notes.map(note => str(note.name).split(/[-_:：/\s]+/).filter(Boolean));
+    const counts = new Map<string, number>();
+    const prefix = (parts: string[], n: number) => parts.slice(0, n).join('-').toLowerCase();
+    for (const parts of prefixes) {
+      for (let n = 1; n <= Math.min(3, parts.length); n++) {
+        const key = prefix(parts, n);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    const groups = new Map<string, Note[]>();
+    notes.forEach((note, i) => {
+      if (!`${str(note.name)} ${str(note.summary)}`.toLowerCase().includes(filter.trim().toLowerCase())) return;
+      const parts = prefixes[i];
+      let n = Math.min(3, parts.length);
+      while (n && (counts.get(prefix(parts, n)) ?? 0) < 2) n--;
+      const label = timeline ? dateLabel(note) : n && parts[0] !== 'm' ? prefix(parts, n).replaceAll('-', ' ') : api.t('memory.other');
+      if (!groups.has(label)) groups.set(label, []);
+      groups.get(label)!.push(note);
+    });
+    if (!groups.size) return emptyBlock(api.t(notes.length ? 'memory.noHits' : 'memory.none'));
+    return [...groups].map(([label, rows], index) => timeline
+      ? `<section class="kb-day"><h3>${esc(label)}</h3>${rows.map(noteRow).join('')}</section>`
+      : `<details class="kb-topic" ${filter ? 'open' : ''}><summary>
+         ${index === 0 && !filter ? `<small>${api.t('memory.latest')} · ${esc(dateLabel(rows[0]))}</small>` : ''}
+         <strong>${esc(label)} <small>${rows.length}</small></strong>
+         <span class="kb-preview">${esc(excerpt(rows[0]))}</span><span class="kb-read">${api.t('memory.read')} →</span>
+         </summary>${rows.map(noteRow).join('')}</details>`).join('');
+  };
   /** 类型过滤只影响概览的客户端展示，切 tab 仍然保留。 */
   let typeFilter = 'all';
 
   const draw = async (tab: MemoryTab, query = ''): Promise<void> => {
     container.innerHTML = loading();
-    const env = await request({ type: 'memory', action: tab, limit: 200 });
+    const reading = tab === 'topics' || tab === 'timeline';
+    const env = await request({ type: 'memory', action: reading ? 'overview' : tab, limit: 200 });
     const failure = errorOf(env);
     const payload = payloadOf(env);
     const enabled = payload.enabled !== false;
     const paused = payload.paused === true;
-    const head =
+    const head = reading || tab === 'profile' ? `<header class="kb-head"><div><h2>${api.t('memory.library')}</h2>
+      <button class="btn-ghost" data-tab="overview">${api.t('memory.manage')}</button></div>
+      <nav class="panel-tabs">${(['topics', 'timeline', 'profile'] as const).map(key => `<button class="${key === tab ? 'active' : ''}" aria-pressed="${tab === key}" data-tab="${key}">${api.t(`memory.${key}`)}</button>`).join('')}
+      <button id="panel-memory-graph">${api.t('memory.openGraph')}</button></nav>
+      ${reading ? `<input class="field-input" type="search" id="kb-filter" aria-label="${api.t('memory.filterNotes')}" placeholder="${api.t('memory.filterNotes')}">` : ''}</header>` :
       shell(
         api.t('memory.title'),
         api.t('memory.hint'),
         `<div class="panel-tabs">
+        <button data-tab="topics">← ${api.t('memory.library')}</button>
         <button class="${tab === 'overview' ? 'active' : ''}" data-tab="overview">${api.t('memory.overview')}</button>
-        <button class="${tab === 'profile' ? 'active' : ''}" data-tab="profile">${api.t('memory.profile')}</button>
+        <button data-tab="profile">${api.t('memory.profile')}</button>
         <button class="${tab === 'health' ? 'active' : ''}" data-tab="health">${api.t('memory.health')}</button>
         <button class="${tab === 'graph_orphans' ? 'active' : ''}" data-tab="graph_orphans">${api.t('memory.orphanReview')}</button>
         <button class="${tab === 'audit' ? 'active' : ''}" data-tab="audit">${api.t('memory.audit')}</button>
@@ -1312,7 +1379,10 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     const orphans = tab === 'graph_orphans' && Array.isArray(payload.edges) ? payload.edges as Record<string, unknown>[] : [];
     const components = tab === 'graph_orphans' && Array.isArray(payload.components) ? payload.components as Record<string, unknown>[] : [];
     const batch = tab === 'graph_orphans' ? payload.verifiedBatch as Record<string, unknown> | undefined : undefined;
-    if (tab === 'overview') {
+    const notes = reading && enabled && Array.isArray(payload.entries) ? (payload.entries as Note[]).slice().sort((a, b) => noteTime(b) - noteTime(a)) : [];
+    if (reading) {
+      body = `<div class="kb-results">${enabled ? renderLibrary(notes, tab === 'timeline', '') : ''}</div>`;
+    } else if (tab === 'overview') {
       const counts = (payload.counts ?? {}) as Record<string, unknown>;
       const entries = Array.isArray(payload.entries) ? (payload.entries as Array<Record<string, unknown>>) : [];
       const shown = typeFilter === 'all' ? entries : entries.filter((entry) => (str(entry.type) || 'unknown') === typeFilter);
@@ -1327,7 +1397,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       const primary = payload.primary as Record<string, unknown> | null;
       body =
         `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.primary')}</b><span>${api.escapeHtml(primary ? str(primary.name) : api.t('memory.none'))}</span></div>${
-          internalized.length ? internalized.map((edge) => profileEdgeRow(edge, [])).join('') : emptyBlock(api.t('memory.noInternalized'))
+          internalized.length ? profileSections(internalized) : emptyBlock(api.t('memory.noInternalized'))
         }</div>` +
         `<div class="settings-block"><div class="settings-block-head"><b>${api.t('memory.candidates')}</b></div>${
           candidates.length ? candidates.map((edge) => profileEdgeRow(edge, ['confirm', 'drop'])).join('') : emptyBlock(api.t('memory.noCandidates'))
@@ -1356,7 +1426,13 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       }</div>`;
     }
 
-    container.innerHTML = head + banner + body;
+    container.innerHTML = reading || tab === 'profile' ? `<div class="kb-space">${head + banner + body}</div>` : head + banner + body;
+    const filter = container.querySelector<HTMLInputElement>('#kb-filter');
+    const results = container.querySelector<HTMLElement>('.kb-results');
+    if (filter && results) {
+      filter.disabled = !enabled;
+      filter.oninput = () => { results.innerHTML = renderLibrary(notes, tab === 'timeline', filter.value); };
+    }
     const applyComponent = async (button: HTMLButtonElement, item: Record<string, unknown>, confirmation: string): Promise<void> => {
       if (!window.confirm(confirmation)) return;
       button.disabled = true;
@@ -1491,7 +1567,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       }),
     );
   };
-  await draw('overview');
+  await draw('topics');
 }
 
 /** 面板入口：renderer 调它把整页内容渲染进容器。 */

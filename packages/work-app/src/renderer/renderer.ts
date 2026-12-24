@@ -33,7 +33,7 @@ import { initTerminalPanel, showTerminalPanel, hideTerminalPanel, refreshTermina
 // 文档全屏阅读（md 预览的第二入口）：正文 + 标题大纲。
 import { initDocView, openDocView, closeDocView, refreshDocViewLabels } from './doc-view.js';
 import { loadDocumentImages } from './doc-images.js';
-import { renderMermaidBlocks, refreshMermaidTheme } from './mermaid.js';
+import { renderMermaidBlocks, refreshMermaidTheme, observeHistoryMedia, forgetHistoryMedia } from './mermaid.js';
 import { t, getLang, setLang, onLangChange, applyStaticI18n, initLangFromConfig, MOD, SUPPORTED_LANGS, LANG_NAMES, type LocaleKey, type SupportedLang } from '../i18n/index.js';
 import type { RecoverySnapshot, StreamNotice } from '../recovery-log.js';
 import { changeFilesFrom, completedChangeSnapshot, updateChangeSnapshot, type ChangeSnapshot, type ChangeSnapshotFile } from '../change-snapshot.js';
@@ -3378,14 +3378,26 @@ function renderHistory(history: HistoryItem[]): void {
  */
 function renderMessageBody(body: HTMLElement, text: string): void {
   body.classList.add('md-rendered');
-  body.innerHTML = renderMarkdown(closeOpenFence(text));
+  const history = batchRenderDepth > 0 && !body.closest('.is-streaming');
+  const html = renderMarkdown(closeOpenFence(text));
+  if (history) {
+    // template 内的图片不会发起请求，先移走 src 再挂到会话。
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    for (const img of Array.from(template.content.querySelectorAll('img[src]'))) {
+      img.setAttribute('data-history-src', img.getAttribute('src')!);
+      img.removeAttribute('src');
+    }
+    body.replaceChildren(template.content);
+  } else body.innerHTML = html;
   enhanceCodeBlocks(body);
   // 正文里裸写的路径（「文档已写完：docs/xxx.md」）做成可点击入口。
   // 放在 md 渲染之后：代码块 / 行内代码 / 已有链接都在 DOM 里，file-links 才能跳过它们。
   linkifyFilePaths(body);
   if (!body.closest('.is-streaming')) void enhanceDeliveries(body);
   // ```mermaid 围栏画成图。流式中的块由 mermaid.ts 自行跳过，收尾再画 —— 这里不用判。
-  renderMermaidBlocks(body);
+  if (history) observeHistoryMedia(body);
+  else renderMermaidBlocks(body);
 }
 
 /**
@@ -4575,6 +4587,7 @@ new MutationObserver((records) => {
     record.removedNodes.forEach((node) => {
       if (!(node instanceof HTMLElement) || node.parentElement === conversation) return;
       messageResize.unobserve(node);
+      forgetHistoryMedia(node);
       const text = userMessageViews.get(node);
       if (text) userMessageResize.unobserve(text);
     });

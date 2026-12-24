@@ -79,6 +79,7 @@ function ensureInit(api: MermaidApi): void {
 }
 
 function fail(el: HTMLElement, message: string): void {
+  el.style.height = el.style.overflow = '';
   el.dataset.mermaidState = 'failed';
   let note = el.querySelector<HTMLElement>('.md-mermaid-error');
   if (!note) {
@@ -106,6 +107,58 @@ export function renderMermaidBlocks(root: ParentNode): void {
   void paint(blocks);
 }
 
+// 历史回放逐张绘制，拖动时跳过已经离开缓冲区的排队项。
+const nearby = new Set<HTMLElement>();
+let paintingHistory = false;
+async function paintNearby(): Promise<void> {
+  if (paintingHistory) return;
+  paintingHistory = true;
+  try {
+    for (const block of nearby) {
+      nearby.delete(block);
+      historyMedia.unobserve(block);
+      if (!block.isConnected) continue;
+      await paint([block]);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  } finally {
+    paintingHistory = false;
+  }
+}
+
+const historyMedia = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    const el = target as HTMLElement;
+    if (!isIntersecting || !el.isConnected) { nearby.delete(el); continue; }
+    if (el instanceof HTMLImageElement) {
+      historyMedia.unobserve(el);
+      const clear = (): void => { el.style.minHeight = ''; };
+      el.onload = el.onerror = clear;
+      el.src = el.dataset.historySrc!;
+      delete el.dataset.historySrc;
+    } else nearby.add(el);
+  }
+  if (nearby.size) void paintNearby();
+}, { root: document.getElementById('conversation'), rootMargin: '900px 0px' });
+
+export function observeHistoryMedia(body: HTMLElement): void {
+  for (const el of Array.from(body.querySelectorAll<HTMLElement>('.md-mermaid, img[data-history-src]'))) {
+    if (el instanceof HTMLImageElement) el.style.minHeight = '120px';
+    else {
+      el.style.height = `${Math.min(640, 180 + (el.textContent?.split('\n').length ?? 0) * 16)}px`;
+      el.style.overflow = 'hidden';
+    }
+    historyMedia.observe(el);
+  }
+}
+
+export function forgetHistoryMedia(message: HTMLElement): void {
+  for (const el of Array.from(message.querySelectorAll<HTMLElement>('.md-mermaid, img[data-history-src]'))) {
+    nearby.delete(el);
+    historyMedia.unobserve(el);
+  }
+}
+
 async function paint(blocks: HTMLElement[]): Promise<void> {
   const api = await loadMermaid();
   if (!api) {
@@ -121,6 +174,7 @@ async function paint(blocks: HTMLElement[]): Promise<void> {
       const { svg } = await api.render(`mmd_${++seq}`, source);
       el.querySelector('.md-mermaid-svg')?.remove();
       el.insertAdjacentHTML('afterbegin', mermaidMarkup(svg));
+      el.style.height = el.style.overflow = '';
       el.dataset.mermaidState = 'rendered';
       el.dataset.mermaidTheme = currentTheme();
       el.querySelector('.md-mermaid-error')?.remove();
