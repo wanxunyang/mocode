@@ -4,7 +4,7 @@
 // (实测 23MB+)。本模块对齐 memory 的节奏:
 //   ① archive:  超过 archiveAfterDays 未活动的会话,整份 SessionRecord gzip 到
 //                archive/<id>.json.gz,摘要+meta 落入 archive/index.jsonl,然后删原目录。
-//   ② purge:    archive 中的 .gz 超过 purgeAfterDays,删 gz;index 行保留(meta+摘要),
+//   ② purge:    仅显式配置后，archive 中的 .gz 超过 purgeAfterDays,删 gz;index 行保留(meta+摘要),
 //                仅标 purgedAt——老资料仍可检索,只是不可再整段恢复。
 //
 // 纯本地、确定性、零 LLM 成本。当前活跃会话(currentSessionId)永不归档。
@@ -16,7 +16,8 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
-  rmSync,
+  rmdirSync,
+  lstatSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -25,7 +26,7 @@ import path from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import type { ChatMessage } from '../llm/index.js';
 import type { SessionRecord } from './store.js';
-import { readTerminalTranscriptFile } from './terminal-transcript.js';
+import { readTerminalTranscriptFile, TERMINAL_TRANSCRIPT_FILE } from './terminal-transcript.js';
 import { COMPACTED_DIRNAME, isCompactedAssetName } from './compact-archive.js';
 import { TextSearchIndex } from '../context/text-search.js';
 import { config } from '../config/index.js';
@@ -45,7 +46,7 @@ export interface RetentionPolicy {
 export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
   // env 覆盖仅供测试/调参:MOCODE_ARCHIVE_AFTER_DAYS=0 可立刻触发归档,不必真等 30 天。
   archiveAfterDays: envNumber('MOCODE_ARCHIVE_AFTER_DAYS', 30),
-  purgeAfterDays: envNumber('MOCODE_PURGE_AFTER_DAYS', 90),
+  purgeAfterDays: envNumber('MOCODE_PURGE_AFTER_DAYS', Infinity),
 };
 
 export type RetentionAction = 'archive' | 'purge';
@@ -61,7 +62,9 @@ export interface RetentionItem {
 
 /** 读数字 env;允许显式 0(测试要立刻触发),非法/缺省回退默认。 */
 function envNumber(key: string, fallback: number): number {
-  const v = Number(process.env[key]);
+  const raw = process.env[key]?.trim();
+  if (!raw) return fallback;
+  const v = Number(raw);
   return Number.isFinite(v) && v >= 0 ? v : fallback;
 }
 
@@ -134,6 +137,26 @@ export function shouldAutoGc(sessionsRoot: string, now: number = Date.now()): bo
   if (process.env.MOCODE_AUTO_GC === 'false') return false;
   const last = readLastAutoGc(sessionsRoot);
   return last === null || now - last >= AUTO_GC_INTERVAL_MS;
+}
+
+// 快照、附件、日志及未知文件均没有可靠的恢复协议，不能随归档丢弃。
+function canArchive(dir: string): boolean {
+  try {
+    if (!lstatSync(dir).isDirectory()) return false;
+    const files = readdirSync(dir, { withFileTypes: true });
+    return (
+      files.some((e) => e.name === 'session.json' && e.isFile()) &&
+      files.every((e) => {
+        if (e.isFile()) return e.name === 'session.json' || e.name === TERMINAL_TRANSCRIPT_FILE;
+        if (!e.isDirectory() || e.name !== COMPACTED_DIRNAME) return false;
+        return readdirSync(path.join(dir, e.name), { withFileTypes: true }).every(
+          (asset) => asset.isFile() && isCompactedAssetName(asset.name),
+        );
+      })
+    );
+  } catch {
+    return false;
+  }
 }
 
 function dirSize(dir: string): number {
@@ -216,23 +239,24 @@ export function planRetention(
       // Date.now() 截断毫秒而 mtimeMs 带小数:新写入文件 age 可能微负,
       // clamp 到 0 避免阈值 0(=立即归档)下把刚写入的会话误判为未超龄跳过。
       const ageDays = Math.max(0, now - statSync(sessionPath).mtimeMs) / DAY_MS;
-      if (ageDays < policy.archiveAfterDays) continue;
+      if (ageDays < policy.archiveAfterDays || !canArchive(dir)) continue;
       let firstUser = '';
       try {
         const rec = JSON.parse(readFileSync(sessionPath, 'utf8')) as Partial<SessionRecord>;
         firstUser = rec.firstUser ?? '';
       } catch {
-        // 损坏文件仍可归档,firstUser 留空。
+        continue;
       }
       items.push({ id: entry.name, ageDays, action: 'archive', firstUser, sizeBytes: dirSize(dir) });
     }
   }
 
   // ② 待 purge 的归档 gz
-  if (existsSync(paths.archiveDir)) {
+  if (Number.isFinite(policy.purgeAfterDays) && existsSync(paths.archiveDir)) {
     for (const entry of readdirSync(paths.archiveDir, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith('.json.gz')) continue;
       const id = entry.name.replace(/\.json\.gz$/, '');
+      if (id === excludeCurrentId || existsSync(path.join(sessionsRoot, id, 'session.json'))) continue;
       const full = path.join(paths.archiveDir, entry.name);
       const ageDays = Math.max(0, now - statSync(full).mtimeMs) / DAY_MS;
       if (ageDays < policy.purgeAfterDays) continue;
@@ -263,7 +287,7 @@ function readCompactedAssets(sessionsRoot: string, id: string): Record<string, s
     try {
       assets[`${COMPACTED_DIRNAME}/${name}`] = readFileSync(path.join(dir, name), 'utf8');
     } catch {
-      // 单个资产读失败不拖垮归档。
+      throw new Error(`Cannot archive unreadable asset: ${id}/${name}`);
     }
   }
   return assets;
@@ -275,12 +299,14 @@ function archiveSession(sessionsRoot: string, id: string, now: number): void {
   const dir = path.join(sessionsRoot, id);
   const sessionPath = path.join(dir, 'session.json');
   const record = JSON.parse(readFileSync(sessionPath, 'utf8')) as SessionRecord;
-  // 把压缩归档资产(seg/index/截断原文 blob)内嵌进 gz,避免 rmSync 目录时永久丢失
+  // 把压缩归档资产(seg/index/截断原文 blob)内嵌进 gz,避免删除目录时永久丢失
   // ——否则 30 天后 resume,历史回捞链整体消失。purge 时随 gz 一起删。
   const assets = readCompactedAssets(sessionsRoot, id);
   if (Object.keys(assets).length > 0) record.compactedAssets = assets;
   const terminalTranscript = readTerminalTranscriptFile(dir);
   if (terminalTranscript) record.terminalTranscript = terminalTranscript;
+  else if (existsSync(path.join(dir, TERMINAL_TRANSCRIPT_FILE)))
+    throw new Error(`Cannot archive unreadable terminal transcript: ${id}`);
   mkdirSync(paths.archiveDir, { recursive: true });
   const gzPath = path.join(paths.archiveDir, `${id}.json.gz`);
   writeFileSync(gzPath + '.tmp', gzipSync(Buffer.from(JSON.stringify(record), 'utf8')));
@@ -293,7 +319,13 @@ function archiveSession(sessionsRoot: string, id: string, now: number): void {
     summary: extractSummary(record),
     archivedAt: new Date(now).toISOString(),
   });
-  rmSync(dir, { recursive: true, force: true });
+  // 只移除已打包的文件；并发新增的附件绝不能被递归删除。
+  unlinkSync(sessionPath);
+  if (terminalTranscript) unlinkSync(path.join(dir, TERMINAL_TRANSCRIPT_FILE));
+  for (const asset of Object.keys(assets)) unlinkSync(path.join(dir, asset));
+  const compacted = path.join(dir, COMPACTED_DIRNAME);
+  if (existsSync(compacted)) rmdirSync(compacted);
+  rmdirSync(dir);
 }
 
 /** purge 单个归档:删 gz,index 行保留并标 purgedAt。 */
@@ -332,6 +364,7 @@ export async function runRetention(
   const pendingTranscripts: string[] = [];
   for (const item of plan.items) {
     if (item.action === 'archive') {
+      if (!canArchive(path.join(sessionsRoot, item.id))) continue;
       if (config.memoryEnabled) {
         const transcript = readTranscript(sessionsRoot, item.id);
         if (transcript) pendingTranscripts.push(transcript);
@@ -402,4 +435,36 @@ export function loadArchivedSession(sessionsRoot: string, id: string): SessionRe
   } catch {
     return null;
   }
+}
+
+/** Desktop idle pass: no model calls or purge. Yield between directories and bound compression work. */
+export async function archiveIdleSessions(root: string, idle: () => boolean, current: () => string): Promise<number> {
+  const { lstatSync } = await import('node:fs');
+  if (!idle() || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory() || !shouldAutoGc(root)) return 0;
+  const archive = lstatSync(retentionPaths(root).archiveDir, { throwIfNoEntry: false });
+  if (archive && !archive.isDirectory()) return 0;
+  const cutoff = Date.now() - DEFAULT_RETENTION_POLICY.archiveAfterDays * DAY_MS;
+  let count = 0;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^\d{8}-\d{6}[\w-]*$/.test(entry.name)) continue;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    if (!idle()) return count;
+    if (entry.name === current()) continue;
+    const dir = path.join(root, entry.name);
+    try {
+      if (
+        !lstatSync(dir).isDirectory() ||
+        lstatSync(path.join(dir, 'session.json')).mtimeMs >= cutoff ||
+        !canArchive(dir)
+      )
+        continue;
+      if (dirSize(dir) > 2 * 1024 * 1024) continue;
+      archiveSession(root, entry.name, Date.now());
+      if (++count >= 8) break;
+    } catch {
+      /* leave busy or unreadable sessions alone */
+    }
+  }
+  writeLastAutoGc(root);
+  return count;
 }

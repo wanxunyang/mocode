@@ -207,6 +207,19 @@ async function initializeRuntime(): Promise<void> {
     // 顺序有意义——先归一把画像碎片并入 person-primary，About you 段才渲染得出来；
     // GC 放在归一之后。两者都 best-effort，失败不能拖垮 host 启动。
     initPersona(isMemoryEnabled());
+    const maintenanceRoot = process.cwd();
+    setTimeout(() => {
+      const idle = () =>
+        !closing && !activeRun && process.cwd() === maintenanceRoot && isMemoryEnabled() && !isMemoryWritesPaused();
+      if (idle())
+        void import('../session/retention.js')
+          .then(({ archiveIdleSessions }) =>
+            archiveIdleSessions(path.join(maintenanceRoot, '.mocode', 'sessions'), idle, () => sessionId),
+          )
+          .catch(() => {
+            /* nonessential maintenance */
+          });
+    }, 60000).unref();
     if (isMemoryEnabled()) {
       try {
         gcMemories();
@@ -1504,7 +1517,9 @@ async function usageCommand(command: Extract<HostCommand, { type: 'usage' }>): P
   }
 }
 
-/** 记忆条目 → 载荷（正文截断：面板只列不读全文，全文用 show 动作取）。 */
+const knowledgeJobs = new Map<string, AbortController>();
+
+/** 记忆条目 → 列表载荷。 */
 function memoryEntryPayload(entry: ReturnType<typeof loadAll>[number]): Record<string, unknown> {
   return {
     id: entry.id,
@@ -1540,6 +1555,59 @@ async function memoryCommand(command: Extract<HostCommand, { type: 'memory' }>):
   }
   try {
     const { action, entryId, query, limit } = command;
+    if (action === 'storage') {
+      const root = process.cwd();
+      const report = await (await import('./storage-maintenance.js')).scanStorage();
+      if (root !== process.cwd()) return error('工作区已变化，请重新扫描。', command.id);
+      const archived = isMemoryEnabled()
+        ? loadAll()
+            .filter((e) => e.scope === 'project' && e.status === 'archived')
+            .map(memoryEntryPayload)
+        : [];
+      emit(
+        'memory_report',
+        { action, ...report, archived, enabled: isMemoryEnabled(), paused: isMemoryWritesPaused() },
+        command.id,
+      );
+      return;
+    }
+    if (action === 'clean_storage' || action === 'restore_entry') {
+      if (!command.confirm || !isMemoryEnabled() || isMemoryWritesPaused())
+        return error('操作未确认或记忆写入已暂停。', command.id);
+      if (action === 'clean_storage') {
+        const result = await (await import('./storage-maintenance.js')).cleanStorage(command.storageTokens ?? []);
+        emit('memory_report', { action, ...result }, command.id);
+      } else {
+        if (!entryId || !(await import('../memory/store.js')).restoreProjectEntry(entryId))
+          return error('无法恢复：条目已变化、已被取代或与现有记忆冲突。', command.id);
+        emit('memory_report', { action }, command.id);
+      }
+      return;
+    }
+    if (action === 'cancel_generation') {
+      knowledgeJobs.get(entryId ?? '')?.abort();
+      emit('memory_report', { action }, command.id);
+      return;
+    }
+    if (action === 'generate') {
+      if (!command.confirm || !entryId || !command.generation || knowledgeJobs.has(entryId))
+        return error('Invalid generation request', command.id);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 115000);
+      knowledgeJobs.set(entryId, controller);
+      void import('./knowledge-generate.js')
+        .then(({ generateKnowledge }) => {
+          const { kind, question, sources } = command.generation!;
+          return generateKnowledge(kind, question, sources, controller.signal);
+        })
+        .then((result) => emit('memory_report', { action, ...result }, command.id))
+        .catch((reason) => error(String(reason), command.id))
+        .finally(() => {
+          clearTimeout(timer);
+          knowledgeJobs.delete(entryId);
+        });
+      return;
+    }
     if (action === 'library' || action === 'note' || action === 'history_search' || action === 'context') {
       const enabled = isMemoryEnabled();
       const result = !enabled

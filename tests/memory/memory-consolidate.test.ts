@@ -371,13 +371,14 @@ test(
 // ── R11.1 降权:已巩固情节走 3 天衰减 ──────────────────────────────────────
 
 test(
-  'gcMemories:已巩固情节 3 天衰减,未巩固的仍按 7 天',
+  'gcMemories:已巩固情节在派生条目有效期间受保护，失去引用再按 3 天衰减',
   isolated(() => {
     const ids = seedTheme();
     const [a, b, c] = ids as [string, string, string];
     const group = findConsolidationGroups()[0]!;
-    applyConsolidation(group, { name: 'sem', summary: 's', body: 'b' });
-    // a/b/c 都已被标记 → 都会 3 天衰减。再造一条没被巩固的做对照。
+    const result = applyConsolidation(group, { name: 'sem', summary: 's', body: 'b' });
+    assert.ok(result.ok);
+    // a/b/c 都已被标记。再造一条没被巩固的做对照。
     const solo = saveEntry({
       type: 'episode',
       name: 'session solo',
@@ -390,7 +391,13 @@ test(
     backdate([a, b, c, solo.id], 5);
     gcMemories();
     const byId = (id: string) => loadAll().find((e) => e.id === id);
-    assert.equal(byId(a)?.status, 'archived', '已巩固情节 5 天应已衰减(周期 3 天)');
+    assert.equal(byId(a)?.status, 'active');
+    assert.equal(byId(c)?.status, 'active');
+    backdate([result.id], 40);
+    gcMemories();
+    assert.equal(byId(result.id)?.status, 'archived');
+    gcMemories();
+    assert.equal(byId(a)?.status, 'archived', '失去活跃来源引用，已巩固情节 5 天应衰减(周期 3 天)');
     assert.equal(byId(c)?.status, 'archived');
     assert.equal(byId(solo.id)?.status, 'active', '未巩固情节 5 天仍在(周期 7 天)');
   }),

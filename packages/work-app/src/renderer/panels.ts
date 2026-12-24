@@ -30,6 +30,7 @@ import {
   type MemoryGraphPoint,
 } from './memory-graph.js';
 import { attachMemoryGraphView, type MemoryGraphView } from './memory-graph-view.js';
+import { discoverLinks } from './knowledge-links.js';
 
 export type PanelKind = 'usage' | 'memory';
 
@@ -144,7 +145,7 @@ async function request(command: Record<string, unknown>, options?: { signal?: Ab
   const onAbort = (): void => cancel({ type: 'cancelled', requestId: id });
   const promise = new Promise<PanelEnvelope>((resolve) => {
     const timer = setTimeout(() => cancel({ type: 'error', error: api.t('panel.timeout'), requestId: id }),
-      command.type === 'commit_message' ? COMMIT_MESSAGE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
+      command.action === 'generate' ? 120000 : command.type === 'commit_message' ? COMMIT_MESSAGE_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     pending.set(id, { resolve, timer, cleanup: () => signal?.removeEventListener('abort', onAbort) });
   });
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -1273,7 +1274,8 @@ function graphComponentRows(components: Record<string, unknown>[], canWrite: boo
 
 async function renderMemory(container: HTMLElement): Promise<void> {
   const api = need();
-  type MemoryTab = 'topics' | 'timeline' | 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit';
+  type MemoryTab = 'topics' | 'timeline' | 'overview' | 'profile' | 'health' | 'graph_orphans' | 'audit' | 'storage';
+  let previousBytes: number | undefined;
   type Note = Record<string, unknown>;
   const esc = api.escapeHtml;
   const profileSections = (edges: Note[]): string => {
@@ -1301,7 +1303,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     return `<details class="kb-note" data-note="${esc(str(note.id))}"><summary>${esc(excerpt(note))}${note.snippet ? `<div class="kb-meta">${esc(str(note.snippet))}</div>` : ''}</summary>
       <div class="kb-meta">${esc(dateLabel(note))} · ${esc(memoryTypeLabel(str(note.type)))}
       ${related.map(t => `<button class="btn-ghost" data-related="${esc(t)}">${esc(t)} →</button>`).join('')}</div>
-      <div class="kb-body"></div></details>`;
+      <button class="btn-ghost" data-compose="ask">${api.t('memory.ask')}</button><div class="kb-body"></div></details>`;
   };
   const renderLibrary = (notes: Note[], timeline: boolean, filter: string) => {
     const groups = new Map<string, Note[]>();
@@ -1317,10 +1319,13 @@ async function renderMemory(container: HTMLElement): Promise<void> {
          ${index === 0 && !filter ? `<small>${api.t('memory.latest')} · ${esc(dateLabel(rows[0]))}</small>` : ''}
          <strong>${esc(label)} <small>${rows.length}</small></strong>
          <span class="kb-preview">${esc(excerpt(rows[0]))}</span><span class="kb-read">${api.t('memory.read')} →</span>
-         </summary>${rows.map(noteRow).join('')}</details>`).join('');
+         </summary><button class="btn-ghost" data-compose="topic">${api.t('memory.topic')}</button>
+         <button class="btn-ghost" data-explore="${esc(label)}" aria-expanded="false">${api.t('memory.explore')}</button>
+         <section class="kb-links" aria-live="polite" hidden></section>${rows.map(noteRow).join('')}</details>`).join('');
   };
   /** 类型过滤只影响概览的客户端展示，切 tab 仍然保留。 */
   let typeFilter = 'all';
+  const hiddenPairs = new Set<string>();
 
   const draw = async (tab: MemoryTab, query = ''): Promise<void> => {
     container.innerHTML = loading();
@@ -1334,6 +1339,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
       <button class="btn-ghost" data-tab="overview">${api.t('memory.manage')}</button></div>
       <nav class="panel-tabs">${(['topics', 'timeline', 'profile'] as const).map(key => `<button class="${key === tab ? 'active' : ''}" aria-pressed="${tab === key}" data-tab="${key}">${api.t(`memory.${key}`)}</button>`).join('')}
       <button id="panel-memory-graph">${api.t('memory.openGraph')}</button></nav>
+      ${reading && enabled ? `<button class="btn-ghost" data-compose="weekly">${api.t('memory.reports')}</button>` : ''}
       ${reading ? `<form class="panel-search"><input maxlength="200" class="field-input" type="search" id="kb-filter" aria-label="${api.t('memory.filterNotes')}" placeholder="${api.t('memory.filterNotes')}"><button class="btn-ghost">${api.t('memory.search')}</button></form>` : ''}</header>` :
       shell(
         api.t('memory.title'),
@@ -1345,6 +1351,7 @@ async function renderMemory(container: HTMLElement): Promise<void> {
         <button class="${tab === 'health' ? 'active' : ''}" data-tab="health">${api.t('memory.health')}</button>
         <button class="${tab === 'graph_orphans' ? 'active' : ''}" data-tab="graph_orphans">${api.t('memory.orphanReview')}</button>
         <button class="${tab === 'audit' ? 'active' : ''}" data-tab="audit">${api.t('memory.audit')}</button>
+        <button class="${tab === 'storage' ? 'active' : ''}" data-tab="storage">存储与清理</button>
       </div>` +
           `<div class="panel-search"><input id="panel-memory-query" class="field-input" type="text" value="${api.escapeHtml(query)}" placeholder="${api.escapeHtml(api.t('memory.searchPlaceholder'))}" autocomplete="off" spellcheck="false" /><button class="btn-ghost" id="panel-memory-search">${api.t('memory.search')}</button><button class="btn-ghost" id="panel-memory-graph">${api.t('memory.openGraph')}</button><button class="btn-ghost" id="panel-memory-reflect">${api.t('memory.reflect')}</button></div>`,
       );
@@ -1411,10 +1418,111 @@ async function renderMemory(container: HTMLElement): Promise<void> {
     }
 
     container.innerHTML = reading || tab === 'profile' ? `<div class="kb-space">${head + banner + body}</div>` : head + banner + body;
+    if (tab === 'storage') {
+      const total = num(payload.total);
+      const size = (n:number) => n < 1000 ? `${n} B` : n < 1e6 ? `${(n/1e3).toFixed(1)} KB` : n < 1e9 ? `${(n/1e6).toFixed(2)} MB` : `${(n/1e9).toFixed(2)} GB`;
+      const rows = (key:string):Note[] => Array.isArray(payload[key]) ? payload[key] as Note[] : [];
+      const candidates = rows('candidates');
+      const archived = rows('archived');
+      const delta = previousBytes === undefined ? 0 : total - previousBytes;
+      if (!payload.partial) previousBytes = total;
+      const disabled = !enabled || paused ? 'disabled' : '';
+      container.innerHTML = head + banner + `<section class="settings-block kb-space"><h3>当前项目 .mocode · ${size(total)} <button class="btn-ghost" data-tab="storage">重新扫描</button></h3>
+        <p>${payload.partial ? '部分路径不可读取或为链接，统计不完整。' : delta ? `较上次扫描${delta > 0 ? '增加' : '减少'} ${size(Math.abs(delta))}` : ''}</p>
+        ${rows('groups').map(g => `<div class="panel-row"><span class="panel-row-body">${esc(str(g.name))}</span><progress max="${total || 1}" value="${num(g.bytes)}"></progress> ${size(num(g.bytes))}</div>`).join('')}
+        <p>容量提醒（GB） <input type="number" min="0" step="any" data-budget placeholder="仅本次查看"> <span role="status"></span></p>
+        <h3>过期轮转日志 · 可清理 ${size(candidates.reduce((n,c)=>n+num(c.bytes),0))}</h3>
+        <p>只删除勾选的日志，不删除会话、快照、附件或模型。每次最多 500 项。</p>
+        ${candidates.map((c,i)=>`<label class="panel-row"><input type="checkbox" data-log="${i}" ${disabled}><span>${esc(str(c.path))} · ${size(num(c.bytes))}<br><small>${esc(str(c.reason))}</small></span></label>`).join('')}
+        <button class="btn-ghost danger" data-clean disabled>清理所选</button>
+        <details><summary>已归档的项目记忆 · ${archived.length}</summary><p>归档不会释放磁盘空间。恢复后可重新参与召回。</p>
+        ${archived.map((e,i)=>`<div class="panel-row"><span class="panel-row-body">${esc(str(e.summary)||str(e.name))}</span><button class="btn-ghost" data-restore="${i}" ${disabled}>恢复</button></div>`).join('')}</details></section>`;
+      const budget = container.querySelector<HTMLInputElement>('[data-budget]')!;
+      budget.oninput = () => {budget.nextElementSibling!.textContent = budget.valueAsNumber > 0 && total > budget.valueAsNumber*1e9 ? '已超出提醒值，不会自动删除' : '';};
+      const clean = container.querySelector<HTMLButtonElement>('[data-clean]')!;
+      const selection = () => Array.from(container.querySelectorAll<HTMLInputElement>('[data-log]:checked'),box=>candidates[Number(box.dataset.log)]);
+      container.querySelectorAll('[data-log]').forEach(box=>box.addEventListener('change',()=>{
+        const selected = selection();
+        clean.disabled = !selected.length || selected.length > 500;
+        clean.textContent = `清理所选 ${selected.length} 项 · 预计释放 ${size(selected.reduce((n,c)=>n+num(c.bytes),0))}`;
+      }));
+      clean.onclick = async () => {
+        const selected = selection();
+        if (!window.confirm(`${clean.textContent}。将永久删除这些日志，无法撤销。继续？`)) return;
+        clean.disabled = true;
+        const res = await request({type:'memory',action:'clean_storage',confirm:true,storageTokens:selected.map(c=>c.token)});
+        const result = payloadOf(res);
+        const error = errorOf(res);
+        api.toast(error ? 'error':'success',error || `删除 ${num(result.removed)} 项，释放 ${size(num(result.bytes))}，跳过 ${num(result.skipped)} 项`,6000);
+        if (clean.isConnected) void draw('storage');
+      };
+      container.querySelectorAll<HTMLButtonElement>('[data-restore]').forEach(button=>button.onclick = async () => {
+        const note = archived[Number(button.dataset.restore)];
+        if (!window.confirm(`恢复记忆：${str(note.summary)||str(note.name)}？`)) return;
+        button.disabled = true;
+        const res = await request({type:'memory',action:'restore_entry',entryId:note.id,confirm:true});
+        const error = errorOf(res);
+        if (error) {api.toast('error',error,6000); button.disabled=false;}
+        else if (button.isConnected) void draw('storage');
+      });
+    }
     const filter = container.querySelector<HTMLInputElement>('#kb-filter');
     const results = container.querySelector<HTMLElement>('.kb-results');
     if (filter && results) {
       filter.disabled = !enabled;
+      results.addEventListener('click', async event => {
+        const trigger = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-explore]');
+        if (!trigger) return;
+        const area = trigger.nextElementSibling as HTMLElement;
+        area.hidden = !area.hidden;
+        trigger.setAttribute('aria-expanded', String(!area.hidden));
+        area.replaceChildren();
+        if (area.hidden) return;
+        trigger.disabled = true;
+        area.innerHTML = loading();
+        const response = await request({type:'memory', action:'library'});
+        trigger.disabled = false;
+        if (!area.isConnected) return;
+        const failure = errorOf(response);
+        if (failure) { area.innerHTML = errorBlock(failure); return; }
+        const links = discoverLinks(list(payloadOf(response).entries), trigger.dataset.explore!, hiddenPairs);
+        area.replaceChildren();
+        const side = (note: Note) => `<div><strong>${esc(str(note.topic))}</strong><p>${esc(str(note.summary))}</p>
+          <small>${esc(dateLabel(note))} · ${esc(str(note.seededFrom) || str(note.fromSession))}</small>
+          ${note.fromSession ? source(str(note.fromSession)) : ''}</div>`;
+        for (const link of links) {
+          const card = document.createElement('article');
+          card.dataset.pair = link.pair;
+          const issues = link.issues.join(' · ');
+          card.innerHTML = `<strong>${api.t('memory.common')} · ${esc(issues)}</strong>
+            <div class="kb-sides">${side(link.left)}${side(link.right)}</div>
+            <button class="btn-ghost" data-compare>${api.t('memory.compare')}</button>
+            <button class="btn-ghost" data-dismiss>${api.t('memory.dismiss')}</button>`;
+          card.querySelector<HTMLButtonElement>('[data-compare]')!.onclick = () => {
+            openKnowledgeDraft(container, 'ask', [link.left, link.right], `${api.t('memory.comparePrompt')} ${issues}`);
+          };
+          card.querySelector<HTMLButtonElement>('[data-dismiss]')!.onclick = () => {
+            hiddenPairs.add(link.pair);
+            results.querySelectorAll<HTMLElement>('[data-pair]').forEach(item => {
+              if (item.dataset.pair !== link.pair) return;
+              const parent = item.parentElement!;
+              item.remove();
+              if (!parent.childElementCount) parent.textContent = api.t('memory.noLinks');
+            });
+          };
+          area.append(card);
+        }
+        if (!links.length) area.textContent = api.t('memory.noLinks');
+      });
+      container.querySelector('.kb-space')?.addEventListener('click', event => {
+        const button = (event.target as HTMLElement).closest<HTMLElement>('[data-compose]');
+        if (!button) return;
+        const selected = button.closest<HTMLElement>('[data-note]')?.dataset.note;
+        const topic = button.closest('.kb-topic')?.querySelector<HTMLElement>('[data-note]')?.dataset.note;
+        const label = notes.find(n => n.id === topic)?.topic;
+        const pool = selected ? notes.filter(n => n.id === selected) : label ? notes.filter(n => n.topic === label) : notes;
+        openKnowledgeDraft(container, button.dataset.compose!, pool);
+      });
       const list = (value: unknown): Note[] => Array.isArray(value) ? value : [];
       const source = (session: string, ref = '') => `<details data-session="${esc(session)}" data-ref="${esc(ref)}"><summary>${api.t('memory.sessionStart')}</summary><div class="kb-context"></div></details>`;
       const context = async (row: HTMLElement, radius: number) => {
@@ -1650,4 +1758,121 @@ export async function renderPanel(kind: PanelKind, container: HTMLElement): Prom
 /** 当前展示的是哪块面板（切语言时 renderer 据此重绘）。 */
 export function activePanelKind(): PanelKind | null {
   return activeKind;
+}
+
+function openKnowledgeDraft(container: HTMLElement, initial: string, pool: Record<string, unknown>[], prompt = '') {
+  const api = need();
+  const esc = api.escapeHtml;
+  const report = initial === 'weekly';
+  const dialog = document.createElement('dialog');
+  dialog.className = 'kb-draft';
+  const day = (date: Date) => Number.isNaN(date.getTime()) ? '' : `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+  const start = new Date();
+  start.setDate(start.getDate()-6);
+  const titles = {ask:api.t('memory.ask'),topic:api.t('memory.topic'),weekly:api.t('memory.weekly'),retro:api.t('memory.retro'),promotion:api.t('memory.promotion')};
+  const topics = [...new Set(pool.map(n => str(n.topic)))];
+  dialog.innerHTML = `<header><strong>${report ? api.t('memory.reports') : titles[initial as keyof typeof titles]}</strong><button class="btn-ghost" data-close>×</button></header>
+    <fieldset>${report ? `<select class="field-input" data-kind>${(['weekly','retro','promotion'] as const).map(k => `<option value="${k}">${titles[k]}</option>`).join('')}</select>
+    <input type="date" data-from value="${day(start)}"> — <input type="date" data-to value="${day(new Date())}">
+    <select data-topic><option value="">${api.t('memory.topics')}</option>${topics.map(t => `<option>${esc(t)}</option>`).join('')}</select>` : ''}
+    <p>${api.t('memory.disclosure')}</p><div class="kb-choices"></div>
+    <button class="btn-ghost" data-review>${api.t('memory.review')}</button>
+    <textarea class="field-input" rows="3" maxlength="4000" placeholder="${api.t('memory.instructions')}"></textarea></fieldset>
+    <section data-preview></section><div role="status"></div>
+    <button class="btn-ghost" data-run disabled>${api.t('memory.send')}</button>
+    <button class="btn-ghost" data-stop hidden>${api.t('memory.stop')}</button>
+    <article class="kb-message"></article><button class="btn-ghost" data-copy hidden>${api.t('memory.copyMd')}</button>`;
+  container.append(dialog);
+  const get = <T extends HTMLElement = HTMLButtonElement>(selector:string) => dialog.querySelector<T>(selector)!;
+  const choices = get('.kb-choices'), preview = get('[data-preview]'), status = get('[role=status]');
+  const run = get('[data-run]'), stop = get('[data-stop]'), copy = get('[data-copy]');
+  const form = get<HTMLFieldSetElement>('fieldset');
+  const question = get<HTMLTextAreaElement>('textarea');
+  question.value = prompt;
+  const output = get('article');
+  let sources: {id:string;text:string}[] = [];
+  let job = '';
+  const reset = () => {
+    sources = [];
+    preview.replaceChildren();
+    run.disabled = true;
+    output.textContent = status.textContent = '';
+    copy.hidden = true;
+  };
+  const populate = () => {
+    reset();
+    const from = report && get('[data-from]').value, to = report && get('[data-to]').value;
+    const topic = report && get('[data-topic]').value;
+    choices.innerHTML = pool.map((n,i) => {
+      const date = day(new Date(str(n.updatedAt)));
+      if ((topic && n.topic !== topic) || (from && date < from) || (to && date > to)) return '';
+      return `<label><input type="checkbox" value="${i}" checked> ${esc(date)} · ${esc(str(n.summary) || str(n.name))}</label>`;
+    }).join('') || emptyBlock(api.t('memory.none'));
+  };
+  populate();
+  form.onchange = e => {
+    if (e.target === question) return;
+    if ((e.target as HTMLElement).matches('[type=checkbox]')) reset(); else populate();
+  };
+  get('[data-review]').onclick = async () => {
+    reset();
+    const selected = Array.from(choices.querySelectorAll<HTMLInputElement>('input:checked'), box => pool[Number(box.value)]);
+    if (!selected.length || selected.length > 50) {status.textContent = api.t('memory.budget'); return;}
+    form.disabled = true;
+    status.innerHTML = loading();
+    try {
+      for (const n of selected) {
+        if (!dialog.open) return;
+        const id = str(n.id);
+        const response = await request({type:'memory',action:'note',entryId:id});
+        const text = str(payloadOf(response).body);
+        if (!text) { status.textContent = errorOf(response) || api.t('memory.unavailable'); return; }
+        sources.push({id,text});
+      }
+      if (sources.reduce((sum,s) => sum+s.text.length,0)>60000) {status.textContent = api.t('memory.budget'); return;}
+      preview.innerHTML = sources.map((s,i) => `<details><summary>[${i+1}] ${esc(str(selected[i].summary))}</summary><article class="kb-message">${esc(s.text)}</article></details>`).join('');
+      status.textContent = '';
+      run.disabled = false;
+      question.focus();
+    } finally { form.disabled = false; }
+  };
+  const cancel = () => {
+    if (job) void request({type:'memory',action:'cancel_generation',entryId:job});
+    job = '';
+    form.disabled = run.disabled = false;
+    stop.hidden = true;
+    status.textContent = '';
+  };
+  stop.onclick = cancel;
+  get('[data-close]').onclick = () => dialog.close();
+  dialog.onclose = () => { cancel(); dialog.remove(); };
+  run.onclick = async () => {
+    if (initial === 'ask' && !question.value.trim()) {question.focus(); return;}
+    const token = job = crypto.randomUUID();
+    form.disabled = run.disabled = true;
+    stop.hidden = false;
+    copy.hidden = true;
+    status.innerHTML = loading();
+    output.textContent = '';
+    const kind = report ? get('[data-kind]').value : initial;
+    const response = await request({type:'memory',action:'generate',entryId:token,confirm:true,generation:{kind,question:question.value,sources}});
+    if (job !== token || !dialog.isConnected) return;
+    job = '';
+    cancel();
+    const markdown = str(payloadOf(response).markdown);
+    if (!markdown) { status.textContent = errorOf(response) || api.t('memory.unavailable'); return; }
+    output.innerHTML = esc(markdown).replace(/\[(\d+)\]/g,'<button class="btn-ghost" data-cite="$1">[$1]</button>');
+    output.onclick = event => {
+      const index = Number((event.target as HTMLElement).dataset.cite)-1;
+      const item = preview.querySelectorAll('details')[index];
+      if (item) {item.open = true; item.scrollIntoView({block:'nearest'});}
+    };
+    copy.hidden = false;
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(markdown+'\n\n'+sources.map((s,i) => `[${i+1}] ${s.id}`).join('\n')); }
+      catch (err) {status.textContent = String(err);}
+    };
+    output.scrollIntoView({block:'nearest'});
+  };
+  dialog.showModal();
 }

@@ -4,7 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { addTriple, invalidateEdge, loadScopeGraph, searchGraphFacts } from '../../src/memory/graph.js';
-import { flushRecallStats, gcMemories, loadAll, loadStalenessMap, searchEntries } from '../../src/memory/store.js';
+import {
+  flushRecallStats,
+  gcMemories,
+  loadAll,
+  loadStalenessMap,
+  searchEntries,
+  restoreProjectEntry,
+  setMemoryWritesPaused,
+} from '../../src/memory/store.js';
 
 function isolated(run: () => void) {
   const cwd = process.cwd();
@@ -73,7 +81,14 @@ test('source restoration respects manual withdrawal and pinned sources', () =>
     for (const dst of ['first', 'second', 'third']) addTriple({ ...triple, dst, sourceEntry: dst });
     age();
     const entries = ['first', 'second', 'third'].map(entry);
-    save(entries.map((e) => ({ ...e, createdAt: old, pinned: e.id === 'third' })));
+    save(
+      entries.map((e) => ({
+        ...e,
+        createdAt: old,
+        pinned: e.id === 'third',
+        status: e.id === 'third' ? 'active' : 'archived',
+      })),
+    );
     gcMemories();
     const [first, second, pinned] = graph().edges;
     assert.equal(first.cold, 'source');
@@ -84,6 +99,51 @@ test('source restoration respects manual withdrawal and pinned sources', () =>
     gcMemories();
     assert.equal(graph().edges[0].invalidAt, null);
     assert.equal(graph().edges[1].invalidReason, 'manual');
+  }));
+
+test('protect active decisions, graph sources and derived sources during decay and cap', () =>
+  isolated(() => {
+    assert.ok(addTriple({ ...triple, sourceEntry: 'graph-source' }).ok);
+    save([
+      { ...entry('decision'), type: 'decision', createdAt: old, derivedFrom: ['source'] },
+      { ...entry('source'), createdAt: old },
+      { ...entry('graph-source'), createdAt: old },
+      { ...entry('pinned'), pinned: true, createdAt: old },
+      { ...entry('ordinary'), createdAt: old },
+      ...Array.from({ length: 97 }, (_, i) => ({ ...entry(`normal-${i}`), recallCount: 1 })),
+    ]);
+    const result = gcMemories();
+    assert.equal(result.decayed, 1);
+    assert.equal(result.capped, 1);
+    assert.ok(
+      loadAll()
+        .slice(0, 4)
+        .every((e) => e.status === 'active'),
+    );
+  }));
+
+test('restore archived project memory without synthetic recall, block paused or conflicting entries', () =>
+  isolated(() => {
+    const archived = { ...entry('restore'), status: 'archived', createdAt: old, updatedAt: old };
+    save([
+      archived,
+      { ...archived, id: 'conflict', name: 'used' },
+      entry('used'),
+      { ...archived, id: 'replaced', supersededBy: 'used' },
+    ]);
+    assert.equal(gcMemories().gced, 0);
+    setMemoryWritesPaused(true);
+    try {
+      assert.equal(restoreProjectEntry('restore'), false);
+    } finally {
+      setMemoryWritesPaused(false);
+    }
+    for (const id of ['conflict', 'replaced', 'used', 'missing']) assert.equal(restoreProjectEntry(id), false);
+    assert.equal(restoreProjectEntry('restore'), true);
+    assert.equal(gcMemories().decayed, 0);
+    const restored = loadAll().find((e) => e.id === 'restore');
+    assert.equal(restored?.status, 'active');
+    assert.equal(restored?.recallCount, 0);
   }));
 
 test('pinned entry does not consume an eviction slot', () =>

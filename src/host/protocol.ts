@@ -53,6 +53,11 @@ const MEMORY_ACTIONS: readonly HostMemoryAction[] = [
   'library',
   'note',
   'history_search',
+  'generate',
+  'cancel_generation',
+  'storage',
+  'clean_storage',
+  'restore_entry',
   'context',
   'overview',
   'health',
@@ -241,6 +246,41 @@ export function parseCommand(value: unknown): HostCommand | null {
   if (input.type === 'memory') {
     const action = oneOf(input.action, MEMORY_ACTIONS);
     if (!action) return null;
+    if (action === 'clean_storage') {
+      const tokens = input.storageTokens;
+      if (
+        input.confirm !== true ||
+        !Array.isArray(tokens) ||
+        !tokens.length ||
+        tokens.length > 500 ||
+        tokens.some((t) => typeof t !== 'string' || !/^[a-f0-9]{64}$/.test(t))
+      )
+        return null;
+      return { id, type: 'memory', action, confirm: true, storageTokens: tokens };
+    }
+    if (action === 'generate') {
+      if (input.confirm !== true || !input.generation || typeof input.generation !== 'object') return null;
+      const { kind, question, sources } = input.generation as Record<string, unknown>;
+      if (
+        typeof kind !== 'string' ||
+        typeof question !== 'string' ||
+        question.length > 4000 ||
+        !Array.isArray(sources) ||
+        !sources.length ||
+        sources.length > 50 ||
+        sources.some((s) => typeof s?.id !== 'string' || typeof s.text !== 'string') ||
+        sources.reduce((n, s) => n + s.text.length, 0) > 60000
+      )
+        return null;
+      return {
+        id,
+        type: 'memory',
+        action,
+        confirm: true,
+        entryId: optionalString(input.entryId, 200),
+        generation: { kind, question, sources },
+      };
+    }
     return {
       id,
       type: 'memory',

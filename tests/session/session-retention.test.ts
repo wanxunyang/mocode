@@ -275,9 +275,33 @@ test('searchArchiveIndex: 空查询与空索引返回空', () => {
   }
 });
 
-test('DEFAULT_RETENTION_POLICY: 默认 30/90 天', () => {
+test('默认 30 天归档，不按年龄删除正文；快照、附件及不明压缩段保留', async () => {
   assert.equal(DEFAULT_RETENTION_POLICY.archiveAfterDays, 30);
-  assert.equal(DEFAULT_RETENTION_POLICY.purgeAfterDays, 90);
+  assert.equal(DEFAULT_RETENTION_POLICY.purgeAfterDays, Infinity);
+  const root = makeRoot();
+  try {
+    const now = Date.now();
+    const id = '20260810-120000-abc67890';
+    const dir = writeSession(root, id, '保留快照');
+    ageSession(dir, 60, now);
+    const plan = planRetention(root, undefined, now);
+    assert.equal(plan.items.length, 1);
+    writeFileSync(join(dir, 'snapshots.json'), 'snap');
+    assert.equal((await runRetention(root, plan, now)).archived, 0);
+    assert.equal(readFileSync(join(dir, 'snapshots.json'), 'utf8'), 'snap');
+    for (const name of ['attachments', 'compacted']) {
+      const other = writeSession(root, `${id}-${name}`, name);
+      ageSession(other, 60, now);
+      mkdirSync(join(other, name));
+      writeFileSync(join(other, name, 'unknown.bin'), 'preserve');
+    }
+    const archive = retentionPaths(root).archiveDir;
+    mkdirSync(archive);
+    writeFileSync(join(archive, '20260101-010101-old.json.gz'), 'gz');
+    assert.deepEqual(planRetention(root, undefined, now + 3650 * DAY_MS).items, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('runRetention: compacted 归档资产随 gz 带走,load(resume) 恢复、只读 load 不写盘', async () => {

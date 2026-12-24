@@ -18,9 +18,7 @@ import {
   MAX_INDEX_ENTRIES,
   MAX_MEMORY_ENTRY,
   DECAY_DAYS,
-  GC_DAYS,
   EPISODE_DECAY_DAYS,
-  EPISODE_GC_DAYS,
   EPISODE_CONSOLIDATED_DECAY_DAYS,
 } from '../tools/constants.js';
 import { buildMemorySearchIndex } from './search-index.js';
@@ -28,7 +26,7 @@ import { canSearchSemantically, entrySemanticDocuments, hybridMemoryIds } from '
 import { buildAnchors, evaluateAnchors, type AnchorInput, type EntryAnchorState, type MemoryAnchor } from './anchor.js';
 import { memoryWriteBlockReason, type MemoryWriteBlocked } from './write-gate.js';
 import { loadAdoptionTally, loadLowValueFeedback } from './adoption-feedback.js';
-import { flushGraphUse, governGraph } from './graph.js';
+import { edgeActiveAt, flushGraphUse, governGraph, loadScopeGraph } from './graph.js';
 import { appendAudit } from './audit.js';
 
 // 写入总闸放在独立叶子模块(store/graph/pending 三处共用),这里转出,
@@ -47,7 +45,7 @@ export {
  *
  * `episode`(R6)与其余五类的性质不同:它是**情节**("这次会话做了什么"),不是
  * 可复用的事实。因此它在三处走独立通路,别把它当第六种普通类型:
- *  ① GC:7 天衰减 / 30 天硬删(远短于事实的 30/90,见 constants.ts 的注释);
+ *  ① GC:7 天衰减，仅归档，不自动硬删；
  *  ② 注入:不进 Memory Index 主列表,单独一个小节、只取最近 N 条;
  *  ③ `MAX_ACTIVE` 封顶:episode 不占事实记忆的名额,否则每个会话一条会在两个月内
  *    把长期知识全部挤出去。
@@ -1092,6 +1090,33 @@ export function forgetEntry(id: string, mode: 'archive' | 'delete' = 'archive'):
   return { ok: true, mode };
 }
 
+const RESTORE_REASON = 'manual-project-restore';
+
+/** 只允许恢复本项目未被取代的归档。恢复不伪造召回、采纳或投递。 */
+export function restoreProjectEntry(id: string): boolean {
+  if (!id || memoryWriteBlockReason()) return false;
+  const project = loadAll().filter((e) => e.scope === 'project');
+  const entry = project.find((e) => e.id === id);
+  if (!entry || entry.status !== 'archived' || entry.supersededBy) return false;
+  if (
+    project.some(
+      (other) =>
+        other !== entry &&
+        (other.id === id ||
+          (other.status === 'active' &&
+            (other.name.trim().toLowerCase() === entry.name.trim().toLowerCase() ||
+              (entry.type !== 'episode' && other.type !== 'episode' && dedupKeyOf(other) === dedupKeyOf(entry))))),
+    )
+  )
+    return false;
+  entry.status = 'active';
+  entry.updatedAt = nowIso();
+  entry.lastUpdateReason = RESTORE_REASON;
+  writeAtomic(pathForScope('project'), project);
+  clearPendingScope('project');
+  return true;
+}
+
 // ── R8.2 批量遗忘 ─────────────────────────────────────────────────────────
 export interface PurgeOptions {
   /** 清空(仍需给 scope 或全局开关;不传 scope 则两库都清)。 */
@@ -1266,16 +1291,16 @@ export interface GcResult {
 
 /**
  * 遗忘策略(全同步,后台调):
- *  ① archived 超 GC_DAYS → 硬删(**情节用 EPISODE_GC_DAYS**);
+ *  ① 保留所有归档；保护活跃决策、置顶和在用的来源。
  *  ② active + !pinned + (lastRecalledAt|createdAt) 早于 DECAY_DAYS → archived
  *     (**情节用 EPISODE_DECAY_DAYS**);
  *  ③ active 数 > MAX_ACTIVE → 按「历史零采纳 > recallCount 低 > 最近未召回久」淘汰到 archived
- *     (**情节不参与**:它有自己的 ① ②,若再占事实记忆的名额,每个会话一条会在
+ *     (**情节不参与**:它有自己的衰减周期,若再占事实记忆的名额,每个会话一条会在
  *     两个月内把长期知识全部挤出封顶)。
  * pinned 豁免一切自动衰减。写回两文件(均按 scope 过滤)。
  */
 export function gcMemories(): GcResult {
-  // 暂停/关闭期间不跑 GC:GC 会归档与硬删条目,那是比「写入」更重的破坏性动作。
+  // 暂停/关闭期间不跑 GC。
   // 返回全零让调用方(启动/轮末/反思)无感跳过。
   if (memoryWriteBlockReason()) return { decayed: 0, capped: 0, gced: 0, lowValueCapped: 0 };
   const all = loadAll();
@@ -1295,7 +1320,6 @@ export function gcMemories(): GcResult {
     if (e.type !== 'episode') return DECAY_DAYS * DAY_MS;
     return (e.derivedInto ? EPISODE_CONSOLIDATED_DECAY_DAYS : EPISODE_DECAY_DAYS) * DAY_MS;
   };
-  const gcMsOf = (e: MemoryEntry): number => (e.type === 'episode' ? EPISODE_GC_DAYS : GC_DAYS) * DAY_MS;
 
   /**
    * 衰减基准时刻:**主动检索、被动送达、创建**三者取最晚(R20)。
@@ -1305,25 +1329,32 @@ export function gcMemories(): GcResult {
    * 一行记忆被反复送进模型眼前,就是它在被使用的证据,哪怕模型从没主动 `memory_search`。
    */
   const refTs = (e: MemoryEntry): number => {
-    const times = [e.lastRecalledAt, e.lastDeliveredAt, e.createdAt]
+    const times = [
+      e.lastRecalledAt,
+      e.lastDeliveredAt,
+      e.createdAt,
+      e.lastUpdateReason === RESTORE_REASON ? e.updatedAt : null,
+    ]
       .map((s) => (s ? Date.parse(s) : NaN))
       .filter((n) => Number.isFinite(n));
     return times.length > 0 ? Math.max(...times) : now;
   };
 
-  // ① archived GC
+  // ① 取本轮开始时的有效引用。归档只停止默认召回，永久删除仍须显式操作。
+  const references = new Set<string>();
   for (const e of all) {
-    if (e.status !== 'archived') continue;
-    const u = Date.parse(e.updatedAt || e.createdAt);
-    if (Number.isFinite(u) && now - u > gcMsOf(e)) {
-      e.status = '__DELETE__' as MemoryStatus; // 标记硬删(下方过滤)
-      result.gced++;
+    if (e.status === 'active') for (const id of e.derivedFrom ?? []) references.add(id);
+  }
+  for (const scope of ['project', 'global'] as const) {
+    for (const edge of loadScopeGraph(scope).edges) {
+      if (edge.sourceEntry && !edge.cold && edgeActiveAt(edge, now)) references.add(edge.sourceEntry);
     }
   }
+  const protectedEntry = (e: MemoryEntry) => e.pinned || e.type === 'decision' || references.has(e.id);
 
   // ② decay
   for (const e of all) {
-    if (e.status !== 'active' || e.pinned) continue;
+    if (e.status !== 'active' || protectedEntry(e)) continue;
     if (now - refTs(e) > decayMsOf(e)) {
       e.status = 'archived';
       e.updatedAt = nowIso();
@@ -1355,7 +1386,7 @@ export function gcMemories(): GcResult {
   const active =
     excess > 0
       ? activeAll
-          .filter((e) => !e.pinned)
+          .filter((e) => !protectedEntry(e))
           .sort((a, b) => {
             const la = lowValue?.has(a.id) ? 0 : 1;
             const lb = lowValue?.has(b.id) ? 0 : 1;
@@ -1371,15 +1402,13 @@ export function gcMemories(): GcResult {
     }
   }
 
-  // 写回:剔除 __DELETE__ 标记
-  const survivors = all.filter((e) => e.status !== ('__DELETE__' as MemoryStatus));
-  // 仅当确有变化才写(避免每次 gc 都重写)
-  if (result.gced || result.decayed || result.capped) {
-    writeBackByScope(survivors);
+  // gced 保留给兼容旧调用方，自动维护不再物理删除记录。
+  if (result.decayed || result.capped) {
+    writeBackByScope(all);
     clearPendingScope('global');
     clearPendingScope('project');
   }
-  // 图谱独立老化；本轮硬删的来源仍可用于判定，但不把缺失来源当作已归档。
+  // 图谱独立老化，不把缺失来源当作已归档。
   governGraph(all, now);
   return result;
 }

@@ -219,7 +219,7 @@ test(
 );
 
 test(
-  'R6.2:episode 归档 31 天即硬删,事实归档 31 天仍保留(90 天线)',
+  '归档的情节和事实均不因时间自动硬删',
   isolated(() => {
     const ep = recordSessionEpisode({ sessionId: 'sess-purge', queries: ['q'] });
     assert.ok(ep.ok);
@@ -230,13 +230,9 @@ test(
     backdate(fact, 31, ['createdAt', 'updatedAt']);
 
     const gc = gcMemories();
-    assert.equal(gc.gced, 1);
+    assert.equal(gc.gced, 0);
     const all = loadAll();
-    assert.equal(
-      all.find((e) => e.id === ep.id),
-      undefined,
-      'episode 过了 30 天清除线应物理消失',
-    );
+    assert.equal(all.find((e) => e.id === ep.id)?.status, 'archived');
     assert.ok(
       all.find((e) => e.id === fact),
       '事实记忆归档后仍保留到 90 天',
