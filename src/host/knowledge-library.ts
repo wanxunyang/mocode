@@ -39,7 +39,7 @@ function snippet(text: string, q: string): string | undefined {
 
 // 避免把 ID、文件路径、整条陈述当作主题。短英文名必须命中词边界。
 const readable = (name: string) =>
-  name.length >= 2 && name.length <= 40 && !/[\/\\。；\n]|^session |^m-[a-f0-9]{8}/i.test(name);
+  name.length >= 2 && name.length <= 40 && !/[/\\。；\n]|^session |^m-[a-f0-9]{8}/i.test(name);
 function mentions(text: string, term: string) {
   let at = text.indexOf(term);
   while (at !== -1) {

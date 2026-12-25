@@ -10,6 +10,7 @@
 //  - 轮询定时器 .unref():不吊住进程退出;无待决介入时自动停止,不做无谓轮询。
 
 import crypto from 'node:crypto';
+import { setMailEnabledEnv } from '../config/service-env.js';
 import type { InterventionRequest, InterventionResult } from '../ui/intervention.js';
 import { promptIntervention, dismissActiveIntervention } from '../ui/intervention.js';
 import { t } from '../i18n/index.js';
@@ -91,13 +92,14 @@ export function getMailStatus(): { cfg: Omit<MailConfig, 'enabled'> | null; enab
   if (enabledCfg) return { cfg: enabledCfg, enabled: true };
   // 被开关关掉时 getMailConfig 返 null,临时放开探测凭据是否其实完整。
   const saved = process.env.MOCODE_MAIL_ENABLED;
-  delete process.env.MOCODE_MAIL_ENABLED;
+  setMailEnabledEnv(undefined);
   resetMailConfigCache();
-  const probe = getMailConfig();
-  if (saved === undefined) delete process.env.MOCODE_MAIL_ENABLED;
-  else process.env.MOCODE_MAIL_ENABLED = saved;
-  resetMailConfigCache();
-  return { cfg: probe, enabled: false };
+  try {
+    return { cfg: getMailConfig(), enabled: false };
+  } finally {
+    setMailEnabledEnv(saved);
+    resetMailConfigCache();
+  }
 }
 
 // ── 待决介入注册表 ──────────────────────────────────────────────────────────

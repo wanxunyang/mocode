@@ -30,9 +30,7 @@ const MAINTENANCE_TOOL_SUFFIXES: readonly string[] = [
 ];
 
 /** `MOCODE_MCP_TOOL_FILTER=false` 关闭默认裁剪(逐 server 的 includeTools/excludeTools 仍生效)。 */
-function defaultToolFilterEnabled(): boolean {
-  return process.env.MOCODE_MCP_TOOL_FILTER !== 'false';
-}
+import { mcpFilterEnabled as defaultToolFilterEnabled } from '../config/runtime-env.js';
 
 function isMaintenanceTool(remoteName: string): boolean {
   const lower = remoteName.toLowerCase();

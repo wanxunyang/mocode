@@ -10,6 +10,7 @@ import { type AgentHooks, type ContentPart } from '../agent/core.js';
 import { interruptActiveBatches } from '../agent/batch-interrupt.js';
 import { createRuntime, type Runtime } from '../runtime/index.js';
 import { config, isMemoryEnabled } from '../config/index.js';
+import { getHostWorkerId } from '../config/host-env.js';
 import { chatTools, planChatTools, type ChatMessage } from '../llm/index.js';
 import { measureContextUsage } from '../context/usage-snapshot.js';
 import { initializeAllMcp, getMcpTools, getMcpWarnings, closeAllMcp } from '../mcp/index.js';
@@ -81,6 +82,8 @@ import { getActiveEffort, updateMemoryConfig, updateModelConfig } from '../confi
 import { parseReasoningEffort } from '../llm/reasoning.js';
 import { writeConfigKeys } from '../config/file.js';
 import { generateCommitMessage } from './commit-message.js';
+import { cancelOwnerReviews, subscribeReviews, withReviewOwner, type ReviewOwner } from './background-review.js';
+import { clearReviewNotices, enqueueReviewNotice, hasReviewNotice } from '../agent/review-notices.js';
 import {
   cancelSuggestions,
   kickoffSuggestions,
@@ -105,6 +108,8 @@ import { LiveScope } from '../agent/live-scope.js';
 import { MediaShadow } from '../tools/live-media-shadow.js';
 const mediaShadow = new MediaShadow();
 let activeRun: {
+  owner: ReviewOwner;
+  reviewWake: boolean;
   liveScope?: LiveScope;
   id: string;
   controller: AbortController;
@@ -258,6 +263,7 @@ async function initializeRuntime(): Promise<void> {
       ),
     );
     const runtimeConfig = createdRuntime.context.config;
+    const workerId = getHostWorkerId();
     emit('runtime_ready', {
       // 握手回执里必须带版本：客户端据此判断「我发的新命令它认不认」，而不是靠猜。
       protocolVersion: HOST_PROTOCOL_VERSION,
@@ -269,7 +275,7 @@ async function initializeRuntime(): Promise<void> {
       warnings: getMcpWarnings(),
       // Supervised Worker 的控制面靠这两个字段确认「这个 host 是谁、还活着」。
       pid: process.pid,
-      ...(process.env.MOCODE_WORKER_ID ? { workerId: process.env.MOCODE_WORKER_ID } : {}),
+      ...(workerId ? { workerId } : {}),
     });
   })();
   return initialized;
@@ -593,13 +599,49 @@ function inputForRun(command: Extract<HostCommand, { type: 'run' }>): string | C
     : command.prompt;
 }
 
+// Keep the original control-plane run ID for desktop routing, but never use it as a turn budget key.
+type ReviewWake = { owner: ReviewOwner; id: string };
+const runningReviews = new Map<string, ReviewWake>();
+const pendingWakes = new Map<string, ReviewWake>();
+let wakeScheduled = false;
+function stopReviews(owner: ReviewOwner): void {
+  pendingWakes.delete(owner.turnId);
+  clearReviewNotices(owner);
+  cancelOwnerReviews(owner);
+}
+function scheduleReviewWake(): void {
+  if (closing || wakeScheduled || !pendingWakes.size || activeRun || manualCompacting) return;
+  wakeScheduled = true;
+  setImmediate(() => {
+    wakeScheduled = false;
+    if (closing || activeRun || manualCompacting || nextTurnQueue.length || pendingReviews.length) return;
+    for (const [key, wake] of pendingWakes) {
+      const { id, owner } = wake;
+      if (owner.sessionId !== sessionId || owner.workspace !== process.cwd()) continue;
+      pendingWakes.delete(key);
+      // The in-flight run may already have consumed this event at the model boundary.
+      if (!hasReviewNotice(owner)) continue;
+      const task = withCurrentSessionIdProvider(
+        () => owner.sessionId,
+        () => run({ type: 'run', id, sessionId: owner.sessionId, prompt: '' }, owner),
+      );
+      pendingCommands.add(task);
+      void task.then(
+        () => pendingCommands.delete(task),
+        () => pendingCommands.delete(task),
+      );
+      break;
+    }
+  });
+}
 const pendingReviews: typeof nextTurnQueue = [];
 function resumeReviews(): void {
   if (closing || activeRun || manualCompacting) return;
   const next = pendingReviews.shift();
   if (next) void run(next);
+  else scheduleReviewWake();
 }
-async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void> {
+async function run(command: Extract<HostCommand, { type: 'run' }>, wake?: ReviewOwner): Promise<void> {
   if (closing) return;
   if (command.backgroundReviewId !== undefined) {
     const review = reviews.get(command.backgroundReviewId);
@@ -624,7 +666,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       return error('The active run cannot accept this message.', command.id);
     // next-turn：本轮不消费，排到本轮收尾之后。其余（含缺省 steer）进 pending，
     // 由 run-coordinator 在下一个 step 边界取走 —— 这是「并入本轮」与「排到下一轮」的分界线。
-    if (command.delivery === 'next-turn') {
+    if (command.delivery === 'next-turn' || activeRun.reviewWake) {
       // 这里**不** push queryHistory：排队的那一轮真正开跑时 run() 会 push 一次，
       // 提前记一遍会让搜索历史里出现两条同样的查询。
       nextTurnQueue.push(command);
@@ -645,15 +687,16 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     emit('message_received', { pending: activeRun.pending.length, delivery: 'steer' }, command.id);
     return;
   }
-  if (!command.prompt.trim() && !command.attachments?.length) return;
+  if (!wake && !command.prompt.trim() && !command.attachments?.length) return;
   try {
-    await initializeRuntime();
+    // A wake can only originate from an initialized host. Reserve activeRun synchronously.
+    if (!wake) await initializeRuntime();
     if (closing) return;
     const resumed = prepareSession(command.sessionId);
     if (resumed === null) return error(`Session ${command.sessionId} could not be restored.`, command.id);
     if (command.mode && command.mode !== runtime().context.getAgentMode()) applyAgentMode(command.mode);
     // 每个被接受的 stdio run 都是真实用户 turn；在 Agent 执行前清除上一轮 skill deny。
-    clearSkillActivation();
+    if (!wake) clearSkillActivation();
     resetProactiveTurn();
     // 上一轮的失败命令/候选请求都过期了：中止的轮次不会走到轮末的 drain，
     // 不在这里清掉，新一轮的候选会把别人那轮的错误当成「刚才的报错」推荐出去。
@@ -661,14 +704,22 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     cancelSuggestions();
     // 上一批候选到这里结算:这条用户输入就是它的判决依据(采纳与否)。
     // 桌面端没有点击埋点,采纳率全靠这里算出来,所以必须在新的 kickoff 覆盖批次之前。
-    resolveSuggestionAdoption(command.prompt, undefined, sessionId);
+    if (!wake) resolveSuggestionAdoption(command.prompt, undefined, sessionId);
     const controller = new AbortController();
-    activeRun = { id: command.id, controller, pending: [], autoApprove: command.autoApprove === true };
-    queryHistory.push(command.prompt);
+    const owner = wake ?? { sessionId, turnId: randomUUID(), workspace: process.cwd() };
+    activeRun = {
+      owner,
+      reviewWake: !!wake,
+      id: command.id,
+      controller,
+      pending: [],
+      autoApprove: command.autoApprove === true,
+    };
+    if (!wake) queryHistory.push(command.prompt);
     // 首个模型请求前也要有可恢复的用户轮。run-coordinator 的 cancellation checkpoint
     // 是内存快照、不会调用 onCheckpoint；这里追加 user 后再落盘，避免首轮崩溃只剩侧栏标题。
     const userInput = inputForRun(command);
-    history.push({ role: 'user', content: userInput });
+    if (!wake) history.push({ role: 'user', content: userInput });
     persistSession();
     emit(
       'run_started',
@@ -676,6 +727,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
         sessionId,
         projectRoot: process.cwd(),
         resumed,
+        ...(wake ? { backgroundReviewWake: true } : {}),
         provider: runtime().context.config.provider,
         promptCache: runtime().context.config.provider === 'anthropic' && runtime().context.config.anthropicPromptCache,
         attachments: command.attachments?.map((attachment) => attachment.name) ?? [],
@@ -685,7 +737,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     const memoryEnabled = isMemoryEnabled();
     const memoryTail = buildMemoryTailSnapshot(memoryEnabled);
     const memoryRecall =
-      memoryEnabled && isTurnRecallEnabled()
+      !wake && memoryEnabled && isTurnRecallEnabled()
         ? await buildHybridTurnRecallSection(command.prompt, { excludeIds: memoryTail.shownIds })
         : '';
     let capsuleVoice = command.capsuleVoice === true;
@@ -694,7 +746,9 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
     const executeTurn = () =>
       runtime().run({
         turn: 'new',
-        turnLabel: command.prompt.split('\n')[0]?.slice(0, 40) ?? command.prompt.slice(0, 40),
+        turnLabel: wake
+          ? 'Background review'
+          : (command.prompt.split('\n')[0]?.slice(0, 40) ?? command.prompt.slice(0, 40)),
         history,
         userInput,
         // 上面已把用户轮写入首个持久化检查点，core 不能再 append 一次。
@@ -756,7 +810,7 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       controller.signal.addEventListener('abort', media.invalidate, { once: true });
     }
     activeRun.liveScope = scope;
-    const scopedTurn = () => scope.run(executeTurn);
+    const scopedTurn = () => withReviewOwner(owner, () => scope.run(executeTurn));
     const result =
       process.env.MOCODE_DESKTOP_CARDS === '1' ? await control.run(controller.signal, scopedTurn) : await scopedTurn();
     persistSession();
@@ -797,13 +851,14 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
       command.id,
     );
     // 「下一步」候选完全由 LLM 生成；空结果或失败都不推给 GUI。
-    offerHostSuggestions(
-      command.id,
-      command.prompt,
-      result.finalText,
-      result.terminationReason,
-      result.editedFiles ?? [],
-    );
+    if (!wake)
+      offerHostSuggestions(
+        command.id,
+        command.prompt,
+        result.finalText,
+        result.terminationReason,
+        result.editedFiles ?? [],
+      );
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     try {
@@ -841,7 +896,13 @@ async function run(command: Extract<HostCommand, { type: 'run' }>): Promise<void
 }
 
 function cancel(command: Extract<HostCommand, { type: 'cancel' }>): void {
-  if (!activeRun) return emit('run_idle', {}, command.id);
+  if (!activeRun) {
+    for (const job of [...runningReviews.values(), ...pendingWakes.values()]) {
+      if (job.id === command.id) stopReviews(job.owner);
+    }
+    return emit('run_idle', {}, command.id);
+  }
+  stopReviews(activeRun.owner);
   activeRun.controller.abort();
   runtimeFacade?.cancel();
   for (const [approvalId, waiter] of approvals) {
@@ -2062,6 +2123,11 @@ async function handle(command: HostCommand): Promise<void> {
     case 'live_hold':
       if (activeRun?.id === command.id) activeRun.liveScope?.hold();
       return;
+    case 'cancel_background_review': {
+      const job = runningReviews.get(command.taskId);
+      if (job) stopReviews(job.owner);
+      return;
+    }
     case 'cancel':
       return cancel(command);
     case 'drop_next_turn':
@@ -2155,6 +2221,21 @@ const pendingCommands = new Set<Promise<void>>();
 const heartbeatTimer = startHeartbeat();
 const startupPromise = initializeRuntime();
 const reviews = new Map<string, { sessionId: string; prompt: string }>();
+const unsubscribeReviews = subscribeReviews((event) => {
+  const { owner, taskId, status } = event;
+  if (closing) return;
+  if (status === 'running' && activeRun?.owner.turnId === owner.turnId) {
+    runningReviews.set(taskId, { owner, id: activeRun.id });
+  }
+  const job = runningReviews.get(taskId);
+  emit('background_review', { ...event }, job?.id);
+  if (status === 'running' || !job) return;
+  runningReviews.delete(taskId);
+  if (status === 'cancelled') return;
+  enqueueReviewNotice(event);
+  pendingWakes.set(owner.turnId, job);
+  scheduleReviewWake();
+});
 const unsubscribeBackground =
   process.env.MOCODE_DESKTOP_CARDS === '1'
     ? onBackgroundChange((count, review) => {
@@ -2191,6 +2272,8 @@ for await (const line of input) {
   }
 }
 closing = true;
+unsubscribeReviews();
+for (const job of [...runningReviews.values(), ...pendingWakes.values()]) stopReviews(job.owner);
 unsubscribeBackground?.();
 shutdownController.abort(hostClosedReason);
 requestShutdownCancellation();

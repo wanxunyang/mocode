@@ -29,10 +29,7 @@ test('sessions fork 在 agent 运行中可用且不打断当前轮', { timeout: 
   let held: http.ServerResponse | undefined;
   const frame = (text: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`;
   const server = http.createServer((req, res) => {
-    let body = '';
-    req.on('data', (data) => {
-      body += data;
-    });
+    req.resume();
     req.on('end', () => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       if (!held) {

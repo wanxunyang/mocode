@@ -1,6 +1,7 @@
 import { exitAltScreen } from './ui/layout.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { readConfigFile } from './config/file.js';
+import { applyMailEnvDefaults } from './config/host-env.js';
 import { detectLanguage, setLanguage, t } from './i18n/index.js';
 import { shutdownRuntime, shutdownRuntimeSync } from './runtime/shutdown.js';
 
@@ -168,12 +169,7 @@ async function main(): Promise<void> {
   if (args.includes('--mail-test') || args.includes('--notify-schedule-result')) {
     // 内部邮件模式不走 config/index.ts（不触发模型校验/loadEnvFiles），
     // 手动从 ~/.mocode/config 回填邮件相关 env，否则直接读文件配置的用户两项都读不到。
-    const saved = readConfigFile();
-    for (const [key, value] of Object.entries(saved)) {
-      if (key.startsWith('MOCODE_MAIL_') || key.startsWith('MOCODE_SMTP_') || key.startsWith('MOCODE_IMAP_')) {
-        if (process.env[key] === undefined) process.env[key] = value;
-      }
-    }
+    applyMailEnvDefaults(readConfigFile());
   }
 
   if (args.includes('--mail-test')) {

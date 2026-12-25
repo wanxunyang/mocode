@@ -8,6 +8,7 @@
  * 安全:risk=dangerous(权限弹窗默认高亮「拒绝」),plan 模式常驻屏蔽,
  * /cu off 时既不进 schema 也被运行时兜底拦截。
  */
+import { settleRetriesOverride } from '../../config/runtime-env.js';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { jailResolve } from '../../sandbox/index.js';
@@ -114,7 +115,7 @@ const SCROLL_MAX = 10;
 const SETTLE_INTERVAL_MS = 200;
 const SETTLE_DEFAULT_RETRIES = 2;
 function settleRetries(): number {
-  const raw = Number(process.env.MOCODE_CU_SETTLE_RETRIES);
+  const raw = settleRetriesOverride();
   if (!Number.isInteger(raw) || raw < 0 || raw > 5) return SETTLE_DEFAULT_RETRIES;
   return raw;
 }

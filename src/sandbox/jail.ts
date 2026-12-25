@@ -3,6 +3,7 @@
 // 新文件(目标不存在)走「最近存在祖先 realpath 再拼回剩余分量」,同样挡住「祖先是出圈软链」。
 import { realpathSync, existsSync } from 'node:fs';
 import { resolve, relative, isAbsolute, dirname, basename, join, posix, win32 } from 'node:path';
+import { strictSandboxEnabled } from '../config/runtime-env.js';
 import { getSandboxRoot } from './root.js';
 
 const isWin = process.platform === 'win32';
@@ -34,7 +35,7 @@ export function isInsideRoot(abs: string): boolean {
  * 环境变量在这里是可接受的边界,和 command.ts 的 denylist 一样属「靠调用方自觉」的层。
  */
 export function isStrictSandbox(): boolean {
-  return process.env.MOCODE_SANDBOX === 'strict';
+  return strictSandboxEnabled();
 }
 
 /**

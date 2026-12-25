@@ -24,7 +24,7 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "build": "npm run build --workspace @mocode/protocol && npm run build --workspace @mocode/runtime && tsc -p tsconfig.build.json",
-    "build:electron": "npm run build && npm run check:electron-boundary && npm run typecheck --workspace mocode-desktop && npm run build --workspace mocode-desktop && npm run typecheck --workspace mocode-pet-app && npm run build --workspace mocode-pet-app && npm run smoke:runtime-host",
+    "build:electron": "npm run build && npm run check:electron-boundary && npm run build --workspace @mocode/mobile-app && npm run typecheck --workspace mocode-desktop && npm run build --workspace mocode-desktop && npm run typecheck --workspace mocode-pet-app && npm run build --workspace mocode-pet-app && npm run smoke:runtime-host",
     "test": "node -e \"require('node:fs').rmSync('dist-tests',{recursive:true,force:true})\" && tsc -p tsconfig.test-build.json && node --test --experimental-test-isolation=none \"dist-tests/tests/**/*.test.js\"",
     "typecheck": "npm run typecheck --workspace @mocode/protocol && npm run typecheck --workspace @mocode/runtime && tsc --noEmit && tsc -p tsconfig.esm.json && tsc -p tests/tsconfig.json && tsc -p evals/tsconfig.json",
     "check:electron-boundary": "npm run check:electron-boundary --workspace @mocode/runtime",

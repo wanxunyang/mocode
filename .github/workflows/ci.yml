@@ -68,6 +68,10 @@ jobs:
         if: matrix.stack == 'electron'
         run: npm run check:electron-boundary
 
+      - name: Build mobile-app server
+        if: matrix.stack == 'electron'
+        run: npm run build --workspace @mocode/mobile-app
+
       - name: Typecheck and build work-app
         if: matrix.stack == 'electron'
         run: npm run typecheck --workspace mocode-desktop && npm run build --workspace mocode-desktop

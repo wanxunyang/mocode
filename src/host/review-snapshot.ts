@@ -4,6 +4,9 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir, readlink, realpath } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { unifiedFileDiff } from '../changeset/unified-diff.js';
+import { reviewBaseline, type ReviewOwnerKey } from '../changeset/review-baseline.js';
+import { reviewGitEnv } from '../config/runtime-env.js';
+import { within } from './review-repos.js';
 
 const MAX_BYTES = 96 * 1024 * 1024;
 const MAX_FILES = 12000;
@@ -33,7 +36,7 @@ function entries(data: Buffer, staged = false) {
   // empty file have the same blob ID, so inspect the index flags themselves.
   if (staged) {
     for (let i = 1; i < rows.length; i++) {
-      const meta = /^(?:  [^\n]*\n){4}  size: \d+\s+flags: ([0-9a-f]+)\r?\n/.exec(rows[i]);
+      const meta = /^(?: {2}[^\n]*\n){4} {2}size: \d+\s+flags: ([0-9a-f]+)\r?\n/.exec(rows[i]);
       if (!meta) throw new Error('Unsupported Git index metadata');
       if (parseInt(meta[1], 16) & 0x20000000) rows[i - 1] = '';
       rows[i] = rows[i].slice(meta[0].length);
@@ -212,10 +215,19 @@ function tools(snapshot: Map<string, Source>, signal?: AbortSignal) {
   };
 }
 
-export async function reviewSnapshot(selection: string | string[], scope: 'all' | 'staged', signal?: AbortSignal) {
+export async function reviewSnapshot(
+  selection: string | string[],
+  scope: 'all' | 'staged' | 'task',
+  signal?: AbortSignal,
+) {
   const roots = typeof selection === 'string' ? [selection] : selection;
   if (!roots.length || roots.length > 20 || new Set(roots).size !== roots.length)
     throw new Error('Invalid review repositories');
+  if (scope === 'task') {
+    const owner = (await import('./background-review.js')).reviewOwner();
+    if (!owner) throw new Error('Task review requires an active user task');
+    return taskSnapshot(roots, owner, signal);
+  }
   const combined = new Map<string, Source>();
   const files: string[] = [];
   const digest = createHash('sha256').update(JSON.stringify(roots));
@@ -253,13 +265,7 @@ async function repositorySnapshot(root: string, scope: 'all' | 'staged', prefix:
           signal,
           timeout: 30000,
           maxBuffer: MAX_BYTES,
-          env: {
-            ...process.env,
-            GIT_NO_LAZY_FETCH: '1',
-            GIT_ALLOW_PROTOCOL: '',
-            GIT_TERMINAL_PROMPT: '0',
-            GIT_TRACE: '0',
-          },
+          env: reviewGitEnv(),
         },
         (error, data) => (error ? reject(error) : resolve(data)),
       );
@@ -412,4 +418,63 @@ async function repositorySnapshot(root: string, scope: 'all' | 'staged', prefix:
     if (diff.length > MAX_DIFF) throw new Error('Review diff exceeds 120000 characters');
   }
   return { files, diff, fingerprint: digest.digest('hex'), snapshot };
+}
+
+/** No fallback to the worktree diff: only expose files in the verified ChangeSet chain. */
+export async function taskSnapshot(roots: string[], owner: ReviewOwnerKey, signal?: AbortSignal) {
+  const workspace = await realpath(owner.workspace);
+  const selected = await Promise.all(roots.map((root) => realpath(root)));
+  if (selected.some((root) => !within(workspace, root))) throw new Error('Invalid task repository');
+  const changes = reviewBaseline(owner);
+  const snapshot = new Map<string, Source>();
+  const files: string[] = [];
+  let diff = '';
+  const digest = createHash('sha256').update(JSON.stringify(['task', owner.sessionId, owner.turnId, selected]));
+  for (const [file, { before, after }] of changes.sort(([a], [b]) => a.localeCompare(b))) {
+    signal?.throwIfAborted();
+    const index = selected.findIndex(
+      (root) =>
+        within(root, file) && !selected.some((other) => other !== root && within(root, other) && within(other, file)),
+    );
+    if (index === -1) continue;
+    const root = selected[index];
+    const path = relative(root, file).replaceAll('\\', '/');
+    checkPath(path);
+    let dir = root;
+    let nested = false;
+    for (const part of path.split('/').slice(0, -1)) {
+      dir = join(dir, part);
+      try {
+        if (!(await lstat(dir)).isDirectory()) throw new Error('Unsupported task review directory');
+        await lstat(join(dir, '.git'));
+        nested = true;
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+    if (nested) continue;
+    const current = await workingFile(root, path, undefined, (n) => {
+      if (n !== after?.length) throw new Error(`Task version changed: ${path}`);
+    });
+    if (after ? !current?.bytes.equals(after) : current) throw new Error(`Task version changed: ${path}`);
+    const name = selected.length > 1 ? `@${index + 1}/${path}` : path;
+    const a = before && text(before),
+      b = after && text(after);
+    if ((before && a === null) || (after && b === null)) throw new Error(`Unsupported task binary: ${path}`);
+    if ((a?.length ?? 0) + (b?.length ?? 0) > 3_000_000) throw new Error(`Changed file too large for review: ${path}`);
+    if (current) snapshot.set(name, current);
+    files.push(name);
+    digest
+      .update(JSON.stringify([name, before?.length, after?.length]))
+      .update(before ?? '')
+      .update(after ?? '');
+    diff += `diff --git a/${name} b/${name}\n`;
+    if (before && after && a === b)
+      diff += `Line endings: ${endings(before)} -> ${endings(after)} (positions changed)\n`;
+    else diff += reviewPatch(name, a, b) + '\n';
+    if (diff.length > MAX_DIFF || files.length > MAX_FILES) throw new Error('Task review exceeds limits');
+  }
+  if (!files.length) throw new Error('No verified task changes in selected repositories');
+  return { files, diff, fingerprint: digest.digest('hex'), tool: tools(snapshot, signal) };
 }

@@ -13,6 +13,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { autoGcEnabled, keepScratch, transientTtlOverride } from '../config/runtime-env.js';
 
 const DAY_MS = 86_400_000;
 
@@ -45,14 +46,14 @@ export function writeLastAutoTransientGc(workspaceRoot: string, ts: number = Dat
 
 /** 是否该跑自动清理:距上次 ≥24h(或从未跑过)。MOCODE_AUTO_GC=false 可关闭。 */
 export function shouldAutoTransientGc(workspaceRoot: string, now: number = Date.now()): boolean {
-  if (process.env.MOCODE_AUTO_GC === 'false') return false;
+  if (!autoGcEnabled()) return false;
   const last = readLastAutoTransientGc(workspaceRoot);
   return last === null || now - last >= AUTO_TRANSIENT_GC_INTERVAL_MS;
 }
 
 /** 默认产物 TTL(天)。env MOCODE_TRANSIENT_TTL_DAYS 可覆盖(测试传 0 立刻过期)。 */
 export function transientTtlDays(): number {
-  const v = Number(process.env.MOCODE_TRANSIENT_TTL_DAYS);
+  const v = transientTtlOverride();
   return Number.isFinite(v) && v >= 0 ? v : 7;
 }
 
@@ -196,7 +197,7 @@ export function runTransientGc(plan: TransientGcPlan): TransientGcResult {
  */
 export function clearSessionScratch(workspaceRoot: string, sessionId: string | undefined): boolean {
   if (!sessionId) return false;
-  if (process.env.MOCODE_SCRATCH_KEEP === 'true') return false;
+  if (keepScratch()) return false;
   const dir = sessionScratchDir(workspaceRoot, sessionId);
   if (!existsSync(dir)) return false;
   try {
