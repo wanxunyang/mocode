@@ -82,8 +82,7 @@ let workspaceKey = '';
 let requestSequence = 0;
 // 空间/任务切换与关闭面板都会递增；A→B→A 也不能让旧操作回写新视图。
 let operationSequence = 0;
-let generating = false;
-let generateController: AbortController | null = null;
+const generations = new Map<string, AbortController>();
 let busy = false;
 let visible = false;
 let showingDiff = false;
@@ -113,7 +112,7 @@ let lastPaintedSignature = '';
  * 改一次 git 状态才散（这正是「英文 commit 生成了却还卡在转圈、提交按钮点不了」的成因）。
  */
 let lastPaintedTransient = '';
-const transientSignature = (): string => `${generating ? 1 : 0}${busy ? 1 : 0}`;
+const transientSignature = (): string => JSON.stringify([busy, ...generations.keys()]);
 /**
  * 上一次真正绘制到的容器。
  *
@@ -168,9 +167,8 @@ function suspendSourceControl(): void {
   visible = false;
   requestSequence += 1;
   operationSequence += 1;
-  generateController?.abort();
-  generateController = null;
-  generating = false;
+  for (const controller of generations.values()) controller.abort();
+  generations.clear();
   busy = false;
 }
 
@@ -426,7 +424,7 @@ function finishWrite(container: HTMLElement, repoRoot: string, status?: GitStatu
  * 服务层也会把 `?` 过滤掉，两处各自成立，不靠单一闸门。
  */
 async function mutate(container: HTMLElement, repoRoot: string, action: MutationAction, paths?: string[]): Promise<void> {
-  if (busy || generating) return;
+  if (busy || generations.size) return;
   const api = need();
   if (action === 'discard' || action === 'discard-all') {
     const text = action === 'discard'
@@ -465,11 +463,10 @@ async function mutate(container: HTMLElement, repoRoot: string, action: Mutation
 
 async function generate(container: HTMLElement, repoRoot: string): Promise<void> {
   const repo = repoList.find((item) => item.root === repoRoot);
-  if (generating || busy || !repo?.status.staged.length) return;
-  generating = true;
+  if (generations.has(repoRoot) || busy || !repo?.status.staged.length) return;
   const controller = new AbortController();
-  generateController = controller;
-  const operation = ++operationSequence;
+  generations.set(repoRoot, controller);
+  const isCurrent = () => generations.get(repoRoot) === controller && !controller.signal.aborted;
   const api = need();
   const key = workspaceKey;
   const target: SourceControlTarget = { ...currentTarget(), repoRoot };
@@ -477,7 +474,7 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
   const textarea = container.querySelector<HTMLTextAreaElement>(`textarea[data-scm-message="${CSS.escape(repoRoot)}"]`);
   if (textarea) setDraft(repoRoot, textarea.value);
   renderSourceControl(container);
-  // 这一帧画的是「禁用 + 生成中」：记下来，等 generating 落回 false 时判据才会认为需要重绘。
+  // 记录正在生成的仓库，避免并发请求完成时跳过重绘。
   lastPaintedTransient = transientSignature();
   try {
     // 只把「这个仓库」的暂存 diff 交给 host，并标明仓库与分支；
@@ -487,7 +484,7 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
       repo: repo.relative || repo.name,
       ...(repo.status.branch || repo.status.head ? { branch: repo.status.branch || repo.status.head } : {}),
     }, { signal: controller.signal });
-    if (response.type === 'cancelled' || operation !== operationSequence || key !== workspaceKey || !visible) return;
+    if (response.type === 'cancelled' || !isCurrent() || key !== workspaceKey || !visible) return;
     if (response.type === 'error') { api.toast('error', errorText(response.error), 6500); return; }
     const generated = typeof response.payload?.message === 'string' ? response.payload.message.trim() : '';
     if (!generated) { api.toast('error', api.t('scm.generateFailed'), 5000); return; }
@@ -498,11 +495,10 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
     if (box) { box.value = generated; resizeCommitBox(box); box.focus(); }
     api.toast('success', api.t('scm.generated'), 3000);
   } catch (cause) {
-    if (operation === operationSequence && key === workspaceKey && visible) api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
+    if (isCurrent() && key === workspaceKey && visible) api.toast('error', cause instanceof Error ? cause.message : String(cause), 6000);
   } finally {
-    if (operation !== operationSequence) return;
-    generateController = null;
-    generating = false;
+    if (generations.get(repoRoot) !== controller) return;
+    generations.delete(repoRoot);
     if (key === workspaceKey && visible && !showingDiff) {
       paintSafely(container, () => renderSourceControl(container));
       lastPaintedTransient = transientSignature();
@@ -513,7 +509,7 @@ async function generate(container: HTMLElement, repoRoot: string): Promise<void>
 
 async function commit(container: HTMLElement, repoRoot: string): Promise<void> {
   const repo = repoList.find((item) => item.root === repoRoot);
-  if (busy || generating || !repo?.status.staged.length) return;
+  if (busy || generations.size || !repo?.status.staged.length) return;
   const api = need();
   const message = container.querySelector<HTMLTextAreaElement>(`textarea[data-scm-message="${CSS.escape(repoRoot)}"]`)?.value ?? draftFor(repoRoot);
   if (!message.trim()) { api.toast('warn', api.t('scm.emptyMessage'), 3500); return; }
@@ -560,7 +556,7 @@ function renderSourceControl(container: HTMLElement): void {
   container.querySelectorAll<HTMLTextAreaElement>('textarea[data-scm-message]').forEach((textarea) => {
     const root = textarea.dataset.scmMessage ?? '';
     textarea.value = draftFor(root);
-    textarea.disabled = generating || busy;
+    textarea.disabled = generations.has(root) || busy;
     resizeCommitBox(textarea);
     textarea.addEventListener('input', () => {
       setDraft(root, textarea.value);
@@ -574,21 +570,18 @@ function renderSourceControl(container: HTMLElement): void {
   });
   container.querySelectorAll<HTMLButtonElement>('[data-scm-action]').forEach((button) => {
     if (button.dataset.scmAction === 'refresh') button.disabled = busy;
-    else button.disabled ||= busy || generating;
-  });
-  if (generating) {
-    // 生成期间这颗按钮改当「取消」：等模型回包最长 120 秒，其间整块面板都被禁用,
-    // 没有出口就只能干等 —— 点它 abort 掉这次请求，回执是 cancelled，状态照常归零。
-    container.querySelectorAll<HTMLButtonElement>('[data-scm-action="generate"]').forEach((button) => {
+    else if (button.dataset.scmAction === 'generate') {
+      button.disabled ||= busy;
+      if (!generations.has(button.dataset.scmRepo ?? '')) return;
       button.dataset.scmAction = 'cancel-generate';
       button.disabled = false;
       button.title = api.t('scm.cancelGenerate');
       button.setAttribute('aria-label', api.t('scm.cancelGenerate'));
       button.innerHTML = `${api.icon('loader')}<span>${api.t('scm.cancelGenerate')}</span>`;
-    });
-  }
+    } else button.disabled ||= busy || generations.size > 0;
+  });
   container.querySelectorAll<HTMLButtonElement>('[data-scm-lang]').forEach((button) => {
-    button.disabled = busy || generating;
+    button.disabled = busy || generations.size > 0;
     button.addEventListener('click', () => {
       const next: GenerateLang = button.dataset.scmLang === 'zh-CN' ? 'zh-CN' : 'en-US';
       if (next === generateLang) return;
@@ -627,7 +620,7 @@ function renderSourceControl(container: HTMLElement): void {
     else if (action === 'unstage') void mutate(container, repoRoot, 'unstage', [button.dataset.path!]);
     else if (action === 'stage-all') void mutate(container, repoRoot, 'stage-all');
     else if (action === 'unstage-all') void mutate(container, repoRoot, 'unstage-all');
-    else if (action === 'cancel-generate') generateController?.abort();
+    else if (action === 'cancel-generate') generations.get(repoRoot)?.abort();
     else if (action === 'generate') void generate(container, repoRoot);
     else if (action === 'commit') void commit(container, repoRoot);
   }));
@@ -643,7 +636,6 @@ function resetForWorkspace(nextKey: string): void {
   reposMessage = '';
   selectedFile = null;
   showingDiff = false;
-  generating = false;
   busy = false;
 }
 
@@ -757,7 +749,7 @@ async function runRefresh(container: HTMLElement, api: SourceControlDeps, force 
 
 /** 轮询按当前退避档位重挂；已有计时器时先撤掉（换档不能让旧档继续跑）。 */
 function armRefreshTimer(container: HTMLElement): void {
-  if (generating || busy) return;
+  if (generations.size || busy) return;
   const interval = REFRESH_BACKOFF_MS[refreshBackoff] ?? REFRESH_BACKOFF_MS[0];
   if (refreshTimer !== null) {
     if (refreshIntervalMs === interval) return;
@@ -768,7 +760,7 @@ function armRefreshTimer(container: HTMLElement): void {
   refreshTimer = setInterval(() => {
     // 正在看某个文件的 diff 时不轮询：runRefresh 会为此重新拉一次 diff 并先把容器刷成
     // 「正在加载」，于是每 5 秒闪一下、滚动位置也跟着回顶。diff 本身不会自己变。
-    if (visible && !busy && !generating && !showingDiff && !document.hidden) void refreshSourceControl(container);
+    if (visible && !busy && !generations.size && !showingDiff && !document.hidden) void refreshSourceControl(container);
   }, interval);
 }
 

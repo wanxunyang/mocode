@@ -4477,6 +4477,11 @@ function installIpc(): void {
       return { ok: true };
     }
     if (existing || (action !== 'start' && action !== 'preview') || (scope !== 'all' && scope !== 'staged')) return invalid;
+    const selected = input.repos === undefined ? [input.repo] : input.repos;
+    if (!Array.isArray(selected) || !selected.length || selected.length > 20 || selected[0] !== input.repo) return invalid;
+    for (const repo of selected) {
+      if (typeof repo !== 'string' || !path.isAbsolute(repo) || repo.length > 32_768 || repo.includes('\0')) return invalid;
+    }
     let followUp: { previousId: string; ignored: number[] } | undefined;
     if (input.followUp !== undefined) {
       const badFollowUp = { ok: false, message: input.language === 'en-US' ? 'Invalid follow-up request' : '复核请求无效' };
@@ -4494,11 +4499,14 @@ function installIpc(): void {
         action === 'preview' ? 60_000 : 900_000);
       const pending: PendingReview = { projectId: project.id, key, agent: null, resolve, timer };
       pendingReviews.set(id, pending);
-      void repoFor(project, { repoRoot: input.repo }).then(async root => {
+      void Promise.all(selected.map(repoRoot => repoFor(project, { repoRoot }))).then(async roots => {
         if (!pendingReviews.has(id)) return;
-        if (!root || gitWorkspace(input)?.root !== project.root) return finishReview(id, invalid);
+        if (!roots.every((root): root is string => !!root) || gitWorkspace(input)?.root !== project.root) return finishReview(id, invalid);
+        const keys = roots.map(root => process.platform === 'win32' ? root.toLowerCase() : root);
+        if (new Set(keys).size !== roots.length) return finishReview(id, invalid);
         pending.agent = ensureProjectAgent(project, true);
-        pending.sent = pending.agent.send({ id, type: 'review', action, scope, root, followUp,
+        pending.sent = pending.agent.send({ id, type: 'review', action, scope, root: roots[0], followUp,
+          ...(input.repos !== undefined && { roots }),
           fingerprint: typeof input.fingerprint === 'string' ? input.fingerprint : undefined,
           language: input.language === 'en-US' ? 'en-US' : 'zh-CN' });
         if (!await pending.sent) finishReview(id, failure);

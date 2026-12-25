@@ -369,7 +369,7 @@ function hasGitEntry(dir: string): boolean {
   return existsSync(path.join(dir, '.git'));
 }
 
-/** 在 dir 之下（不含 dir 自身）按层扫描独立仓库；命中即停止深入该分支。 */
+/** 在 dir 之下（不含 dir 自身）按层扫描独立仓库；继续查找仓库内部的子仓库。 */
 async function scanNestedRepos(dir: string, exclude: Set<string>): Promise<string[]> {
   const found: string[] = [];
   const queue: Array<{ dir: string; depth: number }> = [{ dir, depth: 0 }];
@@ -384,8 +384,8 @@ async function scanNestedRepos(dir: string, exclude: Set<string>): Promise<strin
       const child = path.join(current.dir, entry.name);
       if (hasGitEntry(child)) {
         const resolved = path.resolve(child);
-        if (!exclude.has(resolved.toLowerCase())) found.push(resolved);
-        continue;
+        const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+        if (!exclude.has(key)) found.push(resolved);
       }
       if (current.depth + 1 < REPO_SCAN_MAX_DEPTH) queue.push({ dir: child, depth: current.depth + 1 });
     }

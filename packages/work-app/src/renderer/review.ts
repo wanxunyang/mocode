@@ -4,6 +4,7 @@ type Scope = 'staged' | 'all';
 export interface ReviewRequest {
   projectId: string;
   repo?: string;
+  repos?: string[];
   scope: Scope;
   action: 'preview' | 'start' | 'cancel';
   id: string;
@@ -35,19 +36,21 @@ interface Entry {
   result: ReviewReply;
   ignored: Set<Finding>;
   priorTitles?: string[];
+  selection: number;
 }
 interface Tree {
   scope: Scope;
   running?: ReviewRequest;
   preview?: ReviewReply;
   sequence: number;
+  selection: number;
   error?: string;
   history: Entry[];
   selected?: Entry;
 }
 // Only the mounted Inspector subscribes. Jobs and their immutable diff survive tab/task switches.
 const trees = new Map<string, Tree>();
-const selectedRoots = new Map<string, string>();
+const selections = new Map<string, { roots: string[]; scope: Scope }>();
 let repaint: ((tree: Tree) => void) | undefined;
 
 async function call(request: ReviewRequest): Promise<ReviewReply> {
@@ -71,7 +74,7 @@ async function start(tree: Tree, request: ReviewRequest): Promise<void> {
     if (snapshot?.fingerprint && snapshot.fingerprint === result.fingerprint) result.diff ??= snapshot.diff;
     const previous = request.followUp && tree.history.find(item => item.result.reviewId === request.followUp?.previousId);
     tree.selected = {
-      date: new Date(), request, result,
+      date: new Date(), request, result, selection: tree.selection,
       ignored: new Set(result.findings.filter(f => f.status === 'ignored')),
       priorTitles: previous?.result.findings?.map(f => `P${f.priority} · ${f.title}`),
     };
@@ -130,25 +133,63 @@ export async function showReview(panel: HTMLElement, projectId: string, language
     return;
   }
   panel.replaceChildren();
-  const picker = node(panel, 'select');
-  picker.setAttribute('aria-label', tr('仓库', 'Repository'));
-  for (const repo of response.repos) node(picker, 'option', repo.relative || repo.name).value = repo.root;
-  const last = selectedRoots.get(projectId);
-  if (last && response.repos.some(repo => repo.root === last)) picker.value = last;
+  const available = response.repos;
+  const selection = selections.get(projectId) ?? { roots: [available[0].root], scope: 'staged' };
+  selections.set(projectId, selection);
+  const picker = node(panel, 'section');
+  picker.className = 'review-repositories';
+  const header = node(picker, 'div');
+  const count = node(header, 'strong');
+  const toggle = button(header, '', () => {
+    const check = choices.some(item => !item.input.checked);
+    for (const item of choices) item.input.checked = check;
+    select();
+  });
+  const list = node(picker, 'section');
+  const choices = available.map(repo => {
+    const row = node(list, 'label');
+    const input = node(row, 'input');
+    input.type = 'checkbox';
+    input.checked = selection.roots.includes(repo.root);
+    input.onchange = select;
+    const label = repo.relative || repo.name;
+    node(row, 'span', label).title = repo.root;
+    return { input, label, root: repo.root, total: node(row, 'small') };
+  });
   const body = node(panel, 'section');
   function select() {
-    const repo = picker.value;
-    selectedRoots.set(projectId, repo);
-    const tree: Tree = trees.get(repo) ?? { scope: 'staged', sequence: 0, history: [] };
-    trees.set(repo, tree);
+    const selected = choices.filter(item => item.input.checked);
+    const repos = selected.map(item => item.root);
+    const changed = JSON.stringify(selection.roots) !== JSON.stringify(repos);
+    selection.roots = repos;
+    count.textContent = `${tr('审查仓库', 'Repositories')} · ${repos.length}/${choices.length}`;
+    toggle.textContent = repos.length === choices.length ? tr('取消全选', 'Clear all') : tr('全选', 'Select all');
+    for (const item of choices) item.total.textContent = '';
+    if (!repos.length) {
+      repaint = undefined;
+      body.replaceChildren();
+      node(body, 'small', tr('请选择要审查的仓库。', 'Select repositories to review.'));
+      button(body, tr('刷新', 'Refresh'), () => showReview(panel, projectId, language, quote));
+      return;
+    }
+    const key = JSON.stringify([projectId, ...repos]);
+    const tree: Tree = trees.get(key) ?? { scope: 'staged', sequence: 0, selection: 0, history: [] };
+    trees.set(key, tree);
+    if (changed) {
+      tree.selection++;
+      tree.selected = undefined;
+    }
+    tree.scope = selection.scope;
     const request = (action: ReviewRequest['action']): ReviewRequest => ({
-      projectId, repo, language, action, scope: tree.scope, id: crypto.randomUUID(),
+      projectId, repo: repos[0], repos, language, action, scope: tree.scope, id: crypto.randomUUID(),
     });
-    const latest = (scope: Scope) => tree.history.find(item => item.request.scope === scope);
+    const latest = (scope: Scope) => tree.history.find(item => item.selection === tree.selection && item.request.scope === scope);
+    const owner = (path: string) => repos.length === 1 ? 0 : Number(/^@(\d+)\//.exec(path)?.[1]) - 1;
+    const localPath = (path: string) => repos.length === 1 ? path : path.replace(/^@\d+\//, '');
     async function preview(scope: Scope) {
       if (tree.running) return;
       const seq = ++tree.sequence;
-      tree.scope = scope;
+      selection.scope = tree.scope = scope;
       tree.preview = undefined;
       tree.error = undefined;
       repaint?.(tree);
@@ -162,13 +203,20 @@ export async function showReview(panel: HTMLElement, projectId: string, language
       body.replaceChildren();
       const tabs = node(body, 'div');
       const running = tree.running;
+      toggle.disabled = !!running;
+      for (const choice of choices) choice.input.disabled = !!running;
       for (const scope of ['all', 'staged'] as const) {
         const tab = button(tabs, scopeLabel(scope), () => { tree.selected = latest(scope); void preview(scope); }, !!running);
         tab.setAttribute('aria-pressed', String(tree.scope === scope));
       }
-      button(tabs, tr('刷新', 'Refresh'), () => preview(tree.scope), !!running);
+      button(tabs, tr('刷新', 'Refresh'), () => showReview(panel, projectId, language, quote), !!running);
       const view = tree.preview;
       const files = view?.files ?? [];
+      const groups = selected.map((repo, index) => {
+        const paths = files.filter(path => owner(path) === index);
+        repo.total.textContent = view?.ok ? `${paths.length} ${tr('个文件', 'files')}` : '';
+        return { repo, paths };
+      });
       if (running) {
         node(body, 'strong', tr('正在只读审查…', 'Reviewing (read-only)…'));
         const stop = button(body, tr('停止审查', 'Stop review'), async () => {
@@ -184,9 +232,13 @@ export async function showReview(panel: HTMLElement, projectId: string, language
       if (!view) node(body, 'small', tr('正在读取变更…', 'Loading changes…'));
       else if (!view.ok || !files.length) node(body, 'small', view.message || tr('没有可审查的变更', 'No changes to review'));
       else {
-        const details = node(body, 'details');
-        node(details, 'summary', `${files.length} ${tr('个文件', 'files')}`);
-        for (const file of files) node(details, 'small', file);
+        if (repos.length > 1) node(body, 'strong', tr(`已选 ${repos.length} 个仓库 · ${files.length} 个文件`, `${repos.length} repositories · ${files.length} files`));
+        for (const { repo, paths } of groups) {
+          if (!paths.length) continue;
+          const details = node(body, 'details');
+          node(details, 'summary', `${repo.label} · ${paths.length} ${tr('个文件', 'files')}`);
+          for (const file of paths) node(details, 'small', localPath(file));
+        }
       }
       const lastEntry = latest(tree.scope);
       const ready = !!view?.ok && !!view.fingerprint && files.length > 0;
@@ -256,18 +308,31 @@ export async function showReview(panel: HTMLElement, projectId: string, language
           node(item, 'p', check.evidence);
         }
       }
-      const formatQuote = (finding: Finding) =>
-        `\n[Review · ${scopeLabel(entry.request.scope)} · ${picker.selectedOptions[0]?.textContent}]\n${JSON.stringify(finding, null, 2)}\n`;
+      const formatQuote = (finding: Finding) => {
+        const repo = selected[owner(finding.path)];
+        const payload = { ...finding, repository: repo.root, path: localPath(finding.path) };
+        return `\n[Review · ${scopeLabel(entry.request.scope)} · ${repo.label}]\n${JSON.stringify(payload, null, 2)}\n`;
+      };
       if (findings.length || !result.message) node(body, 'strong', findings.length ? `${open.length} ${tr('个待处理问题', 'open findings')}` : tr('未发现问题', 'No findings'));
       if (quotable.length) {
         button(body, tr('全部加入输入区', 'Quote all in chat'), () => quote(quotable.map(formatQuote).join('')), stale);
       }
+      const cards = new Map<number, HTMLElement>();
       for (const finding of findings) {
-        const card = node(body, 'article');
+        const index = owner(finding.path);
+        let group = cards.get(index);
+        if (!group) {
+          group = node(body, 'section');
+          group.className = 'review-finding-group';
+          cards.set(index, group);
+          if (repos.length > 1) node(group, 'strong', selected[index].label);
+        }
+        const card = node(group, 'article');
         const skip = ignored.has(finding);
         const status = skip ? statusLabel.ignored : finding.status === 'ignored' ? statusLabel.uncertain : statusLabel[finding.status ?? 'new'];
         node(card, 'strong', `${status} · P${finding.priority} · ${finding.title}`);
-        node(card, 'small', finding.unlocated ? `${finding.path} · ${tr('定位待确认', 'Location unverified')}` : `${finding.path}:${finding.line}`);
+        const path = localPath(finding.path);
+        node(card, 'small', finding.unlocated ? `${path} · ${tr('定位待确认', 'Location unverified')}` : `${path}:${finding.line}`);
         if (!skip) {
           node(card, 'p', finding.body);
           if (finding.evidence && finding.status !== 'ignored') node(card, 'small', finding.evidence);
@@ -291,6 +356,5 @@ export async function showReview(panel: HTMLElement, projectId: string, language
     if (tree.running) repaint(tree);
     else void preview(tree.scope);
   }
-  picker.onchange = select;
   select();
 }

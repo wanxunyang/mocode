@@ -1989,20 +1989,27 @@ async function reviewCommand(command: Extract<HostCommand, { type: 'review' }>):
       }
       base = parent;
     }
-    const root = realpathSync(command.root);
-    const rel = path.relative(base, root);
-    if (
-      path.isAbsolute(rel) ||
-      rel === '..' ||
-      rel.startsWith(`..${path.sep}`) ||
-      !existsSync(path.join(root, '.git'))
-    ) {
-      throw new Error('Invalid review repository.');
-    }
+    const seen = new Set<string>();
+    const roots = (command.roots ?? [command.root]).map((requested) => {
+      const root = realpathSync(requested);
+      const rel = path.relative(base, root);
+      const key = process.platform === 'win32' ? root.toLowerCase() : root;
+      if (
+        seen.has(key) ||
+        path.isAbsolute(rel) ||
+        rel === '..' ||
+        rel.startsWith(`..${path.sep}`) ||
+        !existsSync(path.join(root, '.git'))
+      ) {
+        throw new Error('Invalid review repository.');
+      }
+      seen.add(key);
+      return root;
+    });
     const { runReview } = await import('./review.js');
     if (controller.signal.aborted) return;
     const result = await runReview(
-      root,
+      command.roots ? roots : roots[0],
       command.scope,
       command.action,
       command.language,

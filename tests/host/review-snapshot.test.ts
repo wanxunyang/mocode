@@ -225,3 +225,44 @@ test('core.filemode=false keeps the index mode while preserving staged chmod cha
   assert.deepEqual(changed.files, ['script']);
   assert.match(changed.diff, /old mode 100755\nnew mode 100644/);
 });
+
+test('joint review isolates staged versions, same-name files, confirmation and cycle ownership', async (t) => {
+  const first = fixture(t),
+    second = fixture(t);
+  const roots = [first.root, second.root];
+  const signal = new AbortController().signal;
+  for (const [i, repo] of [first, second].entries()) {
+    repo.write('same.ts', `staged${i}`);
+    repo.git('add', 'same.ts');
+    repo.write('same.ts', `local${i}`);
+  }
+  const view = await reviewSnapshot(roots, 'staged');
+  assert.deepEqual(view.files, ['@1/same.ts', '@2/same.ts']);
+  assert.doesNotMatch(view.diff, /local/);
+  assert.match(await view.tool('read_file', { path: '@2/same.ts' }), /staged1/);
+  await assert.rejects(view.tool('read_file', { path: 'same.ts' }));
+  const all = await reviewSnapshot(roots, 'all');
+  assert.match(all.diff, /local0/);
+  assert.match(all.diff, /local1/);
+  const findings = [{ path: '@2/same.ts', side: 'new', line: 1, priority: 1, title: 'issue', body: 'example' }];
+  const report = await runReview(roots, 'staged', 'start', 'en-US', signal, view.fingerprint, async () => ({
+    content: JSON.stringify({ findings }),
+    toolCalls: [],
+  }));
+  assert.ok('reviewId' in report);
+  assert.deepEqual(report.findings, findings);
+  const single = await reviewSnapshot(first.root, 'staged');
+  const never = async (): Promise<never> => {
+    throw new Error('unexpected model call');
+  };
+  await assert.rejects(
+    runReview(first.root, 'staged', 'start', 'en-US', signal, single.fingerprint, never, {
+      previousId: report.reviewId,
+      ignored: [],
+    }),
+    /full review/,
+  );
+  second.git('add', 'same.ts');
+  const blocked = await runReview(roots, 'staged', 'start', 'en-US', signal, view.fingerprint, never);
+  assert.equal(blocked.ok, false);
+});

@@ -89,12 +89,17 @@ async function executeReview(
   signal: AbortSignal,
   transport: ChatTransport,
   cycle?: Cycle,
+  repoCount = 1,
 ) {
+  const joint =
+    repoCount > 1
+      ? `Review ${repoCount} selected repositories jointly. Check cross-repository contracts. Each @N/ prefix identifies a separate repository (1 through ${repoCount}); preserve it in tool paths and findings.\n`
+      : '';
   const chat = reviewTransport(transport, !!cycle);
   const messages: Parameters<ChatTransport>[0] = [
     {
       role: 'system',
-      content: `${reviewPrompt}${cycle?.instructions ?? fullOutput}\nWrite titles, evidence and bodies in ${language === 'en-US' ? 'English' : 'Simplified Chinese'}.`,
+      content: `${joint}${reviewPrompt}${cycle?.instructions ?? fullOutput}\nWrite titles, evidence and bodies in ${language === 'en-US' ? 'English' : 'Simplified Chinese'}.`,
     },
     {
       role: 'user',
@@ -155,7 +160,7 @@ async function executeReview(
 }
 
 export async function runReview(
-  root: string,
+  selection: string | string[],
   scope: 'all' | 'staged',
   action: 'preview' | 'start',
   language: string,
@@ -164,7 +169,9 @@ export async function runReview(
   transport?: ChatTransport,
   followUp?: FollowUp,
 ) {
-  const snapshot = await reviewSnapshot(root, scope, signal);
+  const roots = typeof selection === 'string' ? [selection] : selection;
+  const root = JSON.stringify(roots);
+  const snapshot = await reviewSnapshot(roots, scope, signal);
   const { files, diff, fingerprint } = snapshot;
   const preview = { ok: true, files, diff, fingerprint };
   if (action === 'preview') return preview;
@@ -188,10 +195,11 @@ export async function runReview(
     signal,
     transport ?? (await import('../llm/index.js')).chat,
     cycle,
+    roots.length,
   );
   let stale = true;
   try {
-    stale = (await reviewSnapshot(root, scope, signal)).fingerprint !== fingerprint;
+    stale = (await reviewSnapshot(roots, scope, signal)).fingerprint !== fingerprint;
   } catch {
     // Failure to prove freshness must not discard the completed report.
   }

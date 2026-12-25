@@ -236,6 +236,7 @@ export type HostCommand =
       id: string;
       type: 'review';
       root: string;
+      roots?: string[];
       fingerprint?: string;
       scope: 'all' | 'staged';
       action: 'preview' | 'start';

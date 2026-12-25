@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type {
   HostAttachment,
   HostCommand,
@@ -300,10 +301,20 @@ export function parseCommand(value: unknown): HostCommand | null {
     };
   }
   if (input.type === 'review') {
-    const root = optionalString(input.root, 32_768);
+    const root = input.root;
+    const selected = input.roots === undefined ? [root] : input.roots;
+    if (!Array.isArray(selected) || !selected.length || selected.length > 20 || selected[0] !== root) return null;
+    const keys = new Set<string>();
+    for (const repo of selected) {
+      if (typeof repo !== 'string' || !path.isAbsolute(repo) || repo.length > 32_768 || repo.includes('\0'))
+        return null;
+      const resolved = path.resolve(repo);
+      keys.add(process.platform === 'win32' ? resolved.toLowerCase() : resolved);
+    }
+    if (keys.size !== selected.length) return null;
     const scope = oneOf(input.scope, ['all', 'staged'] as const);
     const action = oneOf(input.action, ['preview', 'start'] as const);
-    if (!root || !scope || !action) return null;
+    if (typeof root !== 'string' || !scope || !action) return null;
     let followUp: { previousId: string; ignored: number[] } | undefined;
     if (input.followUp !== undefined) {
       if (action !== 'start' || !input.followUp || typeof input.followUp !== 'object' || Array.isArray(input.followUp))
@@ -323,6 +334,7 @@ export function parseCommand(value: unknown): HostCommand | null {
       id,
       type: 'review',
       ...(followUp && { followUp }),
+      ...(input.roots !== undefined && { roots: selected }),
       root,
       scope,
       action,

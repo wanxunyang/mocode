@@ -212,7 +212,33 @@ function tools(snapshot: Map<string, Source>, signal?: AbortSignal) {
   };
 }
 
-export async function reviewSnapshot(root: string, scope: 'all' | 'staged', signal?: AbortSignal) {
+export async function reviewSnapshot(selection: string | string[], scope: 'all' | 'staged', signal?: AbortSignal) {
+  const roots = typeof selection === 'string' ? [selection] : selection;
+  if (!roots.length || roots.length > 20 || new Set(roots).size !== roots.length)
+    throw new Error('Invalid review repositories');
+  const combined = new Map<string, Source>();
+  const files: string[] = [];
+  const digest = createHash('sha256').update(JSON.stringify(roots));
+  let diff = '',
+    bytes = 0;
+  for (const [index, root] of roots.entries()) {
+    signal?.throwIfAborted();
+    const prefix = roots.length > 1 ? `@${index + 1}/` : '';
+    const part = await repositorySnapshot(root, scope, prefix, signal);
+    for (const [path, source] of part.snapshot) {
+      bytes += source.bytes.length;
+      if (bytes > MAX_BYTES || combined.size >= MAX_FILES) throw new Error('Review selection exceeds snapshot limits');
+      combined.set(prefix + path, source);
+    }
+    files.push(...part.files);
+    diff += part.diff;
+    if (diff.length > MAX_DIFF) throw new Error('Review diff exceeds 120000 characters');
+    digest.update(part.fingerprint);
+  }
+  return { files, diff, fingerprint: digest.digest('hex'), tool: tools(combined, signal) };
+}
+
+async function repositorySnapshot(root: string, scope: 'all' | 'staged', prefix: string, signal?: AbortSignal) {
   if (scope !== 'all' && scope !== 'staged') throw new Error('Invalid review scope');
   root = await realpath(root);
   const git = (args: string[], input?: string) =>
@@ -363,8 +389,9 @@ export async function reviewSnapshot(root: string, scope: 'all' | 'staged', sign
     // The index contains exact commit bytes, unlike a worktree with automatic EOL conversion.
     const eolOnly = scope === 'staged' && !sameBytes && a !== null && a === b;
     if (!eolOnly && !binary && a === b && old?.mode === current?.mode) continue;
-    files.push(path);
-    diff += `diff --git a/${path} b/${path}\n`;
+    const qualified = prefix + path;
+    files.push(qualified);
+    diff += `diff --git a/${qualified} b/${qualified}\n`;
     if (old?.mode !== current?.mode)
       diff += !old
         ? `new file mode ${current?.mode}\n`
@@ -377,12 +404,12 @@ export async function reviewSnapshot(root: string, scope: 'all' | 'staged', sign
     else {
       if ((a?.length ?? 0) + (b?.length ?? 0) > 3_000_000)
         throw new Error(`Changed file too large for review: ${path}`);
-      let patch = reviewPatch(path, a, b);
+      let patch = reviewPatch(qualified, a, b);
       if (!old) patch = patch.replace(/^--- [^\n]+/, '--- /dev/null');
       if (!current) patch = patch.replace(/^\+\+\+ [^\n]+/m, '+++ /dev/null');
       diff += patch + '\n';
     }
     if (diff.length > MAX_DIFF) throw new Error('Review diff exceeds 120000 characters');
   }
-  return { files, diff, fingerprint: digest.digest('hex'), tool: tools(snapshot, signal) };
+  return { files, diff, fingerprint: digest.digest('hex'), snapshot };
 }

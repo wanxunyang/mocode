@@ -2239,6 +2239,12 @@ body.inspector-resizing * { cursor: ew-resize !important; }
 .review-panel details, .review-panel article section { max-height: 280px; overflow: auto; }
 .review-panel .review-line { outline: 2px solid var(--color-warn); outline-offset: -2px; }
 .review-panel .review-warning { color: var(--color-warn); }
+.review-repositories > div { align-items: center; justify-content: space-between; }
+.review-repositories > section { max-height: 175px; overflow-y: auto; }
+.review-repositories label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-xs); padding: 6px; border-radius: var(--radius-sm); cursor: pointer; }
+.review-repositories label:hover { background: var(--surface-hover); }
+.review-repositories input[type=checkbox] { appearance: auto; width: 14px; height: 14px; margin: 0; accent-color: var(--color-ink); }
+.review-finding-group { display: grid; gap: var(--space-sm); grid-template-columns: minmax(0, 1fr); }
 
 /* 一个工作空间可能有多个仓库：每个仓库一块 .scm-repo，页头和提交框互不影响。 */
 .scm-repo { padding-bottom: var(--space-xs); }
