@@ -103,7 +103,7 @@ async function executeReview(
     },
     {
       role: 'user',
-      content: `Scope: ${scope}\n${cycle ? cycle.context + '\nCURRENT diff against HEAD:\n' : ''}Files: ${JSON.stringify(snapshot.files)}\n${snapshot.diff}`,
+      content: `Scope: ${scope}\n${cycle ? cycle.context + (scope === 'task' ? '\nCURRENT diff against task baseline:\n' : '\nCURRENT diff against HEAD:\n') : ''}Files: ${JSON.stringify(snapshot.files)}\n${snapshot.diff}`,
     },
   ];
   let remaining = 32;
@@ -161,7 +161,7 @@ async function executeReview(
 
 export async function runReview(
   selection: string | string[],
-  scope: 'all' | 'staged',
+  scope: 'all' | 'staged' | 'task',
   action: 'preview' | 'start',
   language: string,
   signal: AbortSignal,

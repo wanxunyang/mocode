@@ -38,7 +38,7 @@ export const TOOL_GROUPS: Record<ToolGroup, readonly string[]> = {
   memory: ['memory', 'session_search'],
   subagent: ['sub-agent'],
   media: ['generate_image', 'generate_video'],
-  extras: ['dev_server', 'render_ui', 'arena', 'message_bus'],
+  extras: ['dev_server', 'code_review', 'render_ui', 'arena', 'message_bus'],
 };
 
 /**
@@ -82,6 +82,24 @@ export const DEFERRED_TOOL_METADATA: Record<string, { summary: string; aliases: 
   session_search: {
     summary: 'search archived past sessions in this workspace by keyword',
     aliases: ['历史会话', '会话', '归档', '搜索历史', 'session', 'history', 'archive'],
+  },
+  code_review: {
+    summary:
+      'independent background code review of selected Git repositories or task changes; completion wakes the originating agent',
+    aliases: [
+      '代码审查',
+      '代码评审',
+      '代码检查',
+      '后台审查',
+      '审查暂存区',
+      '审查变更',
+      '修复复核',
+      '联合审查',
+      '多仓库',
+      'review',
+      'staged',
+      'follow-up',
+    ],
   },
   dev_server: {
     summary: 'run a long-lived background process and read its logs or stop it',

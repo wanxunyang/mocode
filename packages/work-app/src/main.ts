@@ -1827,9 +1827,14 @@ class LocalAgent {
   private pendingRestart = false;
   private backgroundCount = 0;
   private readonly backgroundReviews = new Set<string>();
+  private readonly runningCodeReviews = new Set<string>();
+  async cancelCodeReview(taskId: string): Promise<boolean> {
+    if (this.stopped || !this.client.isRunning || !this.runningCodeReviews.has(taskId)) return false;
+    return this.send({ type: 'cancel_background_review', id: randomUUID(), taskId });
+  }
   private reviewSending = 0;
   get hasBackgroundWork(): boolean {
-    return this.backgroundCount > 0 || this.reviewSending > 0;
+    return this.backgroundCount > 0 || this.reviewSending > 0 || this.runningCodeReviews.size > 0;
   }
   /** 本实例是否有一轮在跑（run 已发出、还没收到终态事件）。推迟的重启必须等它结束。 */
   private runActive = false;
@@ -1848,6 +1853,11 @@ class LocalAgent {
       desktopActivity.receive(this, 'host_exit');
       this.backgroundCount = 0;
       this.backgroundReviews.clear();
+      for (const taskId of this.runningCodeReviews) {
+        pushRenderer('work:agent-event', { type: 'event', event: 'background_review', requestId: this.taskId,
+          payload: { taskId, status: 'failed', summary: tMain('main.fork.hostGone') } });
+      }
+      this.runningCodeReviews.clear();
       // 进程都没了就不存在「还在跑的一轮」：不清这一位，被推迟的配置重启会永远等不到下一次
       // run 前那次换代（applyPendingRestart 依赖它）。
       this.runActive = false;
@@ -2172,6 +2182,15 @@ class LocalAgent {
         if (this.backgroundCount > 0 && count === 0) agentLastUsed.set(this.taskId, Date.now());
         this.backgroundCount = count;
       } else {
+        const reviewId = envelope.payload?.taskId;
+        if (typeof reviewId === 'string' && reviewId && !envelope.payload?.serverId) {
+          if (!taskById(this.taskId)) return;
+          if (envelope.payload?.status === 'running') this.runningCodeReviews.add(reviewId);
+          else this.runningCodeReviews.delete(reviewId);
+          agentLastUsed.set(this.taskId, Date.now());
+          pushRenderer('work:agent-event', { ...envelope, requestId: this.taskId });
+          return;
+        }
         const { serverId, prompt, sessionId } = envelope.payload ?? {};
         const task = taskById(this.taskId);
         if (!task || !this.client.isRunning || task.executionMode === 'supervisor'
@@ -4460,6 +4479,8 @@ function installIpc(): void {
     if (payload?.force === true) invalidateRepoDiscovery();
     return gitRepos(project.root);
   });
+  ipcMain.handle('work:cancel-code-review', (_event, ownerId: string, taskId: string) =>
+    agents.get(ownerId)?.cancelCodeReview(taskId) ?? false);
   ipcMain.handle('work:review-repos', (_event, input: Record<string, unknown>) => {
     const project = gitWorkspace(input);
     if (!project || project.id !== input.projectId) return { ok: false, repos: [], message: tMain('main.task.projectNotExist') };

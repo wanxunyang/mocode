@@ -243,6 +243,7 @@ export type HostCommand =
       language: 'zh-CN' | 'en-US';
       followUp?: { previousId: string; ignored: number[] };
     }
+  | { id: string; type: 'cancel_background_review'; taskId: string }
   | { id: string; type: 'cancel_review'; targetId: string };
 
 export interface HostEnvelope {

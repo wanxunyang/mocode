@@ -32,6 +32,7 @@ export type RecoveryStreamItem =
   | ChangeSnapshot;
 /** 结构化系统提示：字段是数据，不是译文（恢复日志会跨语言切换存续）。 */
 export type StreamNotice =
+  | { type: 'agentReview'; text: string; manual: boolean }
   | { type: 'contextCompacted'; beforeTokens?: number; afterTokens?: number; windowTokens?: number; manual?: boolean; summarized?: boolean };
 export interface RecoverySnapshot {
   items: RecoveryStreamItem[];

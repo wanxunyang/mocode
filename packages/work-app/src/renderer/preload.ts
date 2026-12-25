@@ -146,6 +146,7 @@ contextBridge.exposeInMainWorld('mocode', {
   fileDiff: (file: string): Promise<{ path?: string; content?: string; error?: string }> => ipcRenderer.invoke('work:file-diff', file),
   gitRepos: (target?: GitTarget): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-repos', { ...target }),
   gitStatus: (target?: GitTarget): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-status', { ...target }),
+  cancelCodeReview: (ownerId: string, taskId: string): Promise<boolean> => ipcRenderer.invoke('work:cancel-code-review', ownerId, taskId),
   reviewRepos: (projectId: string) => ipcRenderer.invoke('work:review-repos', { projectId }),
   review: (input: Record<string, unknown>): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:review', input),
   gitDiff: (target: GitTarget, path: string, staged: boolean): Promise<Record<string, unknown>> => ipcRenderer.invoke('work:git-diff', { ...target, path, staged }),

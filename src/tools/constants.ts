@@ -242,6 +242,7 @@ export const PLAN_DISABLED_TOOLS = new Set([
   'run_command',
   'screenshot',
   'dev_server',
+  'code_review', // 后台审查会发送快照并唤醒会话，仅主 Agent 的执行模式允许。
   'browser',
   'memory',
   'sub-agent',

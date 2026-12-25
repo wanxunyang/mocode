@@ -342,6 +342,10 @@ export function parseCommand(value: unknown): HostCommand | null {
       language: input.language === 'en-US' ? 'en-US' : 'zh-CN',
     };
   }
+  if (input.type === 'cancel_background_review') {
+    const taskId = optionalString(input.taskId, 200);
+    return taskId ? { id, type: 'cancel_background_review', taskId } : null;
+  }
   if (input.type === 'cancel_review') {
     const targetId = optionalString(input.targetId, 200);
     return targetId ? { id, type: 'cancel_review', targetId } : null;

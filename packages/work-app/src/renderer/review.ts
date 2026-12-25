@@ -53,6 +53,71 @@ const trees = new Map<string, Tree>();
 const selections = new Map<string, { roots: string[]; scope: Scope }>();
 let repaint: ((tree: Tree) => void) | undefined;
 
+interface AgentReview {
+  projectId: string; ownerId: string; title: string; taskId: string; status: string;
+  round: number; scope: string; repos: string[]; summary: string; report?: ReviewReply;
+}
+const jobs = new Map<string, AgentReview>();
+let paintJobs: ((projectId: string) => void) | undefined;
+export function updateAgentReview(projectId: string, ownerId: string, title: string, payload: Record<string, unknown>) {
+  const { taskId, status, summary, round, repos, scope, report } = payload;
+  if (typeof taskId !== 'string' || typeof status !== 'string') return;
+  const last = jobs.get(taskId);
+  jobs.set(taskId, { projectId, ownerId, title, taskId, status, summary: String(summary ?? ''),
+    round: typeof round === 'number' ? round : last?.round ?? 1,
+    repos: Array.isArray(repos) ? repos.map(String) : last?.repos ?? [],
+    scope: typeof scope === 'string' ? scope : last?.scope ?? '', report: report as ReviewReply | undefined });
+  for (const [key, job] of jobs) {
+    if (jobs.size <= 64) break;
+    if (job.status !== 'running') jobs.delete(key);
+  }
+  paintJobs?.(projectId);
+}
+
+function mountAgentReviews(panel: HTMLElement, projectId: string, tr: (zh: string, en: string) => string) {
+  const list = node(panel, 'section');
+  const statuses: Record<string, string> = { running: tr('运行中', 'Running'), completed: tr('已完成', 'Completed'),
+    cancelled: tr('已取消', 'Cancelled'), failed: tr('失败', 'Failed'), needs_confirmation: tr('需重新确认', 'Confirm again') };
+  paintJobs = changed => {
+    if (changed !== projectId || !list.isConnected) return;
+    const expanded = new Set(Array.from(list.querySelectorAll('details[open]'), el => el.id));
+    list.replaceChildren();
+    const active = [...jobs.values()].filter(job => job.projectId === projectId).reverse();
+    list.hidden = !active.length;
+    if (active.length) node(list, 'strong', tr('Agent 后台审查', 'Agent reviews'));
+    for (const job of active) {
+      const card = node(list, 'article');
+      node(card, 'strong', `${job.title} · ${tr(`第 ${job.round} 轮`, `Round ${job.round}`)} · ${statuses[job.status] ?? job.status}`);
+      node(card, 'small', `${job.scope} · ${job.repos.join(', ')}`);
+      if (job.status === 'running') {
+        const cancel = button(card, tr('停止审查', 'Cancel review'), async () => {
+          cancel.disabled = true;
+          if (!await window.mocode.cancelCodeReview(job.ownerId, job.taskId).catch(() => false)) {
+            cancel.disabled = false;
+            node(card, 'small', tr('未能取消后台审查', 'Unable to cancel review'));
+          }
+        });
+      } else node(card, 'p', job.summary);
+      if (!job.report) continue;
+      const report = node(card, 'details');
+      report.id = `agent-review-${job.taskId}`;
+      report.open = expanded.has(report.id);
+      node(report, 'summary', tr('查看审查报告', 'View report'));
+      if (job.report.stale) node(report, 'p', tr('快照已过期', 'Snapshot expired')).className = 'review-warning';
+      if (job.report.message) node(report, 'small', job.report.message);
+      for (const check of job.report.checks ?? []) node(report, 'p', `#${check.index + 1} · ${check.status} · ${check.evidence}`);
+      for (const finding of job.report.findings ?? []) {
+        const issue = node(report, 'article');
+        node(issue, 'strong', `P${finding.priority} · ${finding.title}`);
+        node(issue, 'small', finding.unlocated ? finding.path : `${finding.path}:${finding.line}`);
+        node(issue, 'p', finding.body);
+        if (finding.evidence) node(issue, 'small', finding.evidence);
+      }
+    }
+  };
+  paintJobs(projectId);
+}
+
 async function call(request: ReviewRequest): Promise<ReviewReply> {
   try { return await window.mocode.review(request); }
   catch (error) { return { ok: false, message: String(error) }; }
@@ -128,11 +193,12 @@ export async function showReview(panel: HTMLElement, projectId: string, language
   repaint = undefined;
   const response = await window.mocode.reviewRepos(projectId).catch(error => ({ ok: false, repos: [], message: String(error) }));
   if (!panel.isConnected) return;
+  panel.replaceChildren();
+  mountAgentReviews(panel, projectId, tr);
   if (!response.ok || !response.repos.length) {
-    panel.textContent = response.message || tr('没有 Git 仓库', 'No Git repository');
+    node(panel, 'small', response.message || tr('没有 Git 仓库', 'No Git repository'));
     return;
   }
-  panel.replaceChildren();
   const available = response.repos;
   const selection = selections.get(projectId) ?? { roots: [available[0].root], scope: 'staged' };
   selections.set(projectId, selection);

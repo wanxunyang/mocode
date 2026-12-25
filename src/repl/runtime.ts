@@ -5,6 +5,8 @@ import { buildSystemMessage as buildSystemPrompt, syncSystemMessage } from '../p
 import { t } from '../i18n/index.js';
 import { listPresets, migrateCurrentToPreset } from '../config/presets.js';
 import { runAgent } from '../agent/index.js';
+import { withReviewOwner, type ReviewOwner } from '../host/background-review.js';
+import { reviewWakes } from './review-wake.js';
 import { defaultRuntime } from '../runtime/index.js';
 import { getAgentMode, setAgentMode, onModeChange } from '../agent/mode.js';
 import { sendState } from '../pet/bridge.js';
@@ -686,12 +688,16 @@ export async function startRepl(
    * 无图时保持 string(向后兼容,且 messageTokens 走 estimateTokens 不走 IMAGE_TOKEN_COST)。
    * side channel 记录本轮 msg 在 history 的 index → attachments,供 renderHistory 复显文件名。
    */
+  const reviews = reviewWakes(() => currentSessionId);
   const runTurn = async (
     input: string,
     planMode: boolean,
     placeholder: string,
     syntheticPlanTurn = false,
+    wake?: ReviewOwner,
   ): Promise<{ ok: boolean; routedCancel: boolean }> => {
+    currentSessionId ??= runtime.session.create();
+    const owner = wake ?? reviews.begin();
     let ok = false;
     let routedCancel = false;
     let signal: AbortSignal | undefined;
@@ -703,7 +709,7 @@ export async function startRepl(
     let terminalTurn: TerminalTurnTranscript | undefined;
     const priorTurnId = runtimeContext.getCurrentTurnId();
     try {
-      beginTurnSuggestions(input, currentSessionId);
+      if (!wake) beginTurnSuggestions(input, currentSessionId);
       signal = startRunningListener(placeholder);
       // MCP 后台连接兜底:启动后在连接完成前就发消息的极端窗口,先等就绪,保证本轮工具表含 MCP 工具。
       await mcpReady.catch(() => undefined);
@@ -717,7 +723,7 @@ export async function startRepl(
       }
       // 仅真实用户轮清除上一轮 inline skill 激活态。plan 审批后的合成执行轮继承
       // 同一 skill deny，避免审批边界意外扩权。
-      if (!syntheticPlanTurn) clearSkillActivation();
+      if (!syntheticPlanTurn && !wake) clearSkillActivation();
       // MCP 就绪等待期间 Ctrl+C → 撤回本轮(MCP 流读不完 abort 也可能正常 resolve,必须显式查)。
       if (signal?.aborted) {
         routedCancel = true;
@@ -752,26 +758,54 @@ export async function startRepl(
         userInput,
         imgs.map((image) => image.name),
       );
-      const result = await runAgent(
-        history,
-        userInput,
-        signal,
-        () => {
-          refreshStatusBase(history);
-          layout.drawStatusBar();
-        },
-        // R17:每用户轮现算一次「本会话内新增/更新的记忆」。走 ephemeral 尾注,不重建
-        // history[0](否则整段对话的前缀缓存每轮失效)。基线无变化时返回空串 → 零注入。
-        buildMemoryTailSnapshot(isMemoryEnabled()),
-        runtime,
-        () =>
-          drainSteeringMessages().map((text) => {
-            echoInput(text);
-            queryHistory.push(text);
-            terminalTurn?.addUser(text);
-            return text;
-          }),
-        terminalTurn,
+      // The wake continues the real conversation. Neither model history nor terminal replay gets a synthetic user.
+      if (wake) terminalTurn.messages.length = 0;
+      const turnSignal = signal;
+      const result = await withReviewOwner(owner, () =>
+        wake
+          ? runtime.run({
+              turn: 'new',
+              turnLabel: 'Background review',
+              history,
+              userInput: '',
+              continueFromHistory: true,
+              signal: turnSignal,
+              drainUserMessages: () =>
+                drainSteeringMessages().map((text) => {
+                  echoInput(text);
+                  queryHistory.push(text);
+                  terminalTurn?.addUser(text);
+                  return text;
+                }),
+              hooks: {
+                onText: (text) => {
+                  terminalTurn?.addText(text);
+                  layout.contentWrite(text);
+                },
+                onTextEnd: () => layout.contentWrite('\n'),
+              },
+            })
+          : runAgent(
+              history,
+              userInput,
+              turnSignal,
+              () => {
+                refreshStatusBase(history);
+                layout.drawStatusBar();
+              },
+              // R17:每用户轮现算一次「本会话内新增/更新的记忆」。走 ephemeral 尾注,不重建
+              // history[0](否则整段对话的前缀缓存每轮失效)。基线无变化时返回空串 → 零注入。
+              buildMemoryTailSnapshot(isMemoryEnabled()),
+              runtime,
+              () =>
+                drainSteeringMessages().map((text) => {
+                  echoInput(text);
+                  queryHistory.push(text);
+                  terminalTurn?.addUser(text);
+                  return text;
+                }),
+              terminalTurn,
+            ),
       );
       // 撞限 salvage 摘要要在 TUI 落地:runAgent 只把 finalText 带回不渲染,主线撞限的
       // 收尾摘要若不打印,这笔收尾请求的 token 就白花(用户只看到「达到最大步数」一行)。
@@ -874,6 +908,7 @@ export async function startRepl(
         }
       }
     } finally {
+      reviews.finish(owner, !!signal?.aborted || (!!wake && !ok));
       const turnId = runtimeContext.getCurrentTurnId();
       if (terminalTurn && terminalTranscript && turnId !== undefined && turnId !== priorTurnId) {
         terminalTranscript.turns.push({ turnId, messages: terminalTurn.messages });
@@ -891,7 +926,7 @@ export async function startRepl(
     if (!routedCancel) layout.contentWrite('\n'); // 轮次之间空行(进入 agent 前撤回由主循环 rewindContent 擦除,不补空行)
     // 「下一步」候选完全交给 LLM 判断，有有效结果才在内容区尾部显示。
     // 失败/中止轮次也交给模型结合事实判断；路由撤回的轮次什么都没发生，跳过。
-    if (!routedCancel) {
+    if (!routedCancel && !wake) {
       offerNextSteps(input, history, {
         finalText,
         terminationReason: finalTermination,
@@ -900,7 +935,7 @@ export async function startRepl(
     }
     // 外部观察者（supervise 派活的 lane）：这一轮跑完了，交出结论。
     // 撤回的轮次不算一轮——它什么都没执行，报上去会让控制面误判任务已完成。
-    if (!routedCancel) hooks.onTurnFinished?.({ ok, finalText });
+    if (!routedCancel && !wake) hooks.onTurnFinished?.({ ok, finalText });
     return { ok, routedCancel };
   };
 
@@ -967,6 +1002,7 @@ export async function startRepl(
     layout.enterInputMode(t('repl.idle'));
     // 运行中按 Tab 排队的轮次排在最前：它就是「下一轮」，不该再等用户敲一遍。
     // 取走即消费（takeQueuedTurn 是 shift），本轮结束前用户再按 Tab 排的会排到下下轮。
+    let wake: ReviewOwner | undefined;
     const queuedTurn = takeQueuedTurn();
     if (queuedTurn) {
       input = [queuedTurn];
@@ -982,9 +1018,15 @@ export async function startRepl(
             pendingAttachments = [];
             syncPendingAttachChips();
           },
-          // 第二输入源（supervise 派活 / 插话）：只在空闲输入框里取，人正在打字时不抢。
-          // 不传就是零行为变化——手敲 mocode 永远走不到这支分支。
-          ...(hooks.takeExternalTurn ? { takeExternalTurn: hooks.takeExternalTurn } : {}),
+          // Use the editor's empty-input gate, with user/queued/lane work always taking priority.
+          takeExternalTurn: reviews.pending()
+            ? () => {
+                const external = hooks.takeExternalTurn?.();
+                if (external || pendingAttachments.length || getAgentMode() === 'plan') return external ?? null;
+                wake = reviews.next();
+                return wake ? 'Background review' : null;
+              }
+            : hooks.takeExternalTurn,
           ...(hooks.externalExitRequested ? { externalExitRequested: hooks.externalExitRequested } : {}),
           // Ctrl+R / Ctrl+P 历史搜索候选源:惰性工厂——当前会话内存 queryHistory + 最近落盘会话,
           // 聚合要读盘,只有面板真正打开(Ctrl+R/P)才求值,平常轮次零开销
@@ -1004,6 +1046,13 @@ export async function startRepl(
     pendingPrefill = null; // 预填已消费,清空
     clearRunningInput(); // 预填已消费,清空(下轮运行态从空开始)
 
+    if (wake) {
+      const state = runningStateFor('');
+      layout.enterRunningMode(state.status, state.placeholder);
+      layout.contentWrite(`${ui.dim}↳ Background review${ui.reset}\n`);
+      await runTurn('', false, state.placeholder, false, wake);
+      continue;
+    }
     let joined = input.join('\n');
     const line = joined.trim();
     if (!line) continue;
@@ -1172,6 +1221,7 @@ export async function startRepl(
     }
   }
 
+  reviews.close();
   // R6.1:退出前落情节(纯本地、零 LLM,毫秒级;放在反思之前——反思能从本轮情节里
   // 读到「这个会话干了什么」,顺序反了就少一段素材)。
   finalizeCurrentEpisode(currentSessionId, history, queryHistory);

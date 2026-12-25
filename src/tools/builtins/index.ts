@@ -7,6 +7,7 @@ import { writeFileTool } from './write-file.js';
 import { editFileTool } from './edit-file.js';
 import { runCommandTool } from './run-command.js';
 import { devServerTool } from './dev-server.js';
+import { codeReviewTool } from './code-review.js';
 import { browserTool } from './browser.js';
 import { globTool } from './glob.js';
 import { grepTool } from './grep.js';
@@ -56,6 +57,7 @@ export const BUILTIN_TOOLS = {
   edit_file: editFileTool,
   run_command: runCommandTool,
   dev_server: devServerTool,
+  code_review: codeReviewTool,
   browser: browserTool,
   glob: globTool,
   grep: grepTool,
@@ -100,6 +102,7 @@ export const CAPABILITIES: Record<BuiltinToolName, ToolCapabilities> = {
   run_command: { effect: 'process', concurrency: 'serial', resources: workspaceResource, supportsAbort: true },
   // 后台进程与浏览器会话跨调用存活；串行执行避免同一页面/服务被并发操作。
   dev_server: { effect: 'process', concurrency: 'serial', resources: workspaceResource, supportsAbort: true },
+  code_review: { effect: 'network', concurrency: 'serial', resources: () => [] },
   browser: { effect: 'process', concurrency: 'serial', resources: workspaceResource },
   // glob/grep 不取任何资源锁:读枚举容忍命令执行期间的瞬时不一致(一次目录扫描的结果
   // 本来就无事务语义),换取「一条 run_command/dev_server 持 workspace 写锁期间,只读

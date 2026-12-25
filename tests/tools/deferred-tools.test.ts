@@ -213,3 +213,24 @@ test('UI 视图:defer_execute 摘要与工具块按内层工具分派', () => {
   assert.ok(view, 'defer_execute 应复用内层 render_ui 视图');
   assert.ok(view.html().includes('<iframe'), view.html());
 });
+
+test('code_review: deferred discovery, main-owner access and worker isolation', async () => {
+  const { withToolReviewScope } = await import('../../src/tools/review-scope.js');
+  const { withReviewOwner } = await import('../../src/host/background-review.js');
+  const found = await search({ queries: ['联合审查'] });
+  assert.match(found.output, /## code_review/);
+  assert.match(found.output, /follow_up/);
+  assert.ok(PLAN_DISABLED_TOOLS.has('code_review'));
+  const query = () => defer({ tool: 'code_review', arguments: { action: 'list_repos' } });
+  await withReviewOwner({ sessionId: 'session', turnId: 'turn', workspace: root }, async () => {
+    for (const tool of ['sub-agent', 'run_skill', 'arena']) {
+      const denied = await withToolReviewScope(tool, query);
+      assert.equal(denied.status, 'denied', denied.output);
+    }
+    const result = await query();
+    assert.equal(result.status, 'success', result.output);
+    assert.ok(Array.isArray(JSON.parse(result.output).repositories));
+    const invalid = await defer({ tool: 'code_review', arguments: { action: 'start', auto_fix: true } });
+    assert.equal(invalid.code, 'INVALID_ARGUMENTS');
+  });
+});

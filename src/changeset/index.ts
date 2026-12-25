@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { captureReviewChanges } from './review-baseline.js';
 import { chmod, copyFile, mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { jailResolve } from '../sandbox/index.js';
@@ -205,6 +206,7 @@ export async function commitChangeSet(changeSet: ChangeSet, signal?: AbortSignal
         return { status: 'committed', changeSet: dryRun.changeSet, changedFiles: [] };
       }
 
+      const owner = (await import('../host/background-review.js')).reviewOwner();
       const captures = effective.map((change) => ({
         change,
         // dry-run 已读取原文。首次替换前仍会逐路径复核 hash，复核失败时整批不落回滚快照。
@@ -259,6 +261,7 @@ export async function commitChangeSet(changeSet: ChangeSet, signal?: AbortSignal
         }
 
         for (const { capture } of captures) endPathMutation(capture, `changeset:${changeSet.id}`);
+        if (owner) captureReviewChanges(owner, effective);
         for (const backup of backupByPath.values()) {
           await removeIfPresent(backup).catch(() => undefined);
         }

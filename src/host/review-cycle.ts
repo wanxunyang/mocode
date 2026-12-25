@@ -32,11 +32,23 @@ const history = new Map<string, SavedReview>();
 export function rememberReview({ root, scope, round, findings, files, diff }: SavedReview) {
   const id = randomUUID();
   history.set(id, { root, scope, round, findings: findings.map((f) => ({ ...f })), files: [...files], diff });
-  for (const key of history.keys()) {
-    if (history.size <= 10) break;
-    history.delete(key);
-  }
+  trimHistory();
   return id;
+}
+
+const retained = new Set<string>();
+function trimHistory() {
+  for (const key of history.keys()) {
+    if (history.size <= 10 + retained.size) break;
+    if (!retained.has(key)) history.delete(key);
+  }
+}
+
+export function retainReview(id: unknown, active: boolean) {
+  if (typeof id !== 'string' || !history.has(id)) return;
+  if (active) retained.add(id);
+  else retained.delete(id);
+  trimHistory();
 }
 
 export function prepareFollowUp(root: string, scope: string, request: FollowUp, current: Patch, language: string) {

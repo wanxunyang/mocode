@@ -82,7 +82,14 @@ import { getActiveEffort, updateMemoryConfig, updateModelConfig } from '../confi
 import { parseReasoningEffort } from '../llm/reasoning.js';
 import { writeConfigKeys } from '../config/file.js';
 import { generateCommitMessage } from './commit-message.js';
-import { cancelOwnerReviews, subscribeReviews, withReviewOwner, type ReviewOwner } from './background-review.js';
+import {
+  cancelOwnerReviews,
+  executeBackgroundReview,
+  releaseOwnerReviews,
+  subscribeReviews,
+  withReviewOwner,
+  type ReviewOwner,
+} from './background-review.js';
 import { clearReviewNotices, enqueueReviewNotice, hasReviewNotice } from '../agent/review-notices.js';
 import {
   cancelSuggestions,
@@ -608,6 +615,7 @@ function stopReviews(owner: ReviewOwner): void {
   pendingWakes.delete(owner.turnId);
   clearReviewNotices(owner);
   cancelOwnerReviews(owner);
+  if (activeRun?.owner.turnId !== owner.turnId) releaseOwnerReviews(owner);
 }
 function scheduleReviewWake(): void {
   if (closing || wakeScheduled || !pendingWakes.size || activeRun || manualCompacting) return;
@@ -885,7 +893,12 @@ async function run(command: Extract<HostCommand, { type: 'run' }>, wake?: Review
       for (const content of remaining) history.push({ role: 'user', content });
       persistSession();
     }
+    const finished = activeRun?.owner;
     activeRun = null;
+    if (finished && !hasReviewNotice(finished) && releaseOwnerReviews(finished)) {
+      pendingWakes.delete(finished.turnId);
+      clearReviewNotices(finished);
+    }
     // 本轮到这儿才算真的结束：排队等下一条 next-turn 指令。必须放在 activeRun 置空之后，
     // 否则被排队的指令会被当成「又一个 activeRun」的 steer 消息。
     // 用户主动 cancel 也照跑：排队时他说的是「这条下一轮再处理」，不是「取消它」。
@@ -2125,7 +2138,8 @@ async function handle(command: HostCommand): Promise<void> {
       return;
     case 'cancel_background_review': {
       const job = runningReviews.get(command.taskId);
-      if (job) stopReviews(job.owner);
+      if (job)
+        await withReviewOwner(job.owner, () => executeBackgroundReview({ action: 'cancel', taskId: command.taskId }));
       return;
     }
     case 'cancel':
@@ -2231,7 +2245,10 @@ const unsubscribeReviews = subscribeReviews((event) => {
   emit('background_review', { ...event }, job?.id);
   if (status === 'running' || !job) return;
   runningReviews.delete(taskId);
-  if (status === 'cancelled') return;
+  if (status === 'cancelled') {
+    if (activeRun?.owner.turnId !== owner.turnId && !hasReviewNotice(owner)) stopReviews(owner);
+    return;
+  }
   enqueueReviewNotice(event);
   pendingWakes.set(owner.turnId, job);
   scheduleReviewWake();

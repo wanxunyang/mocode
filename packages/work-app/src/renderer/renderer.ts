@@ -17,7 +17,7 @@ import {
 } from './tool-render.js';
 import { hasSubAgentProgressLine, isSubAgentProgressLine } from '../sub-agent-progress.js';
 import { renderUnifiedDiff } from './unified-diff.js';
-import { showReview, type ReviewRequest, type ReviewReply } from './review.js';
+import { showReview, updateAgentReview, type ReviewRequest, type ReviewReply } from './review.js';
 import { mountIcons, icon } from './icons.js';
 import { renderSchedulesView as renderSchedulesPage, type ScheduleSessionView } from './schedules-view.js';
 import { bindSlashPicker, parseComposerCommand, type ComposerCommand, type WorkspaceRef } from './composer-commands.js';
@@ -320,6 +320,7 @@ declare global {
       readDocumentImage: (documentPath: string, imagePath: string) => Promise<{ dataUrl?: string; error?: string }>;
       fileDiff: (path: string) => Promise<{ path?: string; content?: string; error?: string }>;
       gitRepos: (target?: SourceControlTarget) => Promise<{ ok: boolean; repos: GitRepoView[]; message?: string }>;
+      cancelCodeReview: (ownerId: string, taskId: string) => Promise<boolean>;
       reviewRepos: (projectId: string) => Promise<{ ok: boolean; repos: Array<{ root: string; name: string; relative: string }>; message?: string }>;
       review: (input: ReviewRequest) => Promise<ReviewReply>;
       gitStatus: (target?: SourceControlTarget) => Promise<GitStatusView>;
@@ -1459,6 +1460,7 @@ function showTurnError(message: string): void {
  * 文案按结构现算（notice 只存数据），切语言时和恢复日志重放都能得到当前语言的句子。
  */
 function noticeText(notice: StreamNotice): string {
+  if (notice.type === 'agentReview') return notice.text;
   if (notice.type === 'contextCompacted') {
     const before = typeof notice.beforeTokens === 'number' ? notice.beforeTokens : null;
     const after = typeof notice.afterTokens === 'number' ? notice.afterTokens : null;
@@ -5583,6 +5585,17 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
     else if (envelope.event === 'runtime_ready') handleRuntimeReady(payload);
     return;
   }
+  if (envelope.event === 'background_review' && typeof payload.taskId === 'string' && !payload.serverId) {
+    const owner = state?.tasks.find(item => item.id === taskId);
+    if (!owner) return;
+    updateAgentReview(owner.projectId, taskId, taskTitle(owner), payload);
+    const stream = streamFor(taskId);
+    const text = `${getLang() === 'en-US' ? 'Background review' : '后台代码审查'} · ${payload.summary ?? payload.status}`;
+    const notice: StreamNotice = { type: 'agentReview', text, manual: !stream.running };
+    stream.items.push({ kind: 'notice', notice });
+    if (viewingTaskId() === taskId) addNotice(notice);
+    return;
+  }
   // 收到任何一条归属本任务的事件 = 「它活着」，看门狗下岗。
   clearRunWatchdog(taskId);
   const stream = streamFor(taskId);
@@ -5613,7 +5626,7 @@ function handleAgentEvent(envelope: AgentEnvelope): void {
       if (viewing) syncTurnSuggestions();
       // 现在才把队首那条落成会话里的用户气泡：气泡出现的时机与「这一轮真的开始了」严格对齐
       // （排队期间它只在排队行里）。
-      const queuedTurn = stream.queuedMessages.shift();
+      const queuedTurn = payload.backgroundReviewWake === true ? undefined : stream.queuedMessages.shift();
       if (queuedTurn) {
         const hasContent = Boolean(queuedTurn.text || queuedTurn.attachments.length);
         stream.sessionAddsTurn = true;

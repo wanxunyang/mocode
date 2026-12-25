@@ -16,6 +16,8 @@ import type { ResourceLockManager } from './resource-lock.js';
 import { isToolErrorOutput } from './result.js';
 import type { Tool, ToolCapabilities, ToolOutcome, ToolExecuteResult, ToolContext } from './types.js';
 import { validateToolArguments } from './validation.js';
+import { withToolReviewScope } from './review-scope.js';
+import { reviewToolDenied } from '../agent/review-notices.js';
 
 const DEFAULT_CAPABILITIES: ToolCapabilities = Object.freeze({
   effect: 'unknown',
@@ -379,6 +381,14 @@ export class ToolRuntime {
     }
     const args = parsed as Record<string, unknown>;
     try {
+      if (reviewToolDenied(name, args)) {
+        return terminalOutcome(
+          'denied',
+          'SANDBOX_DENIED',
+          'Review correction budget exhausted. Verify read-only and report.',
+          startedAt,
+        );
+      }
       const sandboxError = this.dependencies.enforceSandbox(name, args);
       if (sandboxError) {
         return terminalOutcome('denied', 'SANDBOX_DENIED', sandboxError, startedAt);
@@ -500,15 +510,17 @@ export class ToolRuntime {
             : undefined;
         try {
           if (isLiveVoice()) await waitLiveHold(signal);
-          raw = await tool.execute(args, {
-            signal,
-            callId: opts?.callId,
-            onOutput: opts?.onOutput,
-            allowedToolNames: opts?.allowedToolNames,
-            executeDeferred,
-            delegation: opts?.delegation,
-            readDedup: opts?.readDedup,
-          });
+          raw = await withToolReviewScope(tool.name, () =>
+            tool.execute(args, {
+              signal,
+              callId: opts?.callId,
+              onOutput: opts?.onOutput,
+              allowedToolNames: opts?.allowedToolNames,
+              executeDeferred,
+              delegation: opts?.delegation,
+              readDedup: opts?.readDedup,
+            }),
+          );
           if (commandTiming && isStructuredOutcome(raw)) commandTiming.commandMs = raw.durationMs;
         } finally {
           if (pathCapture) this.dependencies.endPathMutation(pathCapture, tool.name);

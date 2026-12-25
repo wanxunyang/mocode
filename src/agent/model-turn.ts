@@ -1,4 +1,5 @@
 import type OpenAI from 'openai';
+import { reviewReminder } from './review-notices.js';
 import {
   estimatePromptTokens,
   estimateTokens,
@@ -280,10 +281,12 @@ export async function runModelTurn(input: ModelTurnInput): Promise<ModelTurnOutc
   const provider = ctx.safeProviderId(requestBaseURL);
   emitTrace('model_start', { model: requestModel, provider });
 
+  const backgroundReview = opts.subAgentMode ? '' : reviewReminder();
   const buildRequestHistory = (): ChatMessage[] => {
     const live = opts.isCapsuleVoice?.() === true;
     const remainingSteps = maxSteps - step;
     const ephemeralReminder = [
+      backgroundReview,
       // 主 agent 的正文纪律(Silent work)不在这里,而是排在数组最末:见下方最后一项的注释。
       // 首轮与引导开场由各自的动态段负责;子 agent 由委派提示约束静默。
       // 仅 step 0：就近重申 Answer-first，并保留「开场一句」这条祈使要求。
